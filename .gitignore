@@ -1,0 +1,5 @@
+/target
+/notes/
+.DS_Store
+*.wav
+*.part

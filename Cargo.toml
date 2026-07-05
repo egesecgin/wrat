@@ -1,0 +1,30 @@
+[package]
+name = "wrat"
+version = "0.1.0"
+edition = "2021"
+description = "Record, watch your voice, get text. A tiny terminal whisper recorder with a live spectrogram."
+license = "MIT"
+repository = "https://github.com/ekmekswiss/wrat"
+keywords = ["whisper", "transcription", "tui", "audio", "spectrogram"]
+categories = ["command-line-utilities", "multimedia::audio"]
+
+[dependencies]
+ratatui = "0.29"
+crossterm = "0.28"
+cpal = "0.16"
+hound = "3.5"
+realfft = "3.4"
+arboard = "3.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "6"
+ureq = { version = "2", features = ["json"] }
+global-hotkey = "0.7"
+
+# Note: opt-level "z"/"s" miscompiles CoreAudio device enumeration on macOS
+# (segfault in cpal's device listing); opt-level 2 is safe and still tiny.
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = true
