@@ -1,0 +1,117 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+pub const LANGS: [&str; 10] = [
+    "auto", "en", "de", "fr", "es", "it", "pt", "nl", "ja", "zh",
+];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Engine id: "mlx" | "whispercpp" | "groq". Empty = auto-pick at startup.
+    pub engine: String,
+    /// Selected model per engine id.
+    pub models: HashMap<String, String>,
+    /// Preferred input device name; None = system default.
+    pub device: Option<String>,
+    /// Language code; None = auto-detect.
+    pub language: Option<String>,
+    /// Exit right after the transcript is copied.
+    pub quit_after_copy: bool,
+    /// Keep the recorded wav instead of deleting it after transcription.
+    pub keep_recordings: bool,
+    /// API keys per cloud provider id; provider env vars take precedence.
+    pub api_keys: HashMap<String, String>,
+    /// Legacy field, migrated into api_keys on load.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub groq_api_key: Option<String>,
+    /// Visualizer mode name (waterfall / ridge / bars / rings / scope).
+    pub viz: String,
+    /// Color palette name (see ui::theme::PALETTES).
+    pub theme: String,
+    /// Global hotkey combo for the daemon, canonical form e.g. "ctrl+alt+space".
+    pub hotkey: Option<String>,
+    /// Surprise mode: pick a random visualizer + theme on every launch.
+    pub randomize: bool,
+    /// What to record: "mic", "desktop", or "both".
+    pub source: String,
+    /// Loopback input that carries system output (e.g. "BlackHole 2ch").
+    pub desktop_device: Option<String>,
+}
+
+/// Recording sources, in settings order.
+pub const SOURCES: [&str; 3] = ["mic", "desktop", "both"];
+
+impl Config {
+    /// Recording source, defaulting to the microphone for old config files
+    /// written before this setting existed.
+    pub fn source(&self) -> &str {
+        match self.source.as_str() {
+            "desktop" => "desktop",
+            "both" => "both",
+            _ => "mic",
+        }
+    }
+
+    pub fn cycle_source(&mut self) {
+        let i = SOURCES.iter().position(|s| *s == self.source()).unwrap_or(0);
+        self.source = SOURCES[(i + 1) % SOURCES.len()].to_string();
+    }
+
+    pub fn path() -> Option<PathBuf> {
+        dirs::config_dir().map(|d| d.join("wrat").join("config.json"))
+    }
+
+    pub fn load() -> Config {
+        let mut cfg: Config = Self::path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
+        if let Some(key) = cfg.groq_api_key.take() {
+            cfg.api_keys.entry("groq".into()).or_insert(key);
+        }
+        cfg
+    }
+
+    pub fn save(&self) {
+        let Some(path) = Self::path() else { return };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            let _ = std::fs::write(path, json);
+        }
+    }
+
+    pub fn model_for(&self, engine: &str) -> String {
+        self.models
+            .get(engine)
+            .cloned()
+            .unwrap_or_else(|| crate::engine::default_model(engine).to_string())
+    }
+
+    /// API key for a cloud engine: its env var wins, config second.
+    pub fn api_key_for(&self, engine: &str) -> Option<String> {
+        let env_key = crate::engine::cloud::provider(engine).map(|p| p.env_key)?;
+        std::env::var(env_key)
+            .ok()
+            .filter(|k| !k.is_empty())
+            .or_else(|| self.api_keys.get(engine).cloned().filter(|k| !k.is_empty()))
+    }
+
+    pub fn language_label(&self) -> &str {
+        self.language.as_deref().unwrap_or("auto")
+    }
+
+    pub fn cycle_language(&mut self) {
+        let current = self.language_label();
+        let idx = LANGS.iter().position(|l| *l == current).unwrap_or(0);
+        let next = LANGS[(idx + 1) % LANGS.len()];
+        self.language = if next == "auto" {
+            None
+        } else {
+            Some(next.to_string())
+        };
+    }
+}
