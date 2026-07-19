@@ -1,0 +1,248 @@
+//! `wrat service install|uninstall|restart` — start the hotkey daemon at
+//! login. LaunchAgent on macOS, systemd user unit on Linux, Run registry key
+//! on Windows.
+
+use std::path::PathBuf;
+
+const MAC_LABEL: &str = "dev.wrat.daemon";
+
+fn exe() -> Result<String, String> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok())
+        .map(|p| p.display().to_string())
+        .ok_or("could not resolve wrat binary path".into())
+}
+
+pub fn install() -> Result<String, String> {
+    let exe = exe()?;
+    // A launchd agent whose binary lives in Documents/Desktop/Downloads is
+    // suspended before main by macOS privacy protection — it looks exactly
+    // like "the hotkey silently stopped working". Refuse to set that up.
+    #[cfg(target_os = "macos")]
+    if let Some(home) = dirs::home_dir().map(|h| h.display().to_string()) {
+        for guarded in ["Documents", "Desktop", "Downloads"] {
+            if exe.starts_with(&format!("{home}/{guarded}/")) {
+                return Err(format!(
+                    "the wrat binary is inside ~/{guarded}, which macOS protects — a \
+                     login agent there gets blocked before it can start. Install it \
+                     somewhere neutral first:\n    cargo install --path .\n\
+                     then run: ~/.cargo/bin/wrat service install"
+                ));
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = agent_plist_path()?;
+        // launchd gives an agent almost no environment: no HOME, and a PATH of
+        // just /usr/bin:/bin:/usr/sbin:/sbin. wrat needs HOME to find its
+        // config, and homebrew paths for ffmpeg/whisper — so spell both out.
+        // The log file makes a misbehaving daemon diagnosable instead of silent.
+        let home = dirs::home_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let log = log_path()?.display().to_string();
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>{MAC_LABEL}</string>
+    <key>ProgramArguments</key>
+    <array><string>{exe}</string><string>daemon</string></array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key><string>{home}</string>
+        <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>StandardOutPath</key><string>{log}</string>
+    <key>StandardErrorPath</key><string>{log}</string>
+</dict>
+</plist>
+"#
+        );
+        if let Some(parent) = plist_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&plist_path, plist).map_err(|e| e.to_string())?;
+        // bootout first so re-install picks up a moved binary
+        let _ = launchctl(&["bootout", &format!("gui/{}/{MAC_LABEL}", uid())]);
+        launchctl(&[
+            "bootstrap",
+            &format!("gui/{}", uid()),
+            &plist_path.display().to_string(),
+        ])?;
+        Ok(format!(
+            "daemon installed & started — runs at every login ({})",
+            plist_path.display()
+        ))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let unit_path = systemd_unit_path()?;
+        let unit = format!(
+            "[Unit]\nDescription=wrat global hotkey daemon\n\n[Service]\nExecStart={exe} daemon\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
+        );
+        if let Some(parent) = unit_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&unit_path, unit).map_err(|e| e.to_string())?;
+        run("systemctl", &["--user", "daemon-reload"])?;
+        run("systemctl", &["--user", "enable", "--now", "wrat-daemon.service"])?;
+        Ok(format!(
+            "daemon installed & started via systemd user unit ({})",
+            unit_path.display()
+        ))
+    }
+    #[cfg(windows)]
+    {
+        run(
+            "reg",
+            &[
+                "add",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "wrat",
+                "/t",
+                "REG_SZ",
+                "/d",
+                &format!("\"{exe}\" daemon"),
+                "/f",
+            ],
+        )?;
+        let _ = std::process::Command::new(&exe).arg("daemon").spawn();
+        Ok("daemon registered for startup (HKCU Run key) and started".into())
+    }
+}
+
+pub fn uninstall() -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let plist_path = agent_plist_path()?;
+        let _ = launchctl(&["bootout", &format!("gui/{}/{MAC_LABEL}", uid())]);
+        let _ = std::fs::remove_file(&plist_path);
+        Ok("daemon stopped and removed from login items".into())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = run("systemctl", &["--user", "disable", "--now", "wrat-daemon.service"]);
+        let _ = std::fs::remove_file(systemd_unit_path()?);
+        let _ = run("systemctl", &["--user", "daemon-reload"]);
+        Ok("daemon stopped and systemd unit removed".into())
+    }
+    #[cfg(windows)]
+    {
+        run(
+            "reg",
+            &[
+                "delete",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "wrat",
+                "/f",
+            ],
+        )?;
+        Ok("startup entry removed (running daemon exits on next reboot or kill it manually)".into())
+    }
+}
+
+/// Restart so a changed hotkey takes effect. Best-effort.
+pub fn restart() -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        launchctl(&["kickstart", "-k", &format!("gui/{}/{MAC_LABEL}", uid())])?;
+        Ok("daemon restarted with the new hotkey".into())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        run("systemctl", &["--user", "restart", "wrat-daemon.service"])?;
+        Ok("daemon restarted with the new hotkey".into())
+    }
+    #[cfg(windows)]
+    {
+        Err("restart the wrat daemon (or log out/in) to apply the new hotkey".into())
+    }
+}
+
+pub fn is_installed() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        agent_plist_path().map(|p| p.exists()).unwrap_or(false)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        systemd_unit_path().map(|p| p.exists()).unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                "/v",
+                "wrat",
+            ])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+}
+
+/// Where the daemon's stdout/stderr land, so "the hotkey did nothing" is
+/// always debuggable: `tail ~/Library/Application Support/wrat/daemon.log`.
+#[cfg(target_os = "macos")]
+fn log_path() -> Result<PathBuf, String> {
+    let dir = dirs::data_dir()
+        .ok_or("no data directory")?
+        .join("wrat");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join("daemon.log"))
+}
+
+#[cfg(target_os = "macos")]
+fn agent_plist_path() -> Result<PathBuf, String> {
+    dirs::home_dir()
+        .map(|h| h.join("Library/LaunchAgents").join(format!("{MAC_LABEL}.plist")))
+        .ok_or("no home directory".into())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn systemd_unit_path() -> Result<PathBuf, String> {
+    dirs::config_dir()
+        .map(|c| c.join("systemd/user/wrat-daemon.service"))
+        .ok_or("no config directory".into())
+}
+
+#[cfg(target_os = "macos")]
+fn uid() -> u32 {
+    unsafe { getuid() }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn getuid() -> u32;
+}
+
+#[cfg(target_os = "macos")]
+fn launchctl(args: &[&str]) -> Result<(), String> {
+    run("launchctl", args)
+}
+
+fn run(bin: &str, args: &[&str]) -> Result<(), String> {
+    let out = std::process::Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("could not run {bin}: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{bin} {} failed: {}",
+            args.first().unwrap_or(&""),
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
