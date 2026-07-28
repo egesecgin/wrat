@@ -1,0 +1,116 @@
+# wrat
+
+**w**hisper + **rat**atui. Tap a key, talk, tap again — your words are on the clipboard.
+
+wrat is a tiny terminal app for voice-to-text. Hit a global hotkey from
+anywhere, a little window pops up and starts recording with a live audio
+visualizer, tap the key again and the transcript lands in your clipboard.
+That's the whole thing. One ~3 MB binary, no background bloat, transcription
+runs on your machine or in the cloud — your call.
+
+```
+ ● REC 00:07   rings · synthwave           MacBook Air Microphone   MLX Whisper · large-v3-turbo
+ ████████████████████▌···························································
+        ╭───╮    the audio you're speaking, drawn live
+     ╭──╯   ╰──╮
+ enter transcribe  ·  v view  ·  t theme  ·  h history  ·  s settings  ·  q quit
+```
+
+## Why
+
+I wanted dictation that's one keystroke away, doesn't phone home unless I let
+it, and is actually nice to look at while I talk. Everything else felt like a
+heavy GUI app or a cloud-only subscription. So, terminal it is.
+
+## Install
+
+macOS or Linux:
+
+```sh
+cargo install --path .
+```
+
+Then run `wrat` once — it walks you through picking an engine, a model, your
+mic, and a global hotkey. First launch does all the setup for you.
+
+(Homebrew tap + a one-line installer live in `extras/` if you'd rather.)
+
+## The flow
+
+1. Bind a hotkey in setup (I use a plain **ctrl+shift** tap).
+2. Tap it anywhere → window appears, already recording.
+3. Talk. Watch the waveform do its thing.
+4. Tap again → transcript copied, quick "done" animation, then the window
+   shrinks to a tiny badge in the corner and waits. Tap again for a new take,
+   `h` to read what it heard, `q` when you actually want it gone.
+
+Drag an audio or video file onto the window (or `wrat talk.mp4`) and it
+transcribes that instead. Long recordings, big files — handled, it compresses
+before upload.
+
+## Recording desktop audio
+
+Settings → options → **record** switches between **microphone**, **desktop
+audio**, and **mic + desktop** (mixed into one track).
+
+macOS gives apps no way to grab system output directly, so desktop capture
+needs a loopback driver — install one once and wrat finds it automatically:
+
+```sh
+brew install blackhole-2ch
+```
+
+Then in Audio MIDI Setup make a Multi-Output Device (your speakers +
+BlackHole) so you still hear things while it records.
+
+## Engines
+
+Pick whatever fits. On-device or cloud, swap anytime in settings.
+
+| | engine | notes |
+|---|---|---|
+| local | **MLX Whisper** | fast on Apple Silicon, `pip install mlx-whisper` |
+| local | **whisper.cpp** | everywhere, `brew install whisper-cpp` |
+| cloud | **OpenAI · Groq · Mistral · Fireworks · ElevenLabs · Deepgram** | paste an API key, done |
+
+Models download in-app with a progress bar. Setup even sizes up your machine
+and tells you whether local is a good idea or the cloud will be happier.
+
+## The fun part
+
+Nine live visualizers — spectrogram, ridgeline, bars, oscilloscope, a spinning
+polar scope, particle swarm, glyph rain, more. Five color themes. `v` cycles
+views, `t` cycles themes, or turn on **surprise me** and get a random combo
+every launch. It's a terminal app that looks like a toy synth, on purpose.
+
+## Keys
+
+| key | does |
+|---|---|
+| `enter` / `space` | stop + transcribe |
+| `v` / `t` | next visualizer / theme |
+| `h` | history (browse past transcripts, `enter` re-copies) |
+| `s` | settings |
+| `r` | record again |
+| `q` / `esc` | quit |
+
+Mouse works too — hover, click, scroll, right-click for dropdowns.
+
+## Where things live
+
+- config: `~/.config/wrat/config.json` (macOS: `~/Library/Application Support/wrat/`)
+- kept recordings (optional): same folder, saved as small `.m4a`
+- history: `history.jsonl` next to the config
+
+## macOS app
+
+```sh
+wrat app install
+```
+
+Adds a real `Wrat.app` to your Applications so Spotlight can launch it too —
+separate from the hotkey, for when you just want to poke at settings or history.
+
+## License
+
+MIT
