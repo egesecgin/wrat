@@ -111,6 +111,16 @@ wrat app install
 Adds a real `Wrat.app` to your Applications so Spotlight can launch it too —
 separate from the hotkey, for when you just want to poke at settings or history.
 
+## Under the hood
+
+Rust, [ratatui](https://ratatui.rs) for the interface, `cpal` for audio,
+`realfft` for the spectrum, `ureq` for the cloud calls. No async runtime, no
+GUI toolkit, no image library — about 3 MB of binary.
+
+[ARCHITECTURE.md](ARCHITECTURE.md) has the module map, what every dependency is
+there for, and the platform quirks I hit (macOS privacy folders silently
+killing login agents, Carbon event loops, why a terminal window can't float).
+
 ## License
 
 MIT
