@@ -19,7 +19,7 @@ use std::time::Instant;
 
 type Hits = Vec<(Rect, Hit)>;
 
-/// Seconds since the first frame — drives the "always alive" animations
+/// Seconds since the first frame, drives the "always alive" animations
 /// (breathing borders, shimmer) without threading state everywhere.
 pub(crate) fn anim_t() -> f32 {
     use std::sync::OnceLock;
@@ -42,7 +42,7 @@ pub(crate) fn mix(a: Color, b: Color, f: f32) -> Color {
 
 // ── pixel sprites (no emojis) ───────────────────────────────────────────────
 // Tiny 3-cell half-block drawings: each char packs two vertical pixels
-// (fg = upper, bg would bleed — so lone pixels use ▀/▄ with fg only).
+// (fg = upper, bg would bleed, so lone pixels use ▀/▄ with fg only).
 
 const SPRITE_DEVICE: Color = Color::Rgb(0x7d, 0xd4, 0xa8);
 const SPRITE_CLOUD: Color = Color::Rgb(0x8f, 0xb8, 0xf2);
@@ -142,7 +142,7 @@ fn draw_record(f: &mut Frame, app: &App, hits: &mut Hits) {
             format!("⚠ {e}")
         } else if app.engine_missing.is_some() {
             format!(
-                "⚠ {} unavailable — {} · press s",
+                "⚠ {} unavailable, {} · press s",
                 engine::label(&app.cfg.engine),
                 app.engine_missing.as_deref().unwrap_or("")
             )
@@ -482,7 +482,7 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
             Paragraph::new(vec![
                 Line::from(""),
                 Line::from(Span::styled(
-                    "nothing here yet — your transcripts will show up as you dictate",
+                    "nothing here yet, your transcripts will show up as you dictate",
                     Style::default().fg(theme::DIM),
                 )),
                 Line::from(""),
@@ -676,7 +676,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
     ])
     .split(panel_area);
 
-    // engines — on-device first (list order), icons mark the difference
+    // engines, on-device first (list order), icons mark the difference
     let engine_rows: Vec<(Line, Option<Line>)> = s
         .engines
         .iter()
@@ -853,7 +853,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
         " type the combo and press enter · esc cancels".to_string()
     } else if let Some(dl) = &app.download {
         match dl.progress() {
-            Some(p) => format!(" downloading {} — {:.0}%", dl.model_id, p * 100.0),
+            Some(p) => format!(" downloading {}, {:.0}%", dl.model_id, p * 100.0),
             None => format!(" downloading {}…", dl.model_id),
         }
     } else if !s.status.is_empty() {
@@ -906,7 +906,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
         draw_input(
             f,
             box_area,
-            "type your combo — e.g. ctrl+shift or cmd+shift+d",
+            "type your combo, e.g. ctrl+shift or cmd+shift+d",
             &app.key_input,
         );
     }

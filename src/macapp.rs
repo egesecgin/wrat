@@ -1,8 +1,8 @@
-//! `wrat app install|uninstall` — wraps wrat in a real macOS `.app` bundle so
+//! `wrat app install|uninstall`, wraps wrat in a real macOS `.app` bundle so
 //! it's Spotlight-searchable and double-clickable, as a second entry point
 //! alongside the global hotkey. Opening the app runs a plain `wrat` session
 //! (no `--hotkey`, no daemon toggle handshake) in the same terminal/window
-//! spot the hotkey path uses — from there `s` (settings) and `h` (history)
+//! spot the hotkey path uses, from there `s` (settings) and `h` (history)
 //! are one keypress away.
 //!
 //! No compiled stub, no code signing, no dependency: the bundle's
@@ -77,7 +77,7 @@ pub fn install() -> Result<String, String> {
         .status();
 
     Ok(format!(
-        "installed {} — press Cmd+Space and type \"wrat\" to find it",
+        "installed {}, press Cmd+Space and type \"wrat\" to find it",
         bundle.display()
     ))
 }

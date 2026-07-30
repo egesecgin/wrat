@@ -266,9 +266,9 @@ pub struct App {
     pub current_file: Option<(String, usize, usize)>,
     /// Transcripts collected from a multi-file batch.
     batch: Vec<String>,
-    /// Last time the selection moved anywhere — drives the flash animation.
+    /// Last time the selection moved anywhere, drives the flash animation.
     pulse: Option<Instant>,
-    /// Screen-space smoothed duo traces (256 columns each) — kills flicker.
+    /// Screen-space smoothed duo traces (256 columns each), kills flicker.
     pub duo_a: Vec<f32>,
     pub duo_b: Vec<f32>,
     /// Unsmoothed bands from the latest FFT column (ridge front line).
@@ -278,7 +278,7 @@ pub struct App {
     /// Particle swarm: (x, y, vx, vy, hue) in 0..1 space.
     pub swarm: Vec<(f32, f32, f32, f32, f32)>,
     /// The launch script could not place the window on the secondary display
-    /// (Terminal lacks the Accessibility grant) — show how to fix it.
+    /// (Terminal lacks the Accessibility grant), show how to fix it.
     pub accessibility_hint: bool,
     /// Loaded transcription history (newest first) + cursor for the screen.
     pub history: Vec<history::Entry>,
@@ -292,7 +292,7 @@ impl App {
         if quick {
             cfg.quit_after_copy = true;
         }
-        // Surprise mode: a fresh look every launch (in-memory only — the
+        // Surprise mode: a fresh look every launch (in-memory only, the
         // next launch rolls again).
         if cfg.randomize {
             let seed = std::time::SystemTime::now()
@@ -311,7 +311,7 @@ impl App {
         }
 
         // During onboarding the mic starts on the mic-check step, not at
-        // launch — no permission prompt before the user expects one.
+        // launch, no permission prompt before the user expects one.
         let (capture, capture_error) = if setup {
             (None, None)
         } else {
@@ -428,7 +428,7 @@ impl App {
     }
 
     /// Queue media files (CLI args or drag-and-drop) and start the batch.
-    /// The mic capture is released — file mode and mic mode don't mix.
+    /// The mic capture is released, file mode and mic mode don't mix.
     pub fn queue_files(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {
             return;
@@ -510,11 +510,11 @@ impl App {
             }
             // Second hotkey press while we're on screen: finish or dismiss.
             if self.hotkey_mode && crate::daemon::take_toggle() {
-                // Every tap also pulls the window back to the front — it may
+                // Every tap also pulls the window back to the front, it may
                 // have been buried while you worked in another app.
                 #[cfg(target_os = "macos")]
                 self.raise_window();
-                // The hotkey only ever starts and finishes a recording — it
+                // The hotkey only ever starts and finishes a recording, it
                 // never quits wrat. Quitting is `q` or closing the terminal.
                 match self.screen {
                     Screen::Record if self.capture.is_some() => self.stop_and_transcribe(),
@@ -557,7 +557,7 @@ impl App {
         }
     }
 
-    /// Palette resolved from config — the single source for all viz colors.
+    /// Palette resolved from config, the single source for all viz colors.
     pub fn palette(&self) -> &'static ui::theme::Palette {
         &ui::theme::PALETTES[ui::theme::palette_index(&self.cfg.theme)]
     }
@@ -575,7 +575,7 @@ impl App {
             }
 
             // Band smoothing: fast attack, slow decay; peak caps fall with
-            // "gravity" — this is what makes bars/ridge feel alive.
+            // "gravity", this is what makes bars/ridge feel alive.
             if let Some(col) = self.spectro.cols.back() {
                 let fresh = crate::dsp::bands(col, self.bands.len(), self.spectro.sample_rate);
                 for (i, v) in fresh.iter().enumerate() {
@@ -589,7 +589,7 @@ impl App {
                 }
                 self.bands_raw = fresh;
             }
-            // Ridge history: a fresh (unsmoothed) line every tick — snappy.
+            // Ridge history: a fresh (unsmoothed) line every tick, snappy.
             self.ridge_tick = self.ridge_tick.wrapping_add(1);
             self.ridge.push_back(self.bands_raw.clone());
             while self.ridge.len() > 26 {
@@ -609,7 +609,7 @@ impl App {
             }
 
             // Duo traces: resample the triggered window into fixed screen
-            // columns and exponentially smooth — solid lines, no flicker.
+            // columns and exponentially smooth, solid lines, no flicker.
             if !self.scope_buf.is_empty() {
                 let take = 2400.min(self.scope_buf.len());
                 let region = &self.scope_buf[self.scope_buf.len() - take..];
@@ -653,7 +653,7 @@ impl App {
             // centre, so it always settled into one tight ring and stayed
             // there. Now each particle keeps its own orbit radius and angular
             // speed, drifts through a slow curl-noise field, and gets thrown
-            // outward by your voice — it never reaches equilibrium.
+            // outward by your voice, it never reaches equilibrium.
             if self.swarm.is_empty() {
                 self.swarm = (0..200)
                     .map(|i| {
@@ -695,7 +695,7 @@ impl App {
 
                 p.2 += dx / dist * (radial + burst) - dy / dist * tangential + n1 * 0.0016;
                 p.3 += dy / dist * (radial + burst) + dx / dist * tangential + n2 * 0.0016;
-                // Light damping — enough to stay smooth, not enough to settle.
+                // Light damping, enough to stay smooth, not enough to settle.
                 p.2 *= 0.972;
                 p.3 *= 0.972;
                 p.0 += p.2;
@@ -772,7 +772,20 @@ impl App {
                     match result {
                         Ok(text) if text.trim().is_empty() => {
                             self.transcript = None;
-                            self.error = Some("no speech detected".into());
+                            // A silent desktop recording is nearly always the
+                            // macOS system-audio permission rather than actual
+                            // silence: Apple's tap yields zeroes when it isn't
+                            // granted, with no error anywhere.
+                            self.error = Some(if self.cfg.source() != "mic"
+                                && cfg!(target_os = "macos")
+                            {
+                                "nothing was captured. Enable System Settings > Privacy & \
+                                 Security > Screen & System Audio Recording for your terminal, \
+                                 then record again"
+                                    .to_string()
+                            } else {
+                                "no speech detected".to_string()
+                            });
                         }
                         Ok(text) => {
                             self.error = None;
@@ -827,7 +840,7 @@ impl App {
         if let Some(result) = finished {
             let dl = self.download.take().unwrap();
             let status = match result {
-                Ok(()) => format!("downloaded {} — press enter to use it", dl.model_id),
+                Ok(()) => format!("downloaded {}, press enter to use it", dl.model_id),
                 Err(e) => format!("download failed: {e}"),
             };
             self.settings.status = status.clone();
@@ -850,8 +863,8 @@ impl App {
             if let Some(ob) = &mut self.onboard {
                 let label = ob.install.take().map(|j| j.label).unwrap_or_default();
                 ob.status = match result {
-                    Ok(()) => format!("✓ {label} done — press enter to continue"),
-                    Err(e) => format!("✗ {label} failed: {e} — pick another option or skip (s)"),
+                    Ok(()) => format!("✓ {label} done, press enter to continue"),
+                    Err(e) => format!("✗ {label} failed: {e}, pick another option or skip (s)"),
                 };
             }
         }
@@ -863,7 +876,7 @@ impl App {
             return;
         }
         if self.exiting.is_some() {
-            return; // exit animation is playing — ignore input
+            return; // exit animation is playing, ignore input
         }
         if matches!(
             key.code,
@@ -935,7 +948,7 @@ impl App {
                     }
                     return;
                 }
-                // Hover moves focus/selection — click then confirms.
+                // Hover moves focus/selection, click then confirms.
                 match hit {
                     Some(Hit::SettingsRow { panel, row }) => {
                         let cur = match panel {
@@ -1330,7 +1343,7 @@ impl App {
                         Some(combo) => self.set_hotkey(combo),
                         None => {
                             self.settings.status =
-                                "could not parse — try ctrl+shift or cmd+shift+d".into()
+                                "could not parse, try ctrl+shift or cmd+shift+d".into()
                         }
                     }
                 }
@@ -1378,7 +1391,7 @@ impl App {
                 }
             } else {
                 self.settings.status =
-                    "combo needs ctrl/alt — or press t to type one (ctrl+shift, cmd+…)".into();
+                    "combo needs ctrl/alt, or press t to type one (ctrl+shift, cmd+…)".into();
             }
             return;
         }
@@ -1534,12 +1547,16 @@ impl App {
                         }
                         self.settings.status = match self.cfg.source() {
                             "mic" => "recording your microphone".into(),
-                            s => match audio::find_loopback() {
-                                Some(d) => format!("{s}: using {d}"),
-                                None => format!(
-                                    "{s} needs a loopback device — brew install blackhole-2ch"
-                                ),
-                            },
+                            s if audio::desktop_capture_available() => {
+                                let mut msg = format!("{s}: {}", audio::desktop_source_label());
+                                if cfg!(target_os = "macos") && audio::find_loopback().is_none() {
+                                    msg.push_str(
+                                        " (needs Screen & System Audio Recording permission)",
+                                    );
+                                }
+                                msg
+                            }
+                            s => format!("{s}: no way to capture system audio on this machine"),
                         };
                     }
                     1 => self.cfg.cycle_language(),
@@ -1559,7 +1576,7 @@ impl App {
                         self.hotkey_capture = true;
                         self.settings.status =
                             "press the new combo now (needs ctrl/alt) · esc cancels".into();
-                        return; // don't save yet — capture handler does
+                        return; // don't save yet, capture handler does
                     }
                 }
                 self.cfg.save();
@@ -1613,7 +1630,7 @@ impl App {
                             }
                             None => {
                                 ob.status =
-                                    "could not parse — try like: ctrl+alt+space or cmd+shift+d"
+                                    "could not parse, try like: ctrl+alt+space or cmd+shift+d"
                                         .into()
                             }
                         },
@@ -1649,7 +1666,7 @@ impl App {
                 KeyCode::Char('q') => self.should_quit = true,
                 KeyCode::Enter => {
                     if ob.install.is_some() {
-                        ob.status = "still working — hold on".into();
+                        ob.status = "still working, hold on".into();
                         return;
                     }
                     let Some(row) = self.settings.engines.get(ob.sel) else {
@@ -1683,7 +1700,7 @@ impl App {
                                     .unwrap_or_else(|| hint.clone());
                                 let _ = clipboard::copy(&cmd);
                                 ob.status = format!(
-                                    "can't run this one for you — copied `{cmd}`; run it in another terminal, then press enter again"
+                                    "can't run this one for you, copied `{cmd}`; run it in another terminal, then press enter again"
                                 );
                                 self.settings.refresh(&self.cfg);
                             }
@@ -1701,7 +1718,7 @@ impl App {
                 KeyCode::Char('q') => self.should_quit = true,
                 KeyCode::Enter => {
                     if ob.install.is_some() || self.download.is_some() {
-                        ob.status = "still working — hold on".into();
+                        ob.status = "still working, hold on".into();
                         return;
                     }
                     let Some(model) = self.settings.models.get(ob.sel).cloned() else {
@@ -1805,7 +1822,7 @@ impl App {
                     KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
                     _ => {
                         ob.status =
-                            "that had no ctrl/alt in it — plain keys make bad global hotkeys"
+                            "that had no ctrl/alt in it, plain keys make bad global hotkeys"
                                 .into();
                     }
                 }
@@ -1863,7 +1880,7 @@ impl App {
                             }
                             Err(e) => {
                                 ob.status = format!(
-                                    "✗ {e} — pick another option below, the key is saved either way"
+                                    "✗ {e}, pick another option below, the key is saved either way"
                                 );
                             }
                         }
@@ -1885,7 +1902,7 @@ impl App {
                     } else {
                         let _ = clipboard::copy(&target.snippet);
                         ob.hotkey_done =
-                            Some(format!("snippet copied — {}", target.reload_hint));
+                            Some(format!("snippet copied, {}", target.reload_hint));
                         ob.step = Step::Done;
                     }
                 }
@@ -1997,7 +2014,7 @@ impl App {
         let Some(capture) = self.capture.take() else {
             return;
         };
-        // The recording already exists on disk — the capture streamed it there
+        // The recording already exists on disk, the capture streamed it there
         // as it arrived, so there is nothing to encode here and no length cap.
         let (wav, seconds) = match capture.finish() {
             Ok(pair) => pair,
@@ -2009,13 +2026,13 @@ impl App {
         };
         if seconds < MIN_RECORDING_SECS {
             let _ = std::fs::remove_file(&wav);
-            self.error = Some("recording too short — nothing to transcribe".into());
+            self.error = Some("recording too short, nothing to transcribe".into());
             self.screen = Screen::Result;
             return;
         }
         self.rec_seconds = seconds;
 
-        // Kept recordings are archived as m4a — roughly a fifth the size of
+        // Kept recordings are archived as m4a, roughly a fifth the size of
         // the WAV for speech, and a format every cloud engine accepts as-is.
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -2103,7 +2120,7 @@ fn pick_default_engine(cfg: &Config) -> String {
         }
     }
     // Nothing installed: default to whisper.cpp (best install story everywhere)
-    // — the UI will show the install hint.
+    //, the UI will show the install hint.
     "whispercpp".to_string()
 }
 

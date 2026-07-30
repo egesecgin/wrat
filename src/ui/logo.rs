@@ -1,11 +1,11 @@
-//! The WRAT monogram: W, R, A, T drawn as one interlocked pixel figure —
+//! The WRAT monogram: W, R, A, T drawn as one interlocked pixel figure,
 //! each letter shares its left stroke with the previous letter's right
 //! stroke. Rendered with half-blocks (two pixels per terminal row), colored
 //! by a gradient that is re-randomized every launch, and the A is drawn as
 //! an outline (its counter stays hollow), per the original sketch.
 //!
 //! Grid legend: '.' empty · 'w' 'r' 'a' 't' letter pixels.
-//! The map is the single source of truth — edit it, everything follows.
+//! The map is the single source of truth, edit it, everything follows.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -14,8 +14,8 @@ use ratatui::widgets::Widget;
 
 /// W's right stroke IS R's left stroke, R's top bar runs into A's left leg,
 /// A's right leg IS T's stem, and T's crossbar rides over A's top (the
-/// purple cross in the original sketch). A stays hollow — outline only.
-/// Grid lives in `crate::branding` — the macOS app icon rasterizes the same
+/// purple cross in the original sketch). A stays hollow, outline only.
+/// Grid lives in `crate::branding`, the macOS app icon rasterizes the same
 /// shape, so there is exactly one source of truth for it.
 use crate::branding::LOGO_GRID as GRID;
 
@@ -86,7 +86,7 @@ pub fn cell_height() -> u16 {
 
 pub struct LogoWidget<'a> {
     pub colors: &'a LogoColors,
-    /// 0.0..=1.0 — pixels assemble in random order during the intro.
+    /// 0.0..=1.0, pixels assemble in random order during the intro.
     pub reveal: f32,
 }
 
@@ -111,7 +111,7 @@ impl Widget for LogoWidget<'_> {
                 return None;
             }
             // Each letter takes a band of the gradient, so the four letters
-            // read as separate colors while shared strokes mark the seams —
+            // read as separate colors while shared strokes mark the seams,
             // plus a slight per-row drift so bands aren't flat.
             let base = match ch {
                 'w' => 0.0,

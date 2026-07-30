@@ -2,7 +2,7 @@ use realfft::{RealFftPlanner, RealToComplex};
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-/// FFT window size. 2048 @ 16 kHz ≈ 7.8 Hz bins, @ 48 kHz ≈ 23 Hz bins —
+/// FFT window size. 2048 @ 16 kHz ≈ 7.8 Hz bins, @ 48 kHz ≈ 23 Hz bins,
 /// plenty for a visual spectrogram while staying cheap per frame.
 pub const FFT_SIZE: usize = 2048;
 
@@ -61,7 +61,7 @@ impl Spectro {
             .map(|c| {
                 let mag = (c.re * c.re + c.im * c.im).sqrt() * scale;
                 let db = 20.0 * (mag + 1e-10).log10();
-                // Map roughly -70 dB..-10 dB onto 0..1 — tuned for speech at
+                // Map roughly -70 dB..-10 dB onto 0..1, tuned for speech at
                 // normal mic gain so quiet rooms stay dark and voice glows.
                 ((db + 70.0) / 60.0).clamp(0.0, 1.0)
             })
@@ -82,7 +82,7 @@ fn hann(n: usize) -> Vec<f32> {
         .collect()
 }
 
-/// Collapse a magnitude column into `n` log-spaced frequency bands (0..1) —
+/// Collapse a magnitude column into `n` log-spaced frequency bands (0..1),
 /// the shared food for the bars / ridge / rings visualizers.
 pub fn bands(col: &[f32], n: usize, sample_rate: u32) -> Vec<f32> {
     let sr = sample_rate as f32;

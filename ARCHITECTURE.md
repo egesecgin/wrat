@@ -11,7 +11,7 @@ Three kinds of threads, no async runtime:
    resamples to 16 kHz and writes i16 straight into a wav file as sound
    arrives. Nothing is buffered in memory, so a recording is limited by disk,
    not RAM.
-2. **The UI thread** — a plain loop: read input, tick at ~30 fps, draw. One FFT
+2. **The UI thread**, a plain loop: read input, tick at ~30 fps, draw. One FFT
    per tick feeds the visualizers.
 3. **Worker threads**, spawned per job: one transcription, one model download.
    They report back over channels; the UI never blocks.
@@ -44,7 +44,7 @@ mic ──► audio callback ──► 16 kHz mono wav on disk
 | `service.rs` | install the daemon as a login service per platform |
 | `macapp.rs` | generate a macOS `.app` bundle and its icon |
 | `branding.rs` | the pixel logo grid, shared by the TUI and the app icon |
-| `ui/` | rendering only — takes `&App`, mutates nothing |
+| `ui/` | rendering only, takes `&App`, mutates nothing |
 
 `app.rs` is the big one. It's a state machine over `Screen` (record,
 transcribing, result, tucked, settings, history, onboarding) plus the
@@ -53,7 +53,7 @@ the settings and history handling out is the obvious first cut.
 
 ## Dependencies, and why each one is here
 
-Kept deliberately small — the whole binary is about 3 MB.
+Kept deliberately small, the whole binary is about 3 MB.
 
 | crate | used for | why not something else |
 |---|---|---|
@@ -62,7 +62,7 @@ Kept deliberately small — the whole binary is about 3 MB.
 | `cpal` | microphone and loopback capture | portable, no C deps to build |
 | `hound` | writing wav | tiny, does exactly one thing |
 | `realfft` | the spectrum | real-input FFT, half the work of a complex one |
-| `hound` + `realfft` | — | together they replace a whole audio framework |
+| `hound` + `realfft` | | together they replace a whole audio framework |
 | `ureq` | cloud API calls | blocking HTTP; avoids pulling in tokio for six POSTs |
 | `serde`/`serde_json` | config and history | the obvious choice |
 | `arboard` | clipboard | with a shell fallback on Linux, see `clipboard.rs` |
@@ -99,7 +99,7 @@ These were all found the hard way.
 - **A terminal window cannot float above other applications.** Terminal rejects
   the `floating` property outright; real always-on-top needs a native window.
   wrat raises its own window on every hotkey tap instead.
-- **Pure Wayland has no app-settable global hotkeys** — the compositor owns
+- **Pure Wayland has no app-settable global hotkeys**, the compositor owns
   them, so wrat writes a compositor binding rather than running its daemon.
 
 ## Testing this thing

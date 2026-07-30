@@ -1,9 +1,9 @@
-//! `wrat daemon` — tiny resident process that owns the OS-wide hotkey and
+//! `wrat daemon`, tiny resident process that owns the OS-wide hotkey and
 //! summons a terminal running `wrat --quick` when it fires.
 //!
 //! Backends (via the global-hotkey crate): Carbon RegisterEventHotKey on
 //! macOS (no accessibility permission needed), RegisterHotKey on Windows,
-//! XGrabKey on X11. Wayland compositors own their hotkeys — there the
+//! XGrabKey on X11. Wayland compositors own their hotkeys, there the
 //! onboarding writes a compositor binding instead and this daemon isn't used.
 
 use crate::config::Config;
@@ -18,7 +18,7 @@ pub fn run() -> Result<(), String> {
     // itself once.
     // Startup tracing for "the hotkey does nothing" reports. Off unless
     // WRAT_TRACE is set, and deliberately written to an absolute path that
-    // doesn't depend on HOME — the point is to work when the environment is
+    // doesn't depend on HOME, the point is to work when the environment is
     // the thing that's broken. (This is how the ~/Documents hang was found:
     // a launchd agent whose binary lives in a TCC-protected folder is
     // suspended before main, so nothing else could have shown it.)
@@ -41,13 +41,13 @@ pub fn run() -> Result<(), String> {
     let combo_text = cfg
         .hotkey
         .clone()
-        .ok_or("no hotkey configured — run `wrat setup` or set it in settings (s)")?;
+        .ok_or("no hotkey configured, run `wrat setup` or set it in settings (s)")?;
     let combo = Combo::parse(&combo_text)
         .ok_or_else(|| format!("could not parse hotkey '{combo_text}'"))?;
 
     if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_none() {
         return Err(
-            "pure Wayland session — the compositor owns global hotkeys; bind your compositor \
+            "pure Wayland session, the compositor owns global hotkeys; bind your compositor \
              to the launch command instead (wrat setup writes it for you)"
                 .into(),
         );
@@ -58,7 +58,7 @@ pub fn run() -> Result<(), String> {
     boot("single-instance-ok");
 
     // Modifier-only combos ("ctrl+shift"): Carbon's hotkey API can't register
-    // them, but CGEventSource state queries are permission-free — poll the
+    // them, but CGEventSource state queries are permission-free, poll the
     // modifier flags and fire on a clean tap-and-release.
     if combo.is_modifier_only() {
         #[cfg(target_os = "macos")]
@@ -69,7 +69,7 @@ pub fn run() -> Result<(), String> {
         }
         #[cfg(not(target_os = "macos"))]
         return Err(format!(
-            "modifier-only hotkeys ({combo_text}) are macOS-only for now — \
+            "modifier-only hotkeys ({combo_text}) are macOS-only for now, \
              add a key, e.g. {combo_text}+space"
         ));
     }
@@ -88,7 +88,7 @@ pub fn run() -> Result<(), String> {
         }
     }));
 
-    // macOS delivers Carbon hotkey events to the *application* event target —
+    // macOS delivers Carbon hotkey events to the *application* event target,
     // a bare CFRunLoopRun never dispatches them, it must be Carbon's
     // RunApplicationEventLoop (deprecated but alive and exactly right for a
     // headless hotkey daemon). Other platforms get an internal listener
@@ -113,7 +113,7 @@ extern "C" {
 
 // ── modifier-only hotkey (macOS) ────────────────────────────────────────────
 // CGEventSource *state queries* need no Input Monitoring / Accessibility
-// permission (unlike event taps) — we only ever ask "is this key down right
+// permission (unlike event taps), we only ever ask "is this key down right
 // now", never observe the event stream.
 
 #[cfg(target_os = "macos")]
@@ -130,7 +130,7 @@ fn modifier_poll_loop(combo: &Combo) -> ! {
     const CTRL: u64 = 0x0004_0000;
     const ALT: u64 = 0x0008_0000;
     const CMD: u64 = 0x0010_0000;
-    // Virtual keycodes that ARE modifiers — everything else counts as "the
+    // Virtual keycodes that ARE modifiers, everything else counts as "the
     // user was typing a real shortcut, don't fire".
     const MOD_KEYCODES: [u16; 10] = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63];
 
@@ -168,7 +168,7 @@ fn modifier_poll_loop(combo: &Combo) -> ! {
         }
         if armed {
             // Any real key going down while held means this was a normal
-            // shortcut — disarm the tap.
+            // shortcut, disarm the tap.
             if !dirty {
                 for key in 0u16..127 {
                     if MOD_KEYCODES.contains(&key) {
@@ -192,7 +192,7 @@ fn modifier_poll_loop(combo: &Combo) -> ! {
                 }
                 armed = false;
             } else if !exact {
-                // extra modifier joined in — not our tap
+                // extra modifier joined in, not our tap
                 dirty = true;
             }
         }
@@ -205,7 +205,7 @@ fn spawn_launcher() {
     // behind whatever you were doing, so fronting it is the whole point of
     // tapping the key again.
     //
-    // `open -a` goes through LaunchServices, which — unlike Apple Events —
+    // `open -a` goes through LaunchServices, which, unlike Apple Events,
     // needs no automation permission, so this works from a LaunchAgent.
     if instance_alive() {
         let _ = std::fs::write(toggle_path(), b"1");
@@ -349,7 +349,7 @@ fn code_from_name(name: &str) -> Option<Code> {
 ///
 /// The subtlety is `wrat service restart`: launchd SIGTERMs the old daemon and
 /// starts the new one immediately, so for a moment both exist. A naive "pid in
-/// the file is alive, therefore refuse to start" check loses that race — the
+/// the file is alive, therefore refuse to start" check loses that race, the
 /// new daemon exits, launchd's KeepAlive restarts it, and it flaps. So wait
 /// briefly for the previous one to go away, and only give up if it truly
 /// outlives that grace period.

@@ -1,16 +1,16 @@
-# Homebrew CORE formula (build-from-source) — for submitting wrat to the
+# Homebrew CORE formula (build-from-source), for submitting wrat to the
 # official Homebrew/homebrew-core repository, where `brew install wrat` works
 # with no tap.
 #
 # What homebrew-core requires (their acceptable-formulae policy):
 #   - open-source license (MIT: yes) and a stable, tagged release
-#   - builds from source (this file) — no shipping your own binaries
+#   - builds from source (this file), no shipping your own binaries
 #   - "notability": the project should show real-world use; the informal
 #     bar reviewers apply is roughly >=75 GitHub stars or >=30 forks or
 #     inclusion in other distros. Grow the tap install base first.
 #   - `brew audit --strict --new --online wrat` must pass
 #
-# There is no separate safety application — the audit + human review by
+# There is no separate safety application, the audit + human review by
 # Homebrew maintainers IS the process. CLI tools installed via brew are not
 # Gatekeeper-quarantined, so no Apple notarization is involved either.
 #

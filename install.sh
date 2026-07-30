@@ -1,5 +1,5 @@
 #!/bin/sh
-# wrat installer — grabs the latest release binary for this platform, puts it
+# wrat installer, grabs the latest release binary for this platform, puts it
 # on PATH, and runs the guided setup. Falls back to building from source with
 # cargo when no prebuilt binary matches.
 #
@@ -34,12 +34,12 @@ if [ -n "$target" ] && [ "$REPO" != "OWNER/wrat" ]; then
     rm -f /tmp/wrat.tar.gz
     installed="binary"
   else
-    say "no prebuilt binary for $target — will build from source"
+    say "no prebuilt binary for $target, will build from source"
   fi
 fi
 
 if [ -z "$installed" ]; then
-  command -v cargo >/dev/null 2>&1 || die "cargo not found — install Rust from https://rustup.rs and re-run"
+  command -v cargo >/dev/null 2>&1 || die "cargo not found, install Rust from https://rustup.rs and re-run"
   if [ "$os" = "Linux" ]; then
     say "building needs ALSA headers (arch: alsa-lib · debian: libasound2-dev)"
   fi

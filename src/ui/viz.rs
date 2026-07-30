@@ -1,13 +1,13 @@
 //! The visualizer zoo. Everything reads pre-smoothed data from `App`
 //! (bands / ridge history / scope buffer) and draws straight into the buffer
-//! or a braille Canvas — no allocations beyond per-frame point vectors.
+//! or a braille Canvas, no allocations beyond per-frame point vectors.
 //!
 //! Modes:
-//!   waterfall — scrolling spectrogram (half-block, double vertical res)
-//!   ridge     — joy-division pseudo-3D ridgeline of recent spectra
-//!   bars      — spectrum analyzer with gravity peak caps
-//!   rings     — polar oscilloscope: waveform orbiting a pulsing core
-//!   scope     — classic triggered oscilloscope
+//!   waterfall, scrolling spectrogram (half-block, double vertical res)
+//!   ridge, joy-division pseudo-3D ridgeline of recent spectra
+//!   bars, spectrum analyzer with gravity peak caps
+//!   rings, polar oscilloscope: waveform orbiting a pulsing core
+//!   scope, classic triggered oscilloscope
 
 use crate::app::App;
 use crate::dsp::trigger_offset;
@@ -50,7 +50,7 @@ pub fn draw_bars(f: &mut Frame, area: Rect, app: &App) {
             } else if cell_fill > 0.0 {
                 let glyph = PARTIALS[((cell_fill * 7.0) as usize).min(7)];
                 cell.set_char(glyph);
-                // Color by how high this row sits — gradient climbs the bar.
+                // Color by how high this row sits, gradient climbs the bar.
                 cell.set_fg(pal.heat(0.15 + 0.85 * row_from_bottom as f32 / h as f32));
             } else if row_from_bottom == 0 {
                 // Idle baseline so silence still shows a living floor.
@@ -75,7 +75,7 @@ pub fn draw_ridge(f: &mut Frame, area: Rect, app: &App) {
         .y_bounds([0.0, 100.0])
         .paint(|ctx: &mut Context| {
             // Back-to-front: older lines sit higher and dimmer, new line hot.
-            // Loudness pushes the whole terrain up — the ridge jumps with
+            // Loudness pushes the whole terrain up, the ridge jumps with
             // your voice instead of politely rippling.
             let boost = 1.0 + app.level as f64 * 2.2;
             for (i, line) in app.ridge.iter().enumerate() {
@@ -114,11 +114,11 @@ pub fn draw_rings(f: &mut Frame, area: Rect, app: &App) {
     if area.width < 8 || area.height < 4 {
         return;
     }
-    // Terminal cells are ~2:1 — widen x bounds so circles look round.
+    // Terminal cells are ~2:1, widen x bounds so circles look round.
     let aspect = 2.0;
     let level = app.level as f64;
     // The disc spins (faster when loud) and wobbles its tilt like a coin
-    // settling on a table — flat 2D primitives, honest 3D feel.
+    // settling on a table, flat 2D primitives, honest 3D feel.
     let t = crate::ui::anim_t() as f64;
     let spin = t * (0.6 + level * 5.0);
     let tilt = 0.62 + 0.3 * (t * 0.55).sin();
@@ -127,7 +127,7 @@ pub fn draw_rings(f: &mut Frame, area: Rect, app: &App) {
         .x_bounds([-50.0 * aspect, 50.0 * aspect])
         .y_bounds([-50.0, 50.0])
         .paint(move |ctx: &mut Context| {
-            // Ghost rings: older snapshots lag behind in the spin — a trail
+            // Ghost rings: older snapshots lag behind in the spin, a trail
             // of the disc's recent past.
             for (gi, snap) in app.ring_ghosts.iter().enumerate() {
                 let lag = (app.ring_ghosts.len() - gi) as f64;
@@ -192,7 +192,7 @@ fn paint_ring(
         let frac = i as f64 / take as f64;
         let angle = frac * std::f64::consts::TAU + phase;
         let r = radius + s as f64 * amp;
-        // tilt squashes Y — the ring reads as a disc seen at an angle, and
+        // tilt squashes Y, the ring reads as a disc seen at an angle, and
         // the near edge (sin > 0) renders hotter than the far edge
         let (x, y) = (angle.cos() * r * aspect, angle.sin() * r * tilt);
         let near = (angle.sin() * 0.5 + 0.5) as f32;
@@ -214,7 +214,7 @@ fn paint_ring(
 
 /// Two waveform traces braiding around a dotted center axis. The traces are
 /// pre-smoothed in screen space (App::duo_a / duo_b, EMA over frames) and
-/// drawn as connected line segments — steady curves instead of dancing dots.
+/// drawn as connected line segments, steady curves instead of dancing dots.
 pub fn draw_duo(f: &mut Frame, area: Rect, app: &App) {
     let pal = app.palette();
     if area.width < 8 || area.height < 4 {
@@ -260,7 +260,7 @@ pub fn draw_duo(f: &mut Frame, area: Rect, app: &App) {
 
 // ── lissa (rotating lissajous / vectorscope homage) ─────────────────────────
 
-/// X = the signal, Y = the signal a fixed delay later — the scope-tui
+/// X = the signal, Y = the signal a fixed delay later, the scope-tui
 /// vectorscope idea for a mono mic. The whole figure slowly rotates and its
 /// size follows loudness, giving it a spun-in-space feel.
 pub fn draw_lissa(f: &mut Frame, area: Rect, app: &App) {
@@ -461,7 +461,7 @@ pub fn draw_finish(f: &mut Frame, area: Rect, pal: &Palette, progress: f32) {
 
 const SPARKS: [char; 6] = ['✦', '✧', '˖', '·', '+', '*'];
 
-/// Cheap deterministic per-cell noise — no rng state, twinkles over time.
+/// Cheap deterministic per-cell noise, no rng state, twinkles over time.
 pub fn cell_noise(x: u16, y: u16, salt: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(374_761_393)
         ^ (y as u32).wrapping_mul(668_265_263)
@@ -470,7 +470,7 @@ pub fn cell_noise(x: u16, y: u16, salt: u32) -> f32 {
     ((h >> 8) & 0xffff) as f32 / 65_535.0
 }
 
-/// The exit-animation roster — one is picked at random every time the window
+/// The exit-animation roster, one is picked at random every time the window
 /// closes, so no two goodbyes look the same.
 #[derive(Clone, Copy)]
 pub enum ExitFx {

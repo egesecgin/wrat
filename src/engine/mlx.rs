@@ -1,4 +1,4 @@
-//! MLX Whisper backend — Apple Silicon only. Shells out to the `mlx_whisper`
+//! MLX Whisper backend, Apple Silicon only. Shells out to the `mlx_whisper`
 //! CLI (pip/pipx/uv installable) so we ship zero Python bindings. Models are
 //! Hugging Face repos that mlx_whisper fetches and caches on first use.
 
@@ -56,7 +56,7 @@ const CATALOG: [(&str, &str, &str); 9] = [
 
 pub fn available() -> Result<(), String> {
     if !(cfg!(target_os = "macos") && cfg!(target_arch = "aarch64")) {
-        return Err("MLX needs an Apple Silicon Mac — use whisper.cpp here".into());
+        return Err("MLX needs an Apple Silicon Mac, use whisper.cpp here".into());
     }
     if super::find_bin(&["mlx_whisper"]).is_some() {
         Ok(())
@@ -81,7 +81,7 @@ pub fn models() -> Vec<ModelInfo> {
         .collect()
 }
 
-/// mlx_whisper caches repos in the Hugging Face hub cache — peek there so the
+/// mlx_whisper caches repos in the Hugging Face hub cache, peek there so the
 /// model list can show what's already local.
 fn hf_cached(repo: &str) -> bool {
     let Some(home) = dirs::home_dir() else {
@@ -98,7 +98,7 @@ fn hf_cached(repo: &str) -> bool {
 
 pub fn transcribe(job: &Job) -> Result<String, String> {
     let bin = super::find_bin(&["mlx_whisper"])
-        .ok_or("mlx_whisper not found — pip install mlx-whisper")?;
+        .ok_or("mlx_whisper not found, pip install mlx-whisper")?;
 
     let out_dir = std::env::temp_dir().join(format!("wrat-mlx-{}", std::process::id()));
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("could not create temp dir: {e}"))?;

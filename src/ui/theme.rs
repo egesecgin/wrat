@@ -95,13 +95,13 @@ impl Palette {
         Color::Rgb(prev.1, prev.2, prev.3)
     }
 
-    /// Bright end of the palette — used for accents/traces in this theme.
+    /// Bright end of the palette, used for accents/traces in this theme.
     pub fn hot(&self) -> Color {
         self.heat(0.85)
     }
 }
 
-/// Level-meter gradient: teal → green → amber → red (theme-independent —
+/// Level-meter gradient: teal → green → amber → red (theme-independent,
 /// levels are a status readout, not art).
 pub fn meter(t: f32) -> Color {
     let t = t.clamp(0.0, 1.0);

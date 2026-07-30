@@ -21,7 +21,7 @@ pub const RECORD_RATE: u32 = 16_000;
 pub struct Shared {
     pub viz: Mutex<VecDeque<f32>>,
     writer: Mutex<Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>>>,
-    /// Frames written so far (at RECORD_RATE) — drives the elapsed clock.
+    /// Frames written so far (at RECORD_RATE), drives the elapsed clock.
     frames: AtomicU64,
     pub peak_milli: AtomicU32,
     /// Desktop-audio samples waiting to be mixed into the primary stream
@@ -49,26 +49,68 @@ impl Source {
     }
 }
 
-/// Loopback devices that carry system output. macOS gives apps no way to grab
-/// desktop audio directly, so one of these virtual drivers has to be
-/// installed; we just look for its input side by name.
-pub const LOOPBACK_HINTS: [&str; 6] = [
+/// Names that suggest a device is already a loopback/monitor input: a virtual
+/// driver the user installed (BlackHole, Loopback, VB-Cable) or, on Linux, a
+/// PulseAudio monitor source. Checked before falling back to native capture.
+pub const LOOPBACK_HINTS: [&str; 7] = [
     "blackhole",
     "loopback",
     "soundflower",
     "vb-cable",
+    "monitor",
     "virtual",
     "aggregate",
 ];
 
-/// First installed loopback input, if any — used as the desktop source
-/// default and to tell the user whether desktop capture is possible.
+/// First installed loopback-ish *input*, if any. Users who already route audio
+/// through a virtual device keep working exactly as before.
 pub fn find_loopback() -> Option<String> {
     let devices = list_devices().ok()?;
     devices.into_iter().find(|d| {
         let lower = d.to_ascii_lowercase();
         LOOPBACK_HINTS.iter().any(|h| lower.contains(h))
     })
+}
+
+/// Can this machine capture desktop audio at all?
+///
+/// Two ways, in order of preference:
+///
+/// 1. Natively. Asking for an *input* stream on an *output* device makes cpal
+///    set up a CoreAudio process tap on macOS (14.2+) or WASAPI loopback on
+///    Windows, so system audio needs no extra software at all. macOS asks once
+///    for the "system audio recording" permission.
+/// 2. Through a virtual loopback device the user installed, which is also how
+///    Linux works: PulseAudio/PipeWire expose ".monitor" sources as inputs.
+pub fn desktop_capture_available() -> bool {
+    find_loopback().is_some() || cpal::default_host().default_output_device().is_some()
+}
+
+/// Human-readable description of where desktop audio would come from, for the
+/// settings screen.
+pub fn desktop_source_label() -> String {
+    if let Some(name) = find_loopback() {
+        return name;
+    }
+    match cpal::default_host().default_output_device() {
+        Some(d) => {
+            let name = device_name(&d).unwrap_or_else(|| "system output".into());
+            if cfg!(any(target_os = "macos", target_os = "windows")) {
+                format!("{name} (system audio)")
+            } else {
+                name
+            }
+        }
+        None => "no output device".to_string(),
+    }
+}
+
+/// cpal 0.17 deprecates `Device::name()` in favour of `description()`, but a
+/// plain name is exactly what the settings list and the config file want, so
+/// it is wrapped once here instead of sprinkling allow attributes around.
+fn device_name(device: &cpal::Device) -> Option<String> {
+    #[allow(deprecated)]
+    device.name().ok()
 }
 
 pub struct Capture {
@@ -87,7 +129,7 @@ pub fn list_devices() -> Result<Vec<String>, String> {
     let devices: Vec<String> = host
         .input_devices()
         .map_err(|e| friendly("could not enumerate input devices", &e.to_string()))?
-        .filter_map(|d| d.name().ok())
+        .filter_map(|d| device_name(&d))
         .collect();
     if devices.is_empty() {
         return Err("no input devices found".into());
@@ -97,7 +139,7 @@ pub fn list_devices() -> Result<Vec<String>, String> {
 
 /// Turn low-level backend errors into something a human can act on.
 /// (Idea borrowed from wgo: microphone permission failures on macOS surface
-/// as cryptic "not permitted" errors — call that out explicitly.)
+/// as cryptic "not permitted" errors, call that out explicitly.)
 fn friendly(context: &str, details: &str) -> String {
     let lower = details.to_ascii_lowercase();
     let permission = [
@@ -111,7 +153,7 @@ fn friendly(context: &str, details: &str) -> String {
     .any(|needle| lower.contains(needle));
     if permission {
         format!(
-            "microphone access is blocked — allow it for your terminal in \
+            "microphone access is blocked, allow it for your terminal in \
              system privacy settings, then retry ({context}: {details})"
         )
     } else {
@@ -139,7 +181,7 @@ impl Capture {
             .or_else(find_loopback);
         let primary_name: Option<String> = match source {
             Source::Desktop => Some(loopback.clone().ok_or(
-                "no loopback device found — install BlackHole (brew install blackhole-2ch) \
+                "no loopback device found, install BlackHole (brew install blackhole-2ch) \
                  and route your output through it to record desktop audio",
             )?),
             _ => preferred.map(|s| s.to_string()),
@@ -150,7 +192,7 @@ impl Capture {
             Some(name) => host
                 .input_devices()
                 .ok()
-                .and_then(|mut it| it.find(|d| d.name().map(|n| n == name).unwrap_or(false)))
+                .and_then(|mut it| it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false)))
                 .or_else(|| host.default_input_device()),
             None => host.default_input_device(),
         }
@@ -160,12 +202,12 @@ impl Capture {
             .default_input_config()
             .map_err(|e| friendly("could not read microphone config", &e.to_string()))?;
 
-        // Prefer 16 kHz (whisper's native rate) when the device offers it —
+        // Prefer 16 kHz (whisper's native rate) when the device offers it,
         // avoids resampling entirely. Otherwise take the default rate and
         // resample on save.
         let mut config = supported.config();
         if let Ok(ranges) = device.supported_input_configs() {
-            let target = cpal::SampleRate(16_000);
+            let target: cpal::SampleRate = 16_000;
             for range in ranges {
                 if range.sample_format() == supported.sample_format()
                     && range.min_sample_rate() <= target
@@ -219,14 +261,11 @@ impl Capture {
         // "both": a second stream reads the loopback and parks its samples in
         // `shared.desktop`; the primary callback mixes them in as it writes.
         let desktop_stream = if source == Source::Both {
-            let name = loopback.ok_or(
-                "no loopback device found — install BlackHole (brew install blackhole-2ch) \
-                 to mix desktop audio with your mic",
-            )?;
+            let device = desktop_device(&host, desktop_name)?;
             shared
                 .mixing
                 .store(true, std::sync::atomic::Ordering::Relaxed);
-            Some(build_desktop_stream(&host, &name, shared.clone())?)
+            Some(build_desktop_stream(device, shared.clone())?)
         } else {
             None
         };
@@ -235,8 +274,8 @@ impl Capture {
             _stream: stream,
             _desktop_stream: desktop_stream,
             shared,
-            sample_rate: config.sample_rate.0,
-            device_name: device.name().unwrap_or_else(|_| "unknown".into()),
+            sample_rate: config.sample_rate,
+            device_name: device_name(&device).unwrap_or_else(|| "unknown".into()),
             path: path.to_path_buf(),
         })
     }
@@ -280,7 +319,7 @@ where
     let channels = (config.channels as usize).max(1);
     // Inputs consumed per output sample: 1.0 when the device already runs at
     // 16 kHz (the common case, since `start` asks for it), 3.0 at 48 kHz, …
-    let ratio = config.sample_rate.0 as f64 / RECORD_RATE as f64;
+    let ratio = config.sample_rate as f64 / RECORD_RATE as f64;
     // Resampler carry, kept across callbacks so chunk boundaries don't click:
     // `prev` is the last input sample, `acc` how far the next output sample
     // sits into the current input interval.
@@ -355,7 +394,7 @@ where
         .map_err(|e| friendly("could not open microphone stream", &e.to_string()))
 }
 
-/// Write mono 16-bit WAV at 16 kHz — the one format every engine accepts.
+/// Write mono 16-bit WAV at 16 kHz, the one format every engine accepts.
 pub fn write_wav(path: &std::path::Path, samples: &[f32]) -> Result<(), String> {
     let spec = hound::WavSpec {
         channels: 1,
@@ -381,15 +420,9 @@ pub fn write_wav(path: &std::path::Path, samples: &[f32]) -> Result<(), String> 
 /// resampler idea as the main stream, kept separate so the two devices can run
 /// at different rates.
 fn build_desktop_stream(
-    host: &cpal::Host,
-    name: &str,
+    device: cpal::Device,
     shared: Arc<Shared>,
 ) -> Result<cpal::Stream, String> {
-    let device = host
-        .input_devices()
-        .ok()
-        .and_then(|mut it| it.find(|d| d.name().map(|n| n == name).unwrap_or(false)))
-        .ok_or_else(|| format!("loopback device '{name}' disappeared"))?;
     let supported = device
         .default_input_config()
         .map_err(|e| friendly("could not read loopback config", &e.to_string()))?;
@@ -420,7 +453,7 @@ where
     f32: FromSample<T>,
 {
     let channels = (config.channels as usize).max(1);
-    let ratio = config.sample_rate.0 as f64 / RECORD_RATE as f64;
+    let ratio = config.sample_rate as f64 / RECORD_RATE as f64;
     let mut prev = 0.0f32;
     let mut acc = 0.0f64;
     let mut primed = false;
@@ -458,4 +491,43 @@ where
             None,
         )
         .map_err(|e| friendly("could not open the loopback stream", &e.to_string()))
+}
+
+/// Resolve where desktop audio comes from.
+///
+/// Order: an explicitly configured device, then any loopback/monitor *input*
+/// the user already has, then the default *output* device. That last case is
+/// the interesting one: cpal turns an input stream on an output device into a
+/// CoreAudio process tap (macOS 14.2+) or WASAPI loopback (Windows), so system
+/// audio works with nothing installed.
+fn desktop_device(host: &cpal::Host, explicit: Option<&str>) -> Result<cpal::Device, String> {
+    if let Some(name) = explicit {
+        if let Some(found) = host
+            .devices()
+            .ok()
+            .and_then(|mut it| it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false)))
+        {
+            return Ok(found);
+        }
+    }
+    if let Some(name) = find_loopback() {
+        if let Some(found) = host
+            .input_devices()
+            .ok()
+            .and_then(|mut it| it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false)))
+        {
+            return Ok(found);
+        }
+    }
+    host.default_output_device().ok_or_else(|| {
+        if cfg!(target_os = "linux") {
+            "no monitor source found. On PulseAudio/PipeWire pick the \
+             \"Monitor of ...\" input, or install a loopback device"
+                .to_string()
+        } else {
+            "no output device to capture. Recording system audio needs macOS 14.2+ \
+             or Windows; otherwise install a loopback device such as BlackHole"
+                .to_string()
+        }
+    })
 }

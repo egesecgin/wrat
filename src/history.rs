@@ -46,7 +46,7 @@ pub fn recordings_dir() -> PathBuf {
         .join("recordings")
 }
 
-/// Append one entry. Best-effort — history is a nicety, never fail a
+/// Append one entry. Best-effort, history is a nicety, never fail a
 /// transcription because the log couldn't be written.
 pub fn append(entry: &Entry) {
     let Some(path) = file_path() else { return };

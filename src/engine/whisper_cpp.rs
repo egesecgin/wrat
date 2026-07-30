@@ -1,4 +1,4 @@
-//! whisper.cpp backend — the cross-platform workhorse (Metal on macOS,
+//! whisper.cpp backend, the cross-platform workhorse (Metal on macOS,
 //! CPU/CUDA/Vulkan elsewhere). Shells out to `whisper-cli`; ggml models are
 //! downloaded in-app from Hugging Face into the wrat data dir.
 
@@ -69,7 +69,7 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
     let model = model_path(&job.model);
     if !model.is_file() {
         return Err(format!(
-            "model '{}' not downloaded — grab it in settings (s)",
+            "model '{}' not downloaded, grab it in settings (s)",
             job.model
         ));
     }
@@ -101,7 +101,7 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
         return Err(format!("whisper-cli failed: {tail}"));
     }
 
-    // Same segment-per-line output as mlx — flatten to one line.
+    // Same segment-per-line output as mlx, flatten to one line.
     let text = String::from_utf8_lossy(&output.stdout)
         .split_whitespace()
         .collect::<Vec<_>>()

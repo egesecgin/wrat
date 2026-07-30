@@ -1,12 +1,12 @@
 # wrat
 
-**w**hisper + **rat**atui. Tap a key, talk, tap again — your words are on the clipboard.
+**w**hisper + **rat**atui. Tap a key, talk, tap again, your words are on the clipboard.
 
 wrat is a tiny terminal app for voice-to-text. Hit a global hotkey from
 anywhere, a little window pops up and starts recording with a live audio
 visualizer, tap the key again and the transcript lands in your clipboard.
 That's the whole thing. One ~3 MB binary, no background bloat, transcription
-runs on your machine or in the cloud — your call.
+runs on your machine or in the cloud, your call.
 
 ```
  ● REC 00:07   rings · synthwave           MacBook Air Microphone   MLX Whisper · large-v3-turbo
@@ -30,7 +30,7 @@ macOS or Linux:
 cargo install --path .
 ```
 
-Then run `wrat` once — it walks you through picking an engine, a model, your
+Then run `wrat` once, it walks you through picking an engine, a model, your
 mic, and a global hotkey. First launch does all the setup for you.
 
 (Homebrew tap + a one-line installer live in `extras/` if you'd rather.)
@@ -45,22 +45,32 @@ mic, and a global hotkey. First launch does all the setup for you.
    `h` to read what it heard, `q` when you actually want it gone.
 
 Drag an audio or video file onto the window (or `wrat talk.mp4`) and it
-transcribes that instead. Long recordings, big files — handled, it compresses
+transcribes that instead. Long recordings, big files, handled, it compresses
 before upload.
 
 ## Recording desktop audio
 
-Settings → options → **record** switches between **microphone**, **desktop
+Settings, options, **record** switches between **microphone**, **desktop
 audio**, and **mic + desktop** (mixed into one track).
 
-macOS gives apps no way to grab system output directly, so desktop capture
-needs a loopback driver — install one once and wrat finds it automatically:
+On **macOS 14.2+** and **Windows** this needs nothing installed: wrat asks the
+system for an input stream on your output device, which becomes a CoreAudio
+process tap or WASAPI loopback. macOS will ask once for permission, and you
+have to grant it under System Settings, Privacy & Security, **Screen & System
+Audio Recording**. Without it Apple's tap returns pure silence and never errors,
+so wrat tells you that's what happened instead of pretending it heard nothing.
+
+On **Linux**, PulseAudio and PipeWire already expose a `Monitor of ...` input;
+wrat picks it up automatically.
+
+If you'd rather route audio yourself, or you're on an older macOS, install a
+loopback driver and wrat prefers it over the native path:
 
 ```sh
 brew install blackhole-2ch
 ```
 
-Then in Audio MIDI Setup make a Multi-Output Device (your speakers +
+Then in Audio MIDI Setup make a Multi-Output Device (your speakers plus
 BlackHole) so you still hear things while it records.
 
 ## Engines
@@ -78,7 +88,7 @@ and tells you whether local is a good idea or the cloud will be happier.
 
 ## The fun part
 
-Nine live visualizers — spectrogram, ridgeline, bars, oscilloscope, a spinning
+Nine live visualizers, spectrogram, ridgeline, bars, oscilloscope, a spinning
 polar scope, particle swarm, glyph rain, more. Five color themes. `v` cycles
 views, `t` cycles themes, or turn on **surprise me** and get a random combo
 every launch. It's a terminal app that looks like a toy synth, on purpose.
@@ -94,7 +104,7 @@ every launch. It's a terminal app that looks like a toy synth, on purpose.
 | `r` | record again |
 | `q` / `esc` | quit |
 
-Mouse works too — hover, click, scroll, right-click for dropdowns.
+Mouse works too, hover, click, scroll, right-click for dropdowns.
 
 ## Where things live
 
@@ -108,14 +118,14 @@ Mouse works too — hover, click, scroll, right-click for dropdowns.
 wrat app install
 ```
 
-Adds a real `Wrat.app` to your Applications so Spotlight can launch it too —
+Adds a real `Wrat.app` to your Applications so Spotlight can launch it too,
 separate from the hotkey, for when you just want to poke at settings or history.
 
 ## Under the hood
 
 Rust, [ratatui](https://ratatui.rs) for the interface, `cpal` for audio,
 `realfft` for the spectrum, `ureq` for the cloud calls. No async runtime, no
-GUI toolkit, no image library — about 3 MB of binary.
+GUI toolkit, no image library, about 3 MB of binary.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) has the module map, what every dependency is
 there for, and the platform quirks I hit (macOS privacy folders silently

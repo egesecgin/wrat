@@ -1,7 +1,7 @@
 //! Cloud transcription providers. Most speak the OpenAI `audio/transcriptions`
 //! multipart dialect, so one generic client covers OpenAI, Groq, Mistral,
 //! Fireworks and ElevenLabs; Deepgram takes raw audio bytes and returns JSON.
-//! Multipart is hand-rolled over ureq — no reqwest, no async runtime.
+//! Multipart is hand-rolled over ureq, no reqwest, no async runtime.
 
 use super::{Job, ModelInfo, ModelStatus};
 
@@ -117,7 +117,7 @@ pub fn transcribe(id: &str, job: &Job) -> Result<String, String> {
     let key = job
         .api_key
         .as_deref()
-        .ok_or_else(|| format!("no API key — set {} or add it in settings", p.env_key))?;
+        .ok_or_else(|| format!("no API key, set {} or add it in settings", p.env_key))?;
     let audio = std::fs::read(&job.wav).map_err(|e| format!("could not read recording: {e}"))?;
     let filename = job
         .wav

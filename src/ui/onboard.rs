@@ -208,7 +208,7 @@ fn draw_welcome(f: &mut Frame, area: Rect) {
         spans.extend(parts);
         Line::from(spans)
     };
-    let mut engine_line = vec![Span::styled("pick an engine — ", t)];
+    let mut engine_line = vec![Span::styled("pick an engine, ", t)];
     engine_line.extend(super::sprite_device());
     engine_line.push(Span::styled(" on this device or ", t));
     engine_line.extend(super::sprite_cloud());
@@ -255,7 +255,7 @@ fn job_lines(ob: &Onboard, max: usize) -> Vec<Line<'static>> {
         return Vec::new();
     };
     let mut lines = vec![Line::from(Span::styled(
-        format!("⠿ {} — running…", job.label),
+        format!("⠿ {}, running…", job.label),
         Style::default().fg(theme::WARN),
     ))];
     if let Ok(log) = job.log.lock() {
@@ -329,11 +329,11 @@ fn draw_engine(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hi
         app.pulse_level(),
     );
 
-    // Detail for the highlighted engine only — keeps the list airy.
+    // Detail for the highlighted engine only, keeps the list airy.
     if ob.input_kind.is_none() && ob.install.is_none() {
         if let Some(row) = app.settings.engines.get(ob.sel) {
             let detail = match &row.available {
-                Ok(()) => "ready to use — press enter".to_string(),
+                Ok(()) => "ready to use, press enter".to_string(),
                 Err(hint) => hint.clone(),
             };
             f.render_widget(
@@ -368,7 +368,7 @@ fn draw_model(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hit
             .split(area);
     f.render_widget(
         Paragraph::new(Line::from(Span::styled(
-            "pick a model — bigger is more accurate, smaller is faster",
+            "pick a model, bigger is more accurate, smaller is faster",
             Style::default()
                 .fg(theme::TEXT)
                 .add_modifier(Modifier::BOLD),
@@ -516,12 +516,12 @@ fn draw_hotkey(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hi
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "include ctrl or alt — press it right now, I'm listening",
+                    "include ctrl or alt, press it right now, I'm listening",
                     Style::default().fg(theme::DIM),
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "note: terminals swallow ⌘ — for a ⌘ combo use p (presets) or t (type it)",
+                    "note: terminals swallow ⌘, for a ⌘ combo use p (presets) or t (type it)",
                     Style::default().fg(theme::WARN),
                 )),
             ];
@@ -583,7 +583,7 @@ fn draw_hotkey(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hi
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
-                        " — how should it go live?",
+                        ", how should it go live?",
                         Style::default().fg(theme::TEXT),
                     ),
                 ]))
@@ -656,7 +656,7 @@ fn draw_done(f: &mut Frame, area: Rect, app: &App, ob: &Onboard) {
         None => lines.push(Line::from(vec![
             Span::styled("hotkey  ", Style::default().fg(theme::DIM)),
             Span::styled(
-                "skipped — see extras/hotkeys.md anytime",
+                "skipped, see extras/hotkeys.md anytime",
                 Style::default().fg(theme::DIM),
             ),
         ])),

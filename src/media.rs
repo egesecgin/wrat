@@ -1,6 +1,6 @@
 //! Media-file transcription support: drag a file onto the wrat window (the
 //! terminal pastes its path) or pass paths on the CLI, and wrat feeds it to
-//! the current engine — converting first when the engine can't eat the format.
+//! the current engine, converting first when the engine can't eat the format.
 //!
 //! Rules:
 //! - cloud engines accept most compressed formats directly (whisper-style
@@ -150,13 +150,13 @@ fn convert(path: &Path, target_ext: &str) -> Result<PathBuf, String> {
             return Ok(out);
         }
         Err(format!(
-            "this format needs ffmpeg (brew install ffmpeg) — afconvert couldn't read {}",
+            "this format needs ffmpeg (brew install ffmpeg), afconvert couldn't read {}",
             path.display()
         ))
     }
 
     #[cfg(not(target_os = "macos"))]
-    Err("converting this format needs ffmpeg — install it and retry".into())
+    Err("converting this format needs ffmpeg, install it and retry".into())
 }
 
 /// True if `prepared` is a temp conversion we own (safe to delete after use).

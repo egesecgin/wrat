@@ -17,13 +17,13 @@ mod ui;
 use std::process::exit;
 
 const HELP: &str = "\
-wrat — record, watch your voice, get text
+wrat, record, watch your voice, get text
 
 USAGE:
   wrat [OPTIONS] [FILES…]
 
 Pass audio/video files (mp3, opus, mp4, mkv, …) to transcribe them instead of
-recording — or drag files onto a running wrat window. Files are converted
+recording, or drag files onto a running wrat window. Files are converted
 automatically when the engine can't take the format directly.
 
 Launches straight into recording. Press Enter to stop and transcribe;
@@ -135,7 +135,7 @@ fn main() {
                 };
                 #[cfg(not(target_os = "macos"))]
                 let result: Result<String, String> =
-                    Err(format!("wrat app {action} — only supported on macOS right now"));
+                    Err(format!("wrat app {action}, only supported on macOS right now"));
                 match result {
                     Ok(msg) => println!("{msg}"),
                     Err(e) => {

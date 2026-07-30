@@ -1,11 +1,11 @@
 # Homebrew formula for a PERSONAL TAP (binary bottles from GitHub releases).
-# This is the fast route — no review, works today:
+# This is the fast route, no review, works today:
 #
 #   1. push wrat to github.com/OWNER/wrat and tag a release:
 #        git tag v0.1.0 && git push --tags
 #      (.github/workflows/release.yaml builds the tarballs automatically)
 #   2. create a repo called github.com/OWNER/homebrew-tap
-#   3. run extras/release.sh v0.1.0 OWNER — it downloads the release
+#   3. run extras/release.sh v0.1.0 OWNER, it downloads the release
 #      tarballs, fills in the sha256 fields below, and prints the finished
 #      formula; commit it to the tap as Formula/wrat.rb
 #   4. anyone can then: brew install OWNER/tap/wrat
@@ -37,7 +37,7 @@ class Wrat < Formula
     bin.install "wrat"
   end
 
-  # `brew services start wrat` runs the global-hotkey daemon at login —
+  # `brew services start wrat` runs the global-hotkey daemon at login,
   # equivalent to `wrat service install`, managed by brew instead.
   service do
     run [opt_bin/"wrat", "daemon"]

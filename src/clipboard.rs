@@ -1,5 +1,5 @@
 //! Clipboard with a Linux twist: arboard's X11/Wayland clipboard is owned by
-//! the process and vanishes when wrat exits — deadly for --quick mode. So on
+//! the process and vanishes when wrat exits, deadly for --quick mode. So on
 //! Linux we prefer wl-copy / xclip / xsel (they daemonize and outlive us) and
 //! fall back to arboard only when none exist.
 

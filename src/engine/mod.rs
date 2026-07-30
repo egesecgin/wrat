@@ -165,16 +165,16 @@ pub fn assess_machine() -> Assessment {
 
     let (verdict, ok) = if apple_silicon {
         match ram_gb {
-            Some(r) if r >= 16 => ("great for on-device — MLX large-v3-turbo will fly", true),
-            Some(_) => ("good for on-device — MLX small/base recommended", true),
-            None => ("Apple Silicon — great for on-device MLX", true),
+            Some(r) if r >= 16 => ("great for on-device, MLX large-v3-turbo will fly", true),
+            Some(_) => ("good for on-device, MLX small/base recommended", true),
+            None => ("Apple Silicon, great for on-device MLX", true),
         }
     } else {
         match ram_gb {
-            Some(r) if r >= 16 => ("good for on-device — whisper.cpp medium or smaller", true),
-            Some(r) if r >= 8 => ("okay for on-device — whisper.cpp small/base", true),
-            Some(_) => ("low RAM — tiny models only, cloud recommended", false),
-            None => ("unknown specs — whisper.cpp base is a safe start", true),
+            Some(r) if r >= 16 => ("good for on-device, whisper.cpp medium or smaller", true),
+            Some(r) if r >= 8 => ("okay for on-device, whisper.cpp small/base", true),
+            Some(_) => ("low RAM, tiny models only, cloud recommended", false),
+            None => ("unknown specs, whisper.cpp base is a safe start", true),
         }
     };
 

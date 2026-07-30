@@ -1,4 +1,4 @@
-//! `wrat service install|uninstall|restart` — start the hotkey daemon at
+//! `wrat service install|uninstall|restart`, start the hotkey daemon at
 //! login. LaunchAgent on macOS, systemd user unit on Linux, Run registry key
 //! on Windows.
 
@@ -17,14 +17,14 @@ fn exe() -> Result<String, String> {
 pub fn install() -> Result<String, String> {
     let exe = exe()?;
     // A launchd agent whose binary lives in Documents/Desktop/Downloads is
-    // suspended before main by macOS privacy protection — it looks exactly
+    // suspended before main by macOS privacy protection, it looks exactly
     // like "the hotkey silently stopped working". Refuse to set that up.
     #[cfg(target_os = "macos")]
     if let Some(home) = dirs::home_dir().map(|h| h.display().to_string()) {
         for guarded in ["Documents", "Desktop", "Downloads"] {
             if exe.starts_with(&format!("{home}/{guarded}/")) {
                 return Err(format!(
-                    "the wrat binary is inside ~/{guarded}, which macOS protects — a \
+                    "the wrat binary is inside ~/{guarded}, which macOS protects, a \
                      login agent there gets blocked before it can start. Install it \
                      somewhere neutral first:\n    cargo install --path .\n\
                      then run: ~/.cargo/bin/wrat service install"
@@ -37,7 +37,7 @@ pub fn install() -> Result<String, String> {
         let plist_path = agent_plist_path()?;
         // launchd gives an agent almost no environment: no HOME, and a PATH of
         // just /usr/bin:/bin:/usr/sbin:/sbin. wrat needs HOME to find its
-        // config, and homebrew paths for ffmpeg/whisper — so spell both out.
+        // config, and homebrew paths for ffmpeg/whisper, so spell both out.
         // The log file makes a misbehaving daemon diagnosable instead of silent.
         let home = dirs::home_dir()
             .map(|p| p.display().to_string())
@@ -76,7 +76,7 @@ pub fn install() -> Result<String, String> {
             &plist_path.display().to_string(),
         ])?;
         Ok(format!(
-            "daemon installed & started — runs at every login ({})",
+            "daemon installed & started, runs at every login ({})",
             plist_path.display()
         ))
     }
