@@ -88,10 +88,13 @@ and tells you whether local is a good idea or the cloud will be happier.
 
 ## The fun part
 
-Nine live visualizers, spectrogram, ridgeline, bars, oscilloscope, a spinning
-polar scope, particle swarm, glyph rain, more. Five color themes. `v` cycles
-views, `t` cycles themes, or turn on **surprise me** and get a random combo
-every launch. It's a terminal app that looks like a toy synth, on purpose.
+Twelve live visualizers, spectrogram, ridgeline, bars, oscilloscope, a spinning
+polar scope, particle swarm, glyph rain, doom fire, plasma, a warp starfield,
+more. Five color themes. `v` cycles views, `t` cycles themes, or turn on
+**surprise me** and get a random combo every launch. Copying a transcript plays
+a randomly-picked, seed-varied finish animation (rings, kaleidoscope, bloom,
+ripple, spiral, or pin one of them in settings). It's a terminal app that looks
+like a toy synth, on purpose.
 
 ## Keys
 

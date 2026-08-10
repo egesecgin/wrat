@@ -34,6 +34,9 @@ pub struct Config {
     pub hotkey: Option<String>,
     /// Surprise mode: pick a random visualizer + theme on every launch.
     pub randomize: bool,
+    /// Which "copied" animation to play: one of `viz::FinishFx` by name, or
+    /// empty/"random" (the default) to roll a fresh one every time.
+    pub finish_anim: String,
     /// What to record: "mic", "desktop", or "both".
     pub source: String,
     /// Loopback input that carries system output (e.g. "BlackHole 2ch").
@@ -98,6 +101,15 @@ impl Config {
             .ok()
             .filter(|k| !k.is_empty())
             .or_else(|| self.api_keys.get(engine).cloned().filter(|k| !k.is_empty()))
+    }
+
+    /// Config files written before this setting existed read as "random".
+    pub fn finish_label(&self) -> &str {
+        if self.finish_anim.is_empty() {
+            "random"
+        } else {
+            &self.finish_anim
+        }
     }
 
     pub fn language_label(&self) -> &str {

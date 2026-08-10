@@ -41,11 +41,14 @@ pub enum VizMode {
     Lissa,
     Matrix,
     Swarm,
+    Flame,
+    Plasma,
+    Warp,
     Scope,
 }
 
 impl VizMode {
-    pub const ALL: [VizMode; 9] = [
+    pub const ALL: [VizMode; 12] = [
         VizMode::Waterfall,
         VizMode::Ridge,
         VizMode::Bars,
@@ -54,6 +57,9 @@ impl VizMode {
         VizMode::Lissa,
         VizMode::Matrix,
         VizMode::Swarm,
+        VizMode::Flame,
+        VizMode::Plasma,
+        VizMode::Warp,
         VizMode::Scope,
     ];
 
@@ -67,6 +73,9 @@ impl VizMode {
             VizMode::Lissa => "lissa",
             VizMode::Matrix => "matrix",
             VizMode::Swarm => "swarm",
+            VizMode::Flame => "flame",
+            VizMode::Plasma => "plasma",
+            VizMode::Warp => "warp",
             VizMode::Scope => "scope",
         }
     }
@@ -105,6 +114,14 @@ pub enum Hit {
 pub struct ExitAnim {
     pub started: Instant,
     pub fx: ui::viz::ExitFx,
+    pub seed: u32,
+}
+
+/// The "copied" animation in flight. The seed drives everything the effect
+/// varies (symmetry, spin, colors), so it is rolled fresh for every play.
+pub struct FinishAnim {
+    pub started: Instant,
+    pub fx: ui::viz::FinishFx,
     pub seed: u32,
 }
 
@@ -155,7 +172,8 @@ pub struct SettingsState {
     pub status: String,
 }
 
-pub const OPTION_COUNT: usize = 8; // source, language, quit-after-copy, keep, viz, theme, surprise, hotkey
+// source, language, quit-after-copy, keep, viz, theme, surprise, done-anim, hotkey
+pub const OPTION_COUNT: usize = 9;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -248,8 +266,8 @@ pub struct App {
     exit_at: Option<Instant>,
     /// When the result screen should give way to the finish animation.
     finish_at: Option<Instant>,
-    /// Playing the "done" animation before tucking into the corner badge.
-    pub finishing: Option<Instant>,
+    /// Playing the "done" animation before settling into the idle badge.
+    pub finishing: Option<FinishAnim>,
     should_quit: bool,
     ridge_tick: u32,
     /// Launched by the global hotkey: watch for toggle presses, sparkle out.
@@ -332,9 +350,7 @@ impl App {
         let engine_missing = engine::available(&cfg.engine, cfg.api_key_for(&cfg.engine).as_deref()).err();
 
         let viz_mode = VizMode::from_name(&cfg.viz);
-        let accessibility_hint = dirs::data_dir()
-            .map(|d| d.join("wrat").join("window-bounds.needs-accessibility").exists())
-            .unwrap_or(false);
+        let accessibility_hint = needs_accessibility();
         App {
             cfg,
             capture,
@@ -415,16 +431,26 @@ impl App {
     /// Direct `q` presses stay instant.
     fn begin_exit(&mut self) {
         if self.exiting.is_none() {
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(7);
+            let seed = fresh_seed(7);
             self.exiting = Some(ExitAnim {
                 started: Instant::now(),
                 fx: ui::viz::ExitFx::random(seed),
                 seed,
             });
         }
+    }
+
+    /// Start the "copied" animation. `finish_anim` in the config names one
+    /// effect, or (the default, and anything unknown) rolls a random one.
+    fn begin_finish(&mut self) {
+        let seed = fresh_seed(3);
+        let fx = ui::viz::FinishFx::from_name(&self.cfg.finish_anim)
+            .unwrap_or_else(|| ui::viz::FinishFx::random(seed));
+        self.finishing = Some(FinishAnim {
+            started: Instant::now(),
+            fx,
+            seed,
+        });
     }
 
     /// Queue media files (CLI args or drag-and-drop) and start the batch.
@@ -526,17 +552,17 @@ impl App {
             if let Some(deadline) = self.finish_at {
                 if Instant::now() >= deadline {
                     self.finish_at = None;
-                    self.finishing = Some(Instant::now());
+                    self.begin_finish();
                 }
             }
-            if let Some(started) = self.finishing {
-                if started.elapsed() >= Duration::from_millis(700) {
+            if let Some(anim) = &self.finishing {
+                if anim.started.elapsed() >= Duration::from_millis(ui::viz::FINISH_MS) {
                     self.finishing = None;
-                    // Shrink to the corner badge and stay resident: the
+                    // Fold into the compact badge and stay resident: the
                     // transcript is still one `h` away, and the next hotkey
-                    // tap starts a fresh recording.
+                    // tap starts a fresh recording. The terminal window itself
+                    // is left exactly where and how the user put it.
                     self.screen = Screen::Tucked;
-                    self.tuck_window();
                 }
             }
             if let Some(deadline) = self.exit_at {
@@ -658,7 +684,7 @@ impl App {
                 self.swarm = (0..200)
                     .map(|i| {
                         let a = crate::ui::viz_noise(i as u16, 91, 1) * std::f32::consts::TAU;
-                        let r = 0.08 + crate::ui::viz_noise(i as u16, 93, 1) * 0.34;
+                        let r = 0.04 + crate::ui::viz_noise(i as u16, 93, 1) * 0.10;
                         (
                             0.5 + a.cos() * r * 0.5,
                             0.5 + a.sin() * r,
@@ -670,31 +696,42 @@ impl App {
                     .collect();
             }
             let t = self.ridge_tick as f32 * 0.033;
-            // Loud moments blow the cloud apart; quiet lets it wind back in.
-            let burst = raw * raw * 0.05;
-            let breathe = 1.0 + (t * 0.37).sin() * 0.25 + self.level * 0.9;
+            // Everything the cloud does is scaled by how loud you are: in
+            // silence it holds a small calm knot near the middle, and voice is
+            // what throws it open. `raw` is the instantaneous level (the kick),
+            // `self.level` the smoothed one (the sustained swell).
+            let burst = raw * raw * 0.012;
+            let breathe = 1.0 + (t * 0.37).sin() * 0.05 + self.level * 1.2;
             for (i, p) in self.swarm.iter_mut().enumerate() {
                 let seed = i as u16;
                 // Per-particle orbit: its own home radius and spin direction,
                 // so the cloud has depth instead of collapsing to one circle.
-                let home = 0.10 + crate::ui::viz_noise(seed, 111, 1) * 0.30;
+                // Radii stay small, the swarm sits in the middle of the panel
+                // instead of sprawling into the corners.
+                let home = 0.045 + crate::ui::viz_noise(seed, 111, 1) * 0.105;
                 let spin = if crate::ui::viz_noise(seed, 113, 1) > 0.5 { 1.0 } else { -1.0 };
                 let speed = 0.6 + crate::ui::viz_noise(seed, 117, 1) * 1.8;
 
                 let (dx, dy) = (p.0 - 0.5, p.1 - 0.5);
                 let dist = (dx * dx + dy * dy).sqrt().max(0.001);
                 // Radial spring toward this particle's own orbit (not a point),
-                // so particles hover at different distances.
+                // so particles hover at different distances. The pull stiffens
+                // as they stray, which is what keeps the cloud centered.
                 let want = home * breathe;
-                let radial = (want - dist) * 0.012;
+                let radial = (want - dist) * (0.014 + (dist - want).max(0.0) * 0.09);
                 // Tangential motion keeps them circling instead of falling in.
-                let tangential = 0.0022 * speed * spin;
-                // Slow swirling noise field: the "playful" wander.
+                // This term is undamped in aggregate, so it dominates how fast
+                // the cloud looks, which is why it is almost all level: barely
+                // a drift in silence, a real swirl when you speak.
+                let tangential = (0.0001 + self.level * 0.0014) * speed * spin;
+                // Slow swirling noise field: the "playful" wander, also mostly
+                // voice-driven so silence stays still.
+                let wander = 0.00006 + self.level * 0.0020;
                 let n1 = crate::ui::viz_noise(seed, 121, (t * 1.7) as u32) - 0.5;
                 let n2 = crate::ui::viz_noise(seed, 127, (t * 1.9) as u32 + 7) - 0.5;
 
-                p.2 += dx / dist * (radial + burst) - dy / dist * tangential + n1 * 0.0016;
-                p.3 += dy / dist * (radial + burst) + dx / dist * tangential + n2 * 0.0016;
+                p.2 += dx / dist * (radial + burst) - dy / dist * tangential + n1 * wander;
+                p.3 += dy / dist * (radial + burst) + dx / dist * tangential + n2 * wander;
                 // Light damping, enough to stay smooth, not enough to settle.
                 p.2 *= 0.972;
                 p.3 *= 0.972;
@@ -702,12 +739,12 @@ impl App {
                 p.1 += p.3;
                 // Soft walls: bounce instead of respawning, so the cloud keeps
                 // its history and never blinks out all at once.
-                if p.0 < 0.02 || p.0 > 0.98 {
-                    p.0 = p.0.clamp(0.02, 0.98);
+                if p.0 < 0.08 || p.0 > 0.92 {
+                    p.0 = p.0.clamp(0.08, 0.92);
                     p.2 = -p.2 * 0.7;
                 }
-                if p.1 < 0.02 || p.1 > 0.98 {
-                    p.1 = p.1.clamp(0.02, 0.98);
+                if p.1 < 0.06 || p.1 > 0.94 {
+                    p.1 = p.1.clamp(0.06, 0.94);
                     p.3 = -p.3 * 0.7;
                 }
                 // Hue drifts with speed so fast particles read hotter.
@@ -925,6 +962,7 @@ impl App {
                         1 => crate::config::LANGS.iter().map(|s| s.to_string()).collect(),
                         4 => VizMode::ALL.iter().map(|m| m.name().to_string()).collect(),
                         5 => ui::theme::PALETTES.iter().map(|p| p.name.to_string()).collect(),
+                        7 => ui::viz::finish_choices(),
                         _ => Vec::new(),
                     };
                     if !items.is_empty() {
@@ -1221,56 +1259,16 @@ impl App {
             .spawn();
     }
 
-    /// Shrink the terminal window to a small badge in its corner (macOS only;
-    /// elsewhere the screen simply becomes the compact view).
-    fn tuck_window(&mut self) {
-        #[cfg(target_os = "macos")]
-        Self::resize_window(true);
-    }
-
-    /// Grow back to the remembered size when recording starts again.
-    fn untuck_window(&mut self) {
-        #[cfg(target_os = "macos")]
-        Self::resize_window(false);
-    }
-
-    #[cfg(target_os = "macos")]
-    fn resize_window(tuck: bool) {
-        // Terminal automating its own window needs no permission. Tucking
-        // keeps the top-left corner fixed so the badge stays where the window
-        // was; untucking restores the size wrat was launched with.
-        let script = if tuck {
-            "tell application \"Terminal\"\n\
-             set b to bounds of front window\n\
-             set bounds of front window to {item 1 of b, item 2 of b, (item 1 of b) + 260, (item 2 of b) + 90}\n\
-             end tell"
-        } else {
-            "tell application \"Terminal\"\n\
-             set b to bounds of front window\n\
-             set bounds of front window to {item 1 of b, item 2 of b, (item 1 of b) + 740, (item 2 of b) + 520}\n\
-             end tell"
-        };
-        let _ = std::process::Command::new("osascript")
-            .arg("-e")
-            .arg(script)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    }
-
     fn key_tucked(&mut self, code: KeyCode) {
         match code {
-            // Any of these wake it back up into a full window.
+            // Any of these wake it back up into the full view.
             KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Char('r') => {
-                self.untuck_window();
                 self.restart_recording();
             }
             KeyCode::Char('h') => {
-                self.untuck_window();
                 self.open_history(Screen::Tucked);
             }
             KeyCode::Char('s') => {
-                self.untuck_window();
                 self.open_settings(Screen::Tucked);
             }
             KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
@@ -1474,6 +1472,7 @@ impl App {
                 self.cfg.viz = value.to_string();
             }
             5 => self.cfg.theme = value.to_string(),
+            7 => self.cfg.finish_anim = value.to_string(),
             _ => return,
         }
         self.cfg.save();
@@ -1572,6 +1571,15 @@ impl App {
                         self.cfg.theme = ui::theme::PALETTES[(i + 1) % n].name.to_string();
                     }
                     6 => self.cfg.randomize = !self.cfg.randomize,
+                    7 => {
+                        let choices = ui::viz::finish_choices();
+                        let i = choices
+                            .iter()
+                            .position(|c| c == self.cfg.finish_label())
+                            .unwrap_or(0);
+                        self.cfg.finish_anim = choices[(i + 1) % choices.len()].clone();
+                        self.settings.status = format!("done animation: {}", self.cfg.finish_anim);
+                    }
                     _ => {
                         self.hotkey_capture = true;
                         self.settings.status =
@@ -1977,9 +1985,6 @@ impl App {
     }
 
     fn restart_recording(&mut self) {
-        if self.screen == Screen::Tucked {
-            self.untuck_window();
-        }
         #[cfg(target_os = "macos")]
         self.raise_window();
         self.finish_at = None;
@@ -2101,6 +2106,65 @@ impl App {
     }
 }
 
+
+/// Should the "grant Accessibility" banner show?
+///
+/// The launch script drops a `window-bounds.needs-accessibility` marker when
+/// System Events refuses to place the window, and only clears it the next time
+/// that same placement succeeds. If the window then lives on the main display
+/// (positive coordinates, a path that never touches System Events), the marker
+/// is never revisited and the banner nags forever, including long after the
+/// user has granted the permission. Two ways out, both self-healing:
+///
+///   * ask macOS whether the grant exists now (TCC attributes a CLI's
+///     Accessibility use to the terminal responsible for it, which is exactly
+///     the "enable Terminal" the banner asks for), and
+///   * ignore a marker nothing has refreshed in the last hour. A launch that
+///     still can't place the window re-touches it every time, so a genuinely
+///     broken setup keeps the banner and everything else ages out.
+fn needs_accessibility() -> bool {
+    let Some(marker) = dirs::data_dir()
+        .map(|d| d.join("wrat").join("window-bounds.needs-accessibility"))
+        .filter(|p| p.exists())
+    else {
+        return false;
+    };
+    let fresh = std::fs::metadata(&marker)
+        .and_then(|m| m.modified())
+        .map(|t| t.elapsed().map(|age| age < Duration::from_secs(3600)).unwrap_or(true))
+        .unwrap_or(false);
+    if !fresh || accessibility_granted() {
+        let _ = std::fs::remove_file(&marker);
+        return false;
+    }
+    true
+}
+
+#[cfg(target_os = "macos")]
+fn accessibility_granted() -> bool {
+    // AXIsProcessTrusted only reads the current TCC state, it never prompts.
+    // Declared as the C `Boolean` (a byte) rather than Rust's `bool`, whose
+    // only legal bit patterns are 0 and 1.
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXIsProcessTrusted() -> u8;
+    }
+    unsafe { AXIsProcessTrusted() != 0 }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn accessibility_granted() -> bool {
+    true // no such permission elsewhere; the marker is macOS-only anyway
+}
+
+/// Clock-derived seed for the one-shot animations. Nanoseconds are plenty of
+/// entropy for "look different every time" and cost no dependency.
+fn fresh_seed(fallback: u32) -> u32 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(fallback)
+}
 
 /// Fresh working file for a new recording. Audio streams here live; on stop
 /// it is transcoded to m4a for archiving (small) or deleted (if the user

@@ -84,9 +84,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::History => draw_history(f, app, &mut hits),
         Screen::Onboard => onboard::draw_onboard(f, app, &mut hits),
     }
-    if let Some(started) = app.finishing {
-        let progress = (started.elapsed().as_secs_f32() / 0.7).clamp(0.0, 1.0);
-        viz::draw_finish(f, f.area(), app.palette(), progress);
+    if let Some(anim) = &app.finishing {
+        let secs = viz::FINISH_MS as f32 / 1000.0;
+        let progress = (anim.started.elapsed().as_secs_f32() / secs).clamp(0.0, 1.0);
+        viz::draw_finish(f, f.area(), app.palette(), progress, anim.fx, anim.seed);
         hits.clear();
     }
     if let Some(anim) = &app.exiting {
@@ -114,6 +115,9 @@ fn render_viz(f: &mut Frame, area: Rect, app: &App) {
         VizMode::Lissa => viz::draw_lissa(f, area, app),
         VizMode::Matrix => viz::draw_matrix(f, area, app),
         VizMode::Swarm => viz::draw_swarm(f, area, app),
+        VizMode::Flame => viz::draw_flame(f, area, app),
+        VizMode::Plasma => viz::draw_plasma(f, area, app),
+        VizMode::Warp => viz::draw_warp(f, area, app),
         VizMode::Scope => viz::draw_scope(f, area, app, false),
     }
 }
@@ -401,11 +405,18 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
 
 // ── tucked (post-transcription idle badge) ──────────────────────────────────
 
-/// The compact resting state: window is shrunk to a corner badge, showing that
-/// the transcript is copied and waiting. One tap of the hotkey (or enter) and
-/// it grows back into a fresh recording.
+/// The compact resting state: the transcript is copied and waiting. One tap of
+/// the hotkey (or enter) and it wakes into a fresh recording. The terminal
+/// window is never resized, only its contents get quiet, where the window sits
+/// and how big it is stays the user's call.
 fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let area = f.area();
+    let full = f.area();
+    // Sit the badge in the middle of whatever window the user has.
+    let area = Rect {
+        y: full.y + full.height.saturating_sub(3) / 2,
+        height: 3.min(full.height),
+        ..full
+    };
     let pal = app.palette();
     // Gentle breathing dot so it reads as "alive, idle" at a glance.
     let pulse = ((anim_t() * 1.6).sin() * 0.5 + 0.5) * 0.5 + 0.5;
@@ -444,8 +455,8 @@ fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
         ]),
     ];
     f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
-    // Clicking anywhere in the badge starts a new recording.
-    hits.push((area, Hit::Key(crossterm::event::KeyCode::Enter)));
+    // Clicking anywhere in the window starts a new recording.
+    hits.push((full, Hit::Key(crossterm::event::KeyCode::Enter)));
 }
 
 // ── history ─────────────────────────────────────────────────────────────────
@@ -827,6 +838,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
             "surprise me:",
             if app.cfg.randomize { "on" } else { "off" }.into(),
         ),
+        opt("done animation:", app.cfg.finish_label().into()),
         opt(
             "hotkey:",
             app.cfg.hotkey.clone().unwrap_or_else(|| "not set".into()),

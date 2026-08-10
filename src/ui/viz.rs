@@ -7,6 +7,9 @@
 //!   ridge, joy-division pseudo-3D ridgeline of recent spectra
 //!   bars, spectrum analyzer with gravity peak caps
 //!   rings, polar oscilloscope: waveform orbiting a pulsing core
+//!   flame, doom-style fire fed by the spectrum
+//!   plasma, analytic sine plasma stirred by loudness
+//!   warp, starfield accelerating with your voice
 //!   scope, classic triggered oscilloscope
 
 use crate::app::App;
@@ -19,8 +22,11 @@ use ratatui::symbols;
 use ratatui::widgets::canvas::{Canvas, Context, Line as CLine, Points};
 use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType};
 use ratatui::Frame;
+use std::cell::{Cell, RefCell};
 
 pub const PARTIALS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+/// Density ramp, empty → solid. Used by the cell-grid visualizers.
+const SHADE: [char; 5] = [' ', '░', '▒', '▓', '█'];
 
 // ── bars ────────────────────────────────────────────────────────────────────
 
@@ -398,61 +404,452 @@ pub fn draw_swarm(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(canvas, area);
 }
 
-// ── finish animation (transcription done) ───────────────────────────────────
+// ── flame (doom fire fed by the spectrum) ───────────────────────────────────
 
-/// Played right after a transcript is copied, before the window tucks itself
-/// into the corner badge: concentric rings bloom outward from the middle while
-/// the old frame fades, leaving a bright check.
-pub fn draw_finish(f: &mut Frame, area: Rect, pal: &Palette, progress: f32) {
+thread_local! {
+    /// (cols, rows, heat). Rows are twice the cell height, each cell draws two
+    /// vertical pixels with a half block. Lives here rather than in `App`
+    /// because it only ever needs the draw area, which `App` doesn't know.
+    static FIRE: RefCell<(usize, usize, Vec<f32>)> = const { RefCell::new((0, 0, Vec::new())) };
+}
+
+/// The classic Doom fire: the bottom row is seeded with band energy, heat
+/// creeps upward with a random sideways stagger and cools as it goes, so loud
+/// frequencies throw tall tongues of flame where their bars would be.
+pub fn draw_flame(f: &mut Frame, area: Rect, app: &App) {
+    let pal = app.palette();
+    let (w, h) = (area.width as usize, area.height as usize);
+    if w == 0 || h == 0 || app.bands.is_empty() {
+        return;
+    }
+    let salt = (crate::ui::anim_t() * 60.0) as u32;
+    FIRE.with(|state| {
+        let mut state = state.borrow_mut();
+        if state.0 != w || state.1 != h * 2 {
+            *state = (w, h * 2, vec![0.0; w * h * 2]);
+        }
+        let (gw, gh) = (state.0, state.1);
+        let grid = &mut state.2;
+
+        // Seed the hearth from the spectrum, with a floor so it never dies.
+        let nb = app.bands.len();
+        for x in 0..gw {
+            let band = app.bands[x * nb / gw];
+            grid[(gh - 1) * gw + x] = (0.34 + band * 1.7 + app.level * 0.5).min(1.7);
+        }
+        // Louder voice = slower cooling = taller flames. Scaled by grid height
+        // so a tall window doesn't just get a taller fire, it gets the same
+        // fire at more resolution.
+        let cool = (0.045 * 40.0 / gh as f32) / (1.0 + app.level * 2.5);
+        for y in 1..gh {
+            for x in 0..gw {
+                let src = grid[y * gw + x];
+                let r = cell_noise(x as u16, y as u16, salt);
+                let dx = (r * 3.0) as i32 - 1;
+                let nx = (x as i32 + dx).clamp(0, gw as i32 - 1) as usize;
+                grid[(y - 1) * gw + nx] = (src - cool * (0.35 + r)).max(0.0);
+            }
+        }
+
+        let buf = f.buffer_mut();
+        for y in 0..h {
+            for x in 0..w {
+                let up = grid[(y * 2) * gw + x].min(1.0);
+                let lo = grid[(y * 2 + 1) * gw + x].min(1.0);
+                let Some(cell) = buf.cell_mut((area.x + x as u16, area.y + y as u16)) else {
+                    continue;
+                };
+                cell.set_char('▀');
+                cell.set_fg(pal.heat(up));
+                cell.set_bg(pal.heat(lo));
+            }
+        }
+    });
+}
+
+// ── plasma (analytic sine field) ────────────────────────────────────────────
+
+/// Demoscene plasma: four interfering sine fields, one of them radial. The
+/// stirring speed follows loudness and each column's brightness is pushed by
+/// its own frequency band, so the field ripples in time with what you say.
+pub fn draw_plasma(f: &mut Frame, area: Rect, app: &App) {
+    let pal = app.palette();
+    let (cols, rows) = (area.width as usize, area.height as usize);
+    if cols == 0 || rows == 0 || app.bands.is_empty() {
+        return;
+    }
+    let swirl = crate::ui::anim_t() * (0.4 + app.level * 2.2);
+    let nb = app.bands.len();
     let buf = f.buffer_mut();
-    let w = area.width as f32;
-    let h = area.height as f32;
-    let cx = w / 2.0;
-    let cy = h / 2.0;
-    let aspect = 2.0; // cells are ~2:1, so scale x to keep rings round
-
-    for y in 0..area.height {
-        for x in 0..area.width {
-            let dx = (x as f32 - cx) / aspect;
-            let dy = y as f32 - cy;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let max = (h / 2.0).max(1.0);
-            let norm = dist / max;
-
-            let Some(cell) = buf.cell_mut((area.x + x, area.y + y)) else {
+    for y in 0..rows {
+        for x in 0..cols {
+            let fx = x as f32 / cols as f32;
+            let fy = y as f32 / rows as f32;
+            let (dx, dy) = (fx - 0.5, (fy - 0.5) * 0.5);
+            let d = (dx * dx + dy * dy).sqrt();
+            let v = (fx * 9.0 + swirl).sin()
+                + (fy * 7.0 - swirl * 0.8).sin()
+                + ((fx + fy) * 6.0 + swirl * 1.4).sin()
+                + (d * 22.0 - swirl * 2.6).sin();
+            let n = (v * 0.125 + 0.5).clamp(0.0, 1.0);
+            let band = app.bands[x * nb / cols];
+            let heat = (n * (0.5 + band * 1.2 + app.level * 0.4)).clamp(0.0, 1.0);
+            let Some(cell) = buf.cell_mut((area.x + x as u16, area.y + y as u16)) else {
                 continue;
             };
-            // Wipe from the centre outward as the rings pass through.
-            if norm < progress * 1.35 {
+            cell.set_char(SHADE[((heat * 4.99) as usize).min(4)]);
+            cell.set_fg(pal.heat(0.2 + heat * 0.8));
+        }
+    }
+}
+
+// ── warp (starfield) ────────────────────────────────────────────────────────
+
+thread_local! {
+    /// Distance flown so far; loudness is throttle.
+    static WARP: Cell<f32> = const { Cell::new(0.0) };
+}
+
+const STARS: u32 = 260;
+
+/// Flying into a starfield. Stars stream out of the middle, accelerating as
+/// they near the viewer, and every loud moment shoves the throttle forward so
+/// speech reads as a jump to lightspeed.
+pub fn draw_warp(f: &mut Frame, area: Rect, app: &App) {
+    let pal = app.palette();
+    if area.width < 8 || area.height < 4 {
+        return;
+    }
+    let level = app.level;
+    // Keep the accumulator small; only its fractional part matters per star.
+    let flown = WARP.with(|c| {
+        let v = (c.get() + 0.004 + level * 0.06) % 1024.0;
+        c.set(v);
+        v
+    });
+    let aspect = 2.0;
+    let canvas = Canvas::default()
+        .marker(symbols::Marker::Braille)
+        .x_bounds([-aspect, aspect])
+        .y_bounds([-1.0, 1.0])
+        .paint(move |ctx: &mut Context| {
+            for k in 0..STARS {
+                let key = k as u16;
+                let ang = cell_noise(key, 1, 1) * std::f32::consts::TAU;
+                let speed = 0.5 + cell_noise(key, 2, 1);
+                // Each star's own phase, wrapped: 0 = far away, 1 = past you.
+                let d = (cell_noise(key, 3, 1) + flown * speed).fract();
+                let r = d * d * 1.55;
+                if r > 1.9 {
+                    continue;
+                }
+                // Streak length grows with speed, that's the warp look.
+                let back = (d - 0.02 - level * 0.09).max(0.0);
+                let r0 = back * back * 1.55;
+                let (c, s) = (ang.cos() as f64, ang.sin() as f64);
+                let color = pal.heat(0.15 + d * 0.85);
+                ctx.draw(&CLine {
+                    x1: c * r0 as f64 * aspect,
+                    y1: s * r0 as f64,
+                    x2: c * r as f64 * aspect,
+                    y2: s * r as f64,
+                    color,
+                });
+            }
+            // Core glow you are flying into.
+            let core = 0.02 + level as f64 * 0.09;
+            let mut pts = Vec::with_capacity(24);
+            for k in 0..24 {
+                let a = k as f64 / 24.0 * std::f64::consts::TAU;
+                pts.push((a.cos() * core * aspect, a.sin() * core));
+            }
+            ctx.draw(&Points {
+                coords: &pts,
+                color: pal.heat(0.55 + level * 0.4),
+            });
+        });
+    f.render_widget(canvas, area);
+}
+
+// ── finish animations (transcription done) ──────────────────────────────────
+
+/// How long the done animation runs. Shared by the app clock and the drawing.
+pub const FINISH_MS: u64 = 900;
+
+/// The done-animation roster. Config picks one by name, or "random" (the
+/// default) rolls a fresh one, with a fresh seed, on every copy: the seed
+/// decides symmetry, spin, ring counts and the color pairing, so the same
+/// effect never plays back the same way twice.
+#[derive(Clone, Copy, PartialEq)]
+pub enum FinishFx {
+    Rings,
+    Kaleido,
+    Bloom,
+    Ripple,
+    Spiral,
+}
+
+impl FinishFx {
+    pub const ALL: [FinishFx; 5] = [
+        FinishFx::Rings,
+        FinishFx::Kaleido,
+        FinishFx::Bloom,
+        FinishFx::Ripple,
+        FinishFx::Spiral,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FinishFx::Rings => "rings",
+            FinishFx::Kaleido => "kaleido",
+            FinishFx::Bloom => "bloom",
+            FinishFx::Ripple => "ripple",
+            FinishFx::Spiral => "spiral",
+        }
+    }
+
+    /// `None` for "random" (and for anything unrecognized).
+    pub fn from_name(name: &str) -> Option<FinishFx> {
+        Self::ALL.into_iter().find(|f| f.name() == name)
+    }
+
+    pub fn random(seed: u32) -> FinishFx {
+        Self::ALL[seed as usize % Self::ALL.len()]
+    }
+}
+
+/// Settings choices: "random" plus every effect by name.
+pub fn finish_choices() -> Vec<String> {
+    std::iter::once("random".to_string())
+        .chain(FinishFx::ALL.iter().map(|f| f.name().to_string()))
+        .collect()
+}
+
+/// Finish animations get their own color story instead of the current theme:
+/// the seed picks two palettes and the art blends between them, so back-to-back
+/// copies look nothing alike.
+fn duo_pal(seed: u32) -> (&'static Palette, &'static Palette) {
+    let n = theme::PALETTES.len() as u32;
+    (
+        &theme::PALETTES[(seed % n) as usize],
+        &theme::PALETTES[((seed / 11 + 1) % n) as usize],
+    )
+}
+
+/// Per-cell polar coordinates around the middle. Radius is normalized to the
+/// half-height and x is de-squashed for 2:1 cells, so circles are circles.
+fn polar(x: u16, y: u16, area: Rect) -> (f32, f32) {
+    let cx = area.width as f32 / 2.0;
+    let cy = area.height as f32 / 2.0;
+    let dx = ((x - area.x) as f32 - cx) / 2.0;
+    let dy = (y - area.y) as f32 - cy;
+    ((dx * dx + dy * dy).sqrt() / cy.max(1.0), dy.atan2(dx))
+}
+
+/// Draw `ch` when the art is bright enough, otherwise erase the record screen
+/// underneath once the animation's front has swept past this cell.
+fn paint_or_clear(
+    cell: &mut ratatui::buffer::Cell,
+    inten: f32,
+    front: f32,
+    r: f32,
+    ch: char,
+    color: ratatui::style::Color,
+) {
+    if inten > 0.14 {
+        cell.set_char(ch);
+        cell.set_fg(color);
+        cell.set_bg(ratatui::style::Color::Reset);
+    } else if r < front {
+        blank(cell);
+    }
+}
+
+pub fn draw_finish(f: &mut Frame, area: Rect, pal: &Palette, progress: f32, fx: FinishFx, seed: u32) {
+    match fx {
+        FinishFx::Rings => finish_rings(f, area, progress, seed),
+        FinishFx::Kaleido => finish_kaleido(f, area, progress, seed),
+        FinishFx::Bloom => finish_bloom(f, area, progress, seed),
+        FinishFx::Ripple => finish_ripple(f, area, progress, seed),
+        FinishFx::Spiral => finish_spiral(f, area, progress, seed),
+    }
+    draw_check(f, area, pal, progress);
+}
+
+/// The check lands in the middle once the effect has cleared the centre. Same
+/// mark every time on purpose: it's the "copied" signal, not decoration.
+fn draw_check(f: &mut Frame, area: Rect, pal: &Palette, progress: f32) {
+    if progress <= 0.35 {
+        return;
+    }
+    let buf = f.buffer_mut();
+    let cx = area.width / 2;
+    let cy = area.height / 2;
+    let fade = ((progress - 0.35) / 0.3).clamp(0.0, 1.0);
+    for (row, art) in ["  ▗", " ▝▚", "▝▘ "].iter().enumerate() {
+        for (col, ch) in art.chars().enumerate() {
+            if ch == ' ' {
+                continue;
+            }
+            let x = area.x + cx.saturating_sub(1) + col as u16;
+            let y = area.y + cy.saturating_sub(1) + row as u16;
+            if let Some(cell) = buf.cell_mut((x, y)) {
+                cell.set_char(ch);
+                cell.set_fg(pal.heat(0.5 + fade * 0.5));
+                cell.set_bg(ratatui::style::Color::Reset);
+            }
+        }
+    }
+}
+
+/// Concentric rings bloom outward from the middle while the old frame wipes.
+fn finish_rings(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
+    let (pa, pb) = duo_pal(seed);
+    let count = 2 + (seed >> 3) % 3; // 2..4 rings chasing each other
+    let buf = f.buffer_mut();
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let (r, a) = polar(x, y, area);
+            let Some(cell) = buf.cell_mut((x, y)) else { continue };
+            if r < progress * 1.35 {
                 blank(cell);
             }
-            // Two rings chasing each other outward.
-            for (i, speed) in [(0usize, 1.0f32), (1, 0.65)] {
-                let front = (progress * speed * 1.3 - i as f32 * 0.12).clamp(0.0, 2.0);
-                if (norm - front).abs() < 0.06 && front > 0.0 && front < 1.2 {
+            for i in 0..count {
+                let speed = 1.0 - i as f32 * 0.22;
+                let front = (progress * speed * 1.3 - i as f32 * 0.1).clamp(0.0, 2.0);
+                if (r - front).abs() < 0.06 && front > 0.0 && front < 1.2 {
+                    let t = 0.95 - i as f32 * 0.18;
                     cell.set_char(if i == 0 { '◦' } else { '·' });
-                    cell.set_fg(pal.heat(0.95 - i as f32 * 0.25));
+                    cell.set_fg(crate::ui::mix(pa.heat(t), pb.heat(t), (a.sin() * 0.5 + 0.5).abs()));
+                    cell.set_bg(ratatui::style::Color::Reset);
                 }
             }
         }
     }
+}
 
-    // The check lands in the middle, drawn once the first ring has cleared.
-    if progress > 0.35 {
-        let check = ["  ▗", " ▝▚", "▝▘ "];
-        let fade = ((progress - 0.35) / 0.3).clamp(0.0, 1.0);
-        for (row, art) in check.iter().enumerate() {
-            for (col, ch) in art.chars().enumerate() {
-                if ch == ' ' {
-                    continue;
-                }
-                let x = area.x + (cx as u16).saturating_sub(1) + col as u16;
-                let y = area.y + (cy as u16).saturating_sub(1) + row as u16;
-                if let Some(cell) = buf.cell_mut((x, y)) {
-                    cell.set_char(ch);
-                    cell.set_fg(pal.heat(0.5 + fade * 0.5));
-                }
+/// Mirrored wedges rotating around the middle: the seed sets the fold count,
+/// the spin direction and speed, how many radial waves ride outward, and how
+/// the two palettes are mixed. Every play is a different mandala.
+fn finish_kaleido(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
+    let (pa, pb) = duo_pal(seed);
+    let folds = (3 + seed % 7) as f32; // 3..9 mirrored wedges
+    let dir = if seed & 1 == 0 { 1.0 } else { -1.0 };
+    let spin = dir * (0.9 + ((seed >> 3) % 5) as f32 * 0.6);
+    let waves = 4.0 + ((seed >> 6) % 9) as f32;
+    let bias = cell_noise(seed as u16, 5, seed);
+    let wedge = std::f32::consts::TAU / folds;
+    let front = progress * 1.6;
+    let buf = f.buffer_mut();
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let (r, a) = polar(x, y, area);
+            // Fold the angle into one wedge, then mirror it: kaleidoscope.
+            let mut af = (a + spin * progress * 2.0).rem_euclid(wedge) / wedge;
+            if af > 0.5 {
+                af = 1.0 - af;
             }
+            let ripple = (r * waves * 3.0 - progress * 10.0).sin() * 0.5 + 0.5;
+            let petal = (af * std::f32::consts::TAU).cos() * 0.5 + 0.5;
+            // Expanding envelope so the mandala grows out of the centre.
+            let env = ((front - r) * 2.2).clamp(0.0, 1.0);
+            let inten = (ripple * 0.55 + petal * 0.65) * env * (1.0 - progress * 0.3);
+            let Some(cell) = buf.cell_mut((x, y)) else { continue };
+            let color = crate::ui::mix(pa.heat(inten.min(1.0)), pb.heat(petal), bias * 0.6 + af * 0.6);
+            let ch = SHADE[((inten * 4.6) as usize).min(4)];
+            paint_or_clear(cell, inten, front, r, ch, color);
+        }
+    }
+}
+
+/// A rose curve opens its petals from the middle and fades.
+fn finish_bloom(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
+    let (pa, pb) = duo_pal(seed);
+    let petals = (3 + seed % 6) as f32;
+    let twist = ((seed >> 4) % 5) as f32 * 0.4;
+    let grow = progress.powf(0.65) * 1.25;
+    let front = progress * 1.5;
+    let buf = f.buffer_mut();
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let (r, a) = polar(x, y, area);
+            let edge = grow * (0.55 + 0.45 * (a * petals + twist * progress * 6.0).cos());
+            let d = (r - edge).abs();
+            // Bright rim (a cell tall, or it breaks into dots), filled body.
+            let inten = if d < 0.09 {
+                1.0 - progress * 0.3
+            } else if r < edge {
+                (1.0 - (r / edge.max(0.001)).powi(2) * 0.45) * (1.0 - progress * 0.45)
+            } else {
+                0.0
+            };
+            let Some(cell) = buf.cell_mut((x, y)) else { continue };
+            let color = crate::ui::mix(pa.heat(inten.min(1.0)), pb.heat(0.75), (a * petals).sin().abs());
+            let ch = if d < 0.09 { '●' } else { SHADE[((inten * 4.6) as usize).min(4)] };
+            paint_or_clear(cell, inten, front, r, ch, color);
+        }
+    }
+}
+
+/// Two or three seeded drops interfere, crests race outward.
+fn finish_ripple(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
+    let (pa, pb) = duo_pal(seed);
+    let drops = 2 + seed % 3;
+    let k = 12.0 + ((seed >> 5) % 8) as f32;
+    let front = progress * 1.7;
+    // Drop centres in normalized (r, angle) around the middle.
+    let src: Vec<(f32, f32)> = (0..drops)
+        .map(|i| {
+            let a = cell_noise(i as u16, 61, seed) * std::f32::consts::TAU;
+            let d = 0.15 + cell_noise(i as u16, 67, seed) * 0.5;
+            (a.cos() * d, a.sin() * d)
+        })
+        .collect();
+    let buf = f.buffer_mut();
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let (r, a) = polar(x, y, area);
+            let (px, py) = (a.cos() * r, a.sin() * r);
+            let mut h = 0.0;
+            for (sx, sy) in &src {
+                let dd = ((px - sx).powi(2) + (py - sy).powi(2)).sqrt();
+                h += (dd * k - progress * 14.0).sin() / (1.0 + dd * 1.5);
+            }
+            // Gain: the raw interference sum peaks well under 1, and a crest
+            // that only reaches the first shade level reads as static.
+            let crest = (h / drops as f32 * 2.6).abs().min(1.0);
+            let inten = crest * ((front - r) * 2.0).clamp(0.0, 1.0) * (1.0 - progress * 0.35);
+            let Some(cell) = buf.cell_mut((x, y)) else { continue };
+            let color = crate::ui::mix(pa.heat(inten.min(1.0)), pb.heat(crest.min(1.0)), 0.45);
+            let ch = SHADE[((inten * 4.6) as usize).min(4)];
+            paint_or_clear(cell, inten, front, r, ch, color);
+        }
+    }
+}
+
+/// Spiral arms sweep out of the middle like a pinwheel.
+fn finish_spiral(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
+    let (pa, pb) = duo_pal(seed);
+    let arms = (2 + seed % 4) as f32;
+    let dir = if (seed >> 2) & 1 == 0 { 1.0 } else { -1.0 };
+    let twist = 3.0 + ((seed >> 7) % 6) as f32;
+    let front = progress * 1.6;
+    let wedge = std::f32::consts::TAU / arms;
+    let buf = f.buffer_mut();
+    for y in area.y..area.y + area.height {
+        for x in area.x..area.x + area.width {
+            let (r, a) = polar(x, y, area);
+            // Distance to the nearest arm, in angle.
+            let theta = a + r * twist * dir - progress * std::f32::consts::TAU * dir;
+            let off = (theta.rem_euclid(wedge) / wedge - 0.5).abs() * 2.0; // 0 = on arm
+            let width = 0.35 + r * 0.25;
+            let inten = ((1.0 - off / width).max(0.0))
+                * ((front - r) * 2.4).clamp(0.0, 1.0)
+                * (1.0 - progress * 0.25);
+            let Some(cell) = buf.cell_mut((x, y)) else { continue };
+            let color = crate::ui::mix(pa.heat(inten.min(1.0)), pb.heat(1.0 - r.min(1.0)), 0.5);
+            let ch = SHADE[((inten * 4.6) as usize).min(4)];
+            paint_or_clear(cell, inten, front, r, ch, color);
         }
     }
 }
@@ -764,4 +1161,49 @@ pub fn draw_scope(f: &mut Frame, area: Rect, app: &App, with_block: bool) {
         );
     }
     f.render_widget(chart, area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// Every finish effect, every seed shape, down to degenerate window sizes:
+    /// the per-cell polar math must stay inside the buffer, and at mid-play a
+    /// normal-sized frame must actually have something on it.
+    #[test]
+    fn finish_effects_paint_and_stay_in_bounds() {
+        for fx in FinishFx::ALL {
+            for (w, h) in [(1, 1), (3, 2), (7, 5), (80, 24)] {
+                let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+                for step in 0..=10 {
+                    let seed = step * 977 + fx.name().len() as u32;
+                    term.draw(|f| {
+                        let area = f.area();
+                        draw_finish(f, area, &theme::PALETTES[0], step as f32 / 10.0, fx, seed)
+                    })
+                    .unwrap();
+                }
+                if (w, h) == (80, 24) {
+                    let painted = term
+                        .backend()
+                        .buffer()
+                        .content()
+                        .iter()
+                        .any(|c| c.symbol() != " ");
+                    assert!(painted, "{} drew an empty frame", fx.name());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn finish_names_round_trip() {
+        for fx in FinishFx::ALL {
+            assert!(FinishFx::from_name(fx.name()) == Some(fx));
+        }
+        assert!(FinishFx::from_name("random").is_none());
+        assert_eq!(finish_choices().len(), FinishFx::ALL.len() + 1);
+    }
 }
