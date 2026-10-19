@@ -8,16 +8,20 @@ use std::process::Command;
 
 const BIN_NAMES: [&str; 3] = ["whisper-cli", "whisper-cpp", "whisper-cpp-cli"];
 
-const CATALOG: [(&str, &str); 9] = [
+const CATALOG: [(&str, &str); 13] = [
     ("tiny", "~75 MB · multilingual · fastest"),
     ("tiny.en", "~75 MB · english · fastest"),
     ("base", "~140 MB · multilingual"),
-    ("base.en", "~140 MB · english · recommended"),
+    ("base.en", "~140 MB · english"),
+    ("base.en-q5_1", "~57 MB · english · quantized"),
     ("small", "~470 MB · multilingual"),
     ("small.en", "~470 MB · english"),
+    ("small.en-q5_1", "~180 MB · english · quantized"),
     ("medium", "~1.5 GB · multilingual"),
     ("medium.en", "~1.5 GB · english"),
-    ("large-v3-turbo", "~1.6 GB · multilingual · best"),
+    ("large-v3-turbo-q5_0", "~550 MB · multilingual · recommended"),
+    ("large-v3-turbo", "~1.6 GB · multilingual · fast"),
+    ("large-v3", "~2.9 GB · multilingual · highest accuracy"),
 ];
 
 pub fn available() -> Result<(), String> {
@@ -89,23 +93,11 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
         .map_err(|e| format!("could not run whisper-cli: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: String = stderr
-            .lines()
-            .rev()
-            .take(4)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join(" ");
-        return Err(format!("whisper-cli failed: {tail}"));
+        return Err(format!("whisper-cli failed: {}", super::tail(&stderr)));
     }
 
     // Same segment-per-line output as mlx, flatten to one line.
-    let text = String::from_utf8_lossy(&output.stdout)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let text = super::one_line(&String::from_utf8_lossy(&output.stdout));
     if text.is_empty() {
         return Err("whisper-cli returned empty output".into());
     }

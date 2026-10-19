@@ -3,7 +3,6 @@
 //! Hugging Face repos that mlx_whisper fetches and caches on first use.
 
 use super::{Job, ModelInfo, ModelStatus};
-use std::path::PathBuf;
 use std::process::Command;
 
 const CATALOG: [(&str, &str, &str); 9] = [
@@ -72,28 +71,13 @@ pub fn models() -> Vec<ModelInfo> {
             id: id.to_string(),
             label: label.to_string(),
             detail: detail.to_string(),
-            status: if hf_cached(id) {
+            status: if super::hf_cached(id) {
                 ModelStatus::Installed
             } else {
                 ModelStatus::AutoDownload
             },
         })
         .collect()
-}
-
-/// mlx_whisper caches repos in the Hugging Face hub cache, peek there so the
-/// model list can show what's already local.
-fn hf_cached(repo: &str) -> bool {
-    let Some(home) = dirs::home_dir() else {
-        return false;
-    };
-    let cache = std::env::var("HF_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| home.join(".cache").join("huggingface"));
-    cache
-        .join("hub")
-        .join(format!("models--{}", repo.replace('/', "--")))
-        .is_dir()
 }
 
 pub fn transcribe(job: &Job) -> Result<String, String> {
@@ -122,16 +106,7 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
         .map_err(|e| format!("could not run mlx_whisper: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let tail: String = stderr
-            .lines()
-            .rev()
-            .take(4)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect::<Vec<_>>()
-            .join(" ");
-        return Err(format!("mlx_whisper failed: {tail}"));
+        return Err(format!("mlx_whisper failed: {}", super::tail(&stderr)));
     }
 
     let stem = job
@@ -143,12 +118,5 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
     let text = std::fs::read_to_string(&txt_path)
         .map_err(|e| format!("mlx_whisper produced no output ({e})"))?;
     let _ = std::fs::remove_dir_all(&out_dir);
-    Ok(one_line(&text))
-}
-
-/// whisper writes one line per segment, so a paragraph of speech arrives as a
-/// stack of short lines. Everything downstream (clipboard, history titles)
-/// wants a single flowing line, so collapse all whitespace runs into spaces.
-fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    Ok(super::one_line(&text))
 }

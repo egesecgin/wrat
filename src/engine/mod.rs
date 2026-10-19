@@ -1,12 +1,14 @@
 pub mod cloud;
 mod mlx;
+mod parakeet;
 mod whisper_cpp;
 
 use std::path::PathBuf;
 
 /// Engine ids in display order: on-device first, then cloud.
-pub const ENGINES: [&str; 8] = [
+pub const ENGINES: [&str; 9] = [
     "mlx",
+    "parakeet",
     "whispercpp",
     "openai",
     "groq",
@@ -51,6 +53,7 @@ pub enum ModelStatus {
 pub fn label(engine: &str) -> &'static str {
     match engine {
         "mlx" => "MLX Whisper",
+        "parakeet" => "Parakeet MLX",
         "whispercpp" => "whisper.cpp",
         _ => cloud::provider(engine).map(|p| p.label).unwrap_or("unknown"),
     }
@@ -59,24 +62,11 @@ pub fn label(engine: &str) -> &'static str {
 pub fn default_model(engine: &str) -> &'static str {
     match engine {
         "mlx" => "mlx-community/whisper-large-v3-turbo",
+        "parakeet" => "mlx-community/parakeet-tdt-0.6b-v3",
         "whispercpp" => "base.en",
-        _ => cloud::provider(engine)
-            .and_then(|p| models_first(p.id))
-            .unwrap_or(""),
-    }
-}
-
-fn models_first(engine: &str) -> Option<&'static str> {
-    cloud::provider(engine).and_then(|p| cloud::models(p.id).first().map(|_| ()))?;
-    // First catalog entry is the recommended default for every provider.
-    match engine {
-        "openai" => Some("gpt-4o-mini-transcribe"),
-        "groq" => Some("whisper-large-v3-turbo"),
-        "mistral" => Some("voxtral-mini-latest"),
-        "fireworks" => Some("whisper-v3-turbo"),
-        "elevenlabs" => Some("scribe_v1"),
-        "deepgram" => Some("nova-3"),
-        _ => None,
+        // Cloud providers list their recommended model first, so there is no
+        // second table to keep in sync (there used to be, and it drifted).
+        _ => cloud::first_model(engine).unwrap_or(""),
     }
 }
 
@@ -85,6 +75,7 @@ fn models_first(engine: &str) -> Option<&'static str> {
 pub fn available(engine: &str, api_key: Option<&str>) -> Result<(), String> {
     match engine {
         "mlx" => mlx::available(),
+        "parakeet" => parakeet::available(),
         "whispercpp" => whisper_cpp::available(),
         _ => match cloud::provider(engine) {
             Some(p) => {
@@ -102,6 +93,7 @@ pub fn available(engine: &str, api_key: Option<&str>) -> Result<(), String> {
 pub fn models(engine: &str) -> Vec<ModelInfo> {
     match engine {
         "mlx" => mlx::models(),
+        "parakeet" => parakeet::models(),
         "whispercpp" => whisper_cpp::models(),
         _ => cloud::models(engine),
     }
@@ -110,9 +102,40 @@ pub fn models(engine: &str) -> Vec<ModelInfo> {
 pub fn transcribe(engine: &str, job: &Job) -> Result<String, String> {
     match engine {
         "mlx" => mlx::transcribe(job),
+        "parakeet" => parakeet::transcribe(job),
         "whispercpp" => whisper_cpp::transcribe(job),
         _ => cloud::transcribe(engine, job),
     }
+}
+
+/// The whisper and parakeet CLIs write one line per segment, so a paragraph of
+/// speech arrives as a stack of short lines. Everything downstream (clipboard,
+/// history titles) wants a single flowing line.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Last few lines of a child process's stderr, flattened into one line. A
+/// Python traceback is 30 lines of noise and one useful last line, and the
+/// error has to fit a single status row.
+pub fn tail(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+    lines[lines.len().saturating_sub(4)..].join(" ")
+}
+
+/// The MLX backends let their CLI fetch models from Hugging Face on first use,
+/// so "is it installed" means "is it in the hub cache".
+pub fn hf_cached(repo: &str) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let cache = std::env::var("HF_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home.join(".cache").join("huggingface"));
+    cache
+        .join("hub")
+        .join(format!("models--{}", repo.replace('/', "--")))
+        .is_dir()
 }
 
 /// Where in-app downloaded models live.

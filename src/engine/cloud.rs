@@ -76,7 +76,10 @@ pub const PROVIDERS: [Provider; 6] = [
         key_url: "elevenlabs.io",
         url: "https://api.elevenlabs.io/v1/speech-to-text",
         kind: Kind::ElevenLabs,
-        models: &[("scribe_v1", "cloud · scribe · very accurate")],
+        models: &[
+            ("scribe_v2", "cloud · scribe v2 · most accurate"),
+            ("scribe_v1", "cloud · scribe v1"),
+        ],
     },
     Provider {
         id: "deepgram",
@@ -94,6 +97,12 @@ pub const PROVIDERS: [Provider; 6] = [
 
 pub fn provider(id: &str) -> Option<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id)
+}
+
+/// The first catalog entry is each provider's recommended default. Returned
+/// borrowed so `engine::default_model` can stay a &'static str.
+pub fn first_model(id: &str) -> Option<&'static str> {
+    provider(id).and_then(|p| p.models.first().map(|(m, _)| *m))
 }
 
 pub fn models(id: &str) -> Vec<ModelInfo> {
