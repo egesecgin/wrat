@@ -31,7 +31,16 @@ pub struct Config {
     /// Color palette name (see ui::theme::PALETTES).
     pub theme: String,
     /// Global hotkey combo for the daemon, canonical form e.g. "ctrl+alt+space".
+    /// Records whatever `source` says.
     pub hotkey: Option<String>,
+    /// Extra hotkeys that pin the source for that one recording, whatever
+    /// `source` is set to: system audio, and the mic+system mix.
+    pub hotkey_desktop: Option<String>,
+    pub hotkey_both: Option<String>,
+    /// Hold a hotkey to record only while it is held (tap still toggles).
+    /// None = on, which is the default for config files written before it
+    /// existed.
+    pub push_to_talk: Option<bool>,
     /// Surprise mode: pick a random visualizer + theme on every launch.
     pub randomize: bool,
     /// Which "copied" animation to play: one of `viz::FinishFx` by name, or
@@ -110,6 +119,24 @@ impl Config {
         } else {
             &self.finish_anim
         }
+    }
+
+    /// Hold-to-record, on unless explicitly turned off.
+    pub fn push_to_talk(&self) -> bool {
+        self.push_to_talk.unwrap_or(true)
+    }
+
+    /// Every bound hotkey with the source it forces, in settings order.
+    /// `None` means "whatever the source setting says".
+    pub fn hotkeys(&self) -> Vec<(String, Option<&'static str>)> {
+        [
+            (self.hotkey.as_deref(), None),
+            (self.hotkey_desktop.as_deref(), Some("desktop")),
+            (self.hotkey_both.as_deref(), Some("both")),
+        ]
+        .into_iter()
+        .filter_map(|(combo, source)| Some((combo?.to_string(), source)))
+        .collect()
     }
 
     pub fn language_label(&self) -> &str {

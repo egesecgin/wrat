@@ -172,8 +172,9 @@ pub struct SettingsState {
     pub status: String,
 }
 
-// source, language, quit-after-copy, keep, viz, theme, surprise, done-anim, hotkey
-pub const OPTION_COUNT: usize = 9;
+// source, language, quit-after-copy, keep, viz, theme, surprise, done-anim,
+// hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk
+pub const OPTION_COUNT: usize = 12;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -241,6 +242,8 @@ pub struct App {
     pub key_input: String,
     /// Settings: next modifier combo pressed becomes the global hotkey.
     pub hotkey_capture: bool,
+    /// Which hotkey is being (re)bound: 0 main, 1 system audio, 2 mic+system.
+    pub hotkey_slot: usize,
     /// Settings: typing a combo as text instead (needed for modifier-only
     /// combos like ctrl+shift, which terminals can't deliver as key events).
     pub hotkey_typing: bool,
@@ -303,6 +306,9 @@ pub struct App {
     pub history_sel: usize,
     /// Which screen History returns to on Esc.
     pub history_return: Screen,
+    /// Recording source pinned by the hotkey that started this take, which
+    /// overrides the `source` setting until a plain hotkey tap clears it.
+    source_override: Option<String>,
 }
 
 impl App {
@@ -328,15 +334,27 @@ impl App {
             cfg.engine = pick_default_engine(&cfg);
         }
 
+        // A source-pinning hotkey leaves its choice here before launching us,
+        // and it has to be read before the mic opens.
+        let source_override = crate::daemon::take_pending_source()
+            .filter(|s| crate::config::SOURCES.contains(&s.as_str()));
+
+        // Claim the instance pidfile for *any* window, however it was started.
+        // Only the --hotkey path used to, so a window opened from Wrat.app or
+        // from a shell was invisible to the daemon: tapping the hotkey opened a
+        // second one instead of talking to this one.
+        crate::daemon::mark_instance();
+
         // During onboarding the mic starts on the mic-check step, not at
         // launch, no permission prompt before the user expects one.
         let (capture, capture_error) = if setup {
             (None, None)
         } else {
+            let source = source_override.as_deref().unwrap_or_else(|| cfg.source());
             match Capture::start_with(
                 cfg.device.as_deref(),
                 &new_recording_path(),
-                audio::Source::from_name(cfg.source()),
+                audio::Source::from_name(source),
                 cfg.desktop_device.as_deref(),
             ) {
                 Ok(c) => (Some(c), None),
@@ -365,6 +383,7 @@ impl App {
             key_input_engine: None,
             key_input: String::new(),
             hotkey_capture: false,
+            hotkey_slot: 0,
             hotkey_typing: false,
             screen: if setup { Screen::Onboard } else { Screen::Record },
             return_to: Screen::Record,
@@ -406,6 +425,25 @@ impl App {
             history: Vec::new(),
             history_sel: 0,
             history_return: Screen::Record,
+            source_override,
+        }
+    }
+
+    /// What this take records: the hotkey's pin if there was one, else the
+    /// configured source.
+    fn source_name(&self) -> &str {
+        self.source_override
+            .as_deref()
+            .unwrap_or_else(|| self.cfg.source())
+    }
+
+    /// Label for the header while recording, so a system-audio take is never
+    /// mistaken for a mic one.
+    pub fn source_label(&self) -> &'static str {
+        match self.source_name() {
+            "desktop" => "system",
+            "both" => "mic+sys",
+            _ => "mic",
         }
     }
 
@@ -420,11 +458,11 @@ impl App {
         self.pulse = Some(Instant::now());
     }
 
-    /// Called for hotkey-launched instances: registers the pidfile the daemon
-    /// checks so a second hotkey press toggles instead of double-launching.
+    /// Hotkey-launched instances tuck themselves away instead of quitting
+    /// after a copy. The pidfile is registered for every window (see
+    /// `App::new`), not just this one.
     pub fn enable_hotkey_mode(&mut self) {
         self.hotkey_mode = true;
-        crate::daemon::mark_instance();
     }
 
     /// Quit with a randomly-picked exit animation (hotkey/auto flows).
@@ -534,19 +572,37 @@ impl App {
                 self.tick();
                 last_tick = Instant::now();
             }
-            // Second hotkey press while we're on screen: finish or dismiss.
-            if self.hotkey_mode && crate::daemon::take_toggle() {
-                // Every tap also pulls the window back to the front, it may
-                // have been buried while you worked in another app.
-                #[cfg(target_os = "macos")]
-                self.raise_window();
-                // The hotkey only ever starts and finishes a recording, it
-                // never quits wrat. Quitting is `q` or closing the terminal.
-                match self.screen {
-                    Screen::Record if self.capture.is_some() => self.stop_and_transcribe(),
-                    Screen::Transcribing => {} // let it finish
-                    // Already showed a result: another tap starts a fresh take.
-                    _ => self.restart_recording(),
+            // Hotkeys reach us as signals from the daemon. Drained whatever
+            // launched this instance: a window opened from Wrat.app or by hand
+            // used to ignore them, which left the queue uneaten and let the
+            // daemon start a *second* window on the next tap.
+            for signal in crate::daemon::take_signals() {
+                match signal {
+                    crate::daemon::Signal::Toggle(source) => {
+                        // A source-pinning hotkey wins over the setting for as
+                        // long as you keep using it; a plain tap clears it.
+                        self.source_override =
+                            source.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
+                        // Every tap also pulls the window back to the front, it
+                        // may have been buried while you worked in another app.
+                        #[cfg(target_os = "macos")]
+                        self.raise_window();
+                        // The hotkey only ever starts and finishes a recording,
+                        // it never quits wrat. Quitting is `q` or the terminal.
+                        match self.screen {
+                            Screen::Record if self.capture.is_some() => self.stop_and_transcribe(),
+                            Screen::Transcribing => {} // let it finish
+                            // Already showed a result: a tap starts a fresh take.
+                            _ => self.restart_recording(),
+                        }
+                    }
+                    // Push-to-talk released: only ever ends a take, never
+                    // starts one, so a stray release can't open the mic.
+                    crate::daemon::Signal::Stop => {
+                        if self.screen == Screen::Record && self.capture.is_some() {
+                            self.stop_and_transcribe();
+                        }
+                    }
                 }
             }
             if let Some(deadline) = self.finish_at {
@@ -1369,6 +1425,11 @@ impl App {
                 self.key_input.clear();
                 return;
             }
+            if code == KeyCode::Char('x') && !has_mod {
+                self.hotkey_capture = false;
+                self.clear_hotkey();
+                return;
+            }
             if has_mod {
                 let key_name = match code {
                     KeyCode::Char(' ') => Some("space".to_string()),
@@ -1434,20 +1495,71 @@ impl App {
         }
     }
 
-    /// Save a new global hotkey and bounce the daemon so it takes effect.
+    /// Name of the hotkey slot being edited, for status lines.
+    fn hotkey_slot_label(&self) -> &'static str {
+        match self.hotkey_slot {
+            1 => "system-audio hotkey",
+            2 => "mic+system hotkey",
+            _ => "hotkey",
+        }
+    }
+
+    /// Save a new global hotkey into the selected slot and bounce the daemon so
+    /// it takes effect.
     fn set_hotkey(&mut self, combo: Combo) {
-        self.cfg.hotkey = Some(combo.canonical());
+        let text = combo.canonical();
+        // The same combo in two slots would make the daemon's registration
+        // fail (or, for a modifier tap, fire whichever matched first), so a
+        // rebind takes the combo away from any slot that already had it.
+        for slot in [
+            &mut self.cfg.hotkey,
+            &mut self.cfg.hotkey_desktop,
+            &mut self.cfg.hotkey_both,
+        ] {
+            if slot.as_deref() == Some(text.as_str()) {
+                *slot = None;
+            }
+        }
+        match self.hotkey_slot {
+            1 => self.cfg.hotkey_desktop = Some(text),
+            2 => self.cfg.hotkey_both = Some(text),
+            _ => self.cfg.hotkey = Some(text),
+        }
+        let what = self.hotkey_slot_label();
         self.cfg.save();
         self.settings.status = if service::is_installed() {
             match service::restart() {
-                Ok(msg) => format!("hotkey → {} · {msg}", combo.human()),
-                Err(e) => format!("hotkey → {} · {e}", combo.human()),
+                Ok(msg) => format!("{what} → {} · {msg}", combo.human()),
+                Err(e) => format!("{what} → {} · {e}", combo.human()),
             }
         } else {
             format!(
-                "hotkey → {} · daemon not installed yet (wrat setup does it)",
+                "{what} → {} · daemon not installed yet (wrat setup does it)",
                 combo.human()
             )
+        };
+    }
+
+    /// Unbind the selected hotkey slot. The main one is left alone: with no
+    /// hotkey at all the daemon has nothing to listen for and exits.
+    fn clear_hotkey(&mut self) {
+        let what = self.hotkey_slot_label();
+        match self.hotkey_slot {
+            1 => self.cfg.hotkey_desktop = None,
+            2 => self.cfg.hotkey_both = None,
+            _ => {
+                self.settings.status =
+                    "the main hotkey can be changed but not removed".into();
+                return;
+            }
+        }
+        self.cfg.save();
+        self.settings.status = match service::is_installed() {
+            true => match service::restart() {
+                Ok(msg) => format!("{what} removed · {msg}"),
+                Err(e) => format!("{what} removed · {e}"),
+            },
+            false => format!("{what} removed"),
         };
     }
 
@@ -1580,10 +1692,15 @@ impl App {
                         self.cfg.finish_anim = choices[(i + 1) % choices.len()].clone();
                         self.settings.status = format!("done animation: {}", self.cfg.finish_anim);
                     }
-                    _ => {
+                    11 => self.cfg.push_to_talk = Some(!self.cfg.push_to_talk()),
+                    // 8 main, 9 system audio, 10 mic+system
+                    slot => {
+                        self.hotkey_slot = slot.saturating_sub(8);
                         self.hotkey_capture = true;
-                        self.settings.status =
-                            "press the new combo now (needs ctrl/alt) · esc cancels".into();
+                        self.settings.status = format!(
+                            "press the new {} now (needs ctrl/alt) · t types one · x removes it · esc cancels",
+                            self.hotkey_slot_label()
+                        );
                         return; // don't save yet, capture handler does
                     }
                 }
@@ -1923,7 +2040,7 @@ impl App {
         match Capture::start_with(
             self.cfg.device.as_deref(),
             &new_recording_path(),
-            audio::Source::from_name(self.cfg.source()),
+            audio::Source::from_name(self.source_name()),
             self.cfg.desktop_device.as_deref(),
         ) {
             Ok(cap) => {
@@ -2001,7 +2118,7 @@ impl App {
         match Capture::start_with(
             self.cfg.device.as_deref(),
             &new_recording_path(),
-            audio::Source::from_name(self.cfg.source()),
+            audio::Source::from_name(self.source_name()),
             self.cfg.desktop_device.as_deref(),
         ) {
             Ok(cap) => {
@@ -2093,9 +2210,7 @@ impl App {
     }
 
     fn cleanup(&mut self) {
-        if self.hotkey_mode {
-            crate::daemon::clear_instance();
-        }
+        crate::daemon::clear_instance();
         self.capture = None;
         // Working wavs are temp files; the m4a archive (if any) is kept.
         if let Some(p) = self.wav_path.take() {

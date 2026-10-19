@@ -843,6 +843,24 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
             "hotkey:",
             app.cfg.hotkey.clone().unwrap_or_else(|| "not set".into()),
         ),
+        opt(
+            "hotkey, system audio:",
+            app.cfg
+                .hotkey_desktop
+                .clone()
+                .unwrap_or_else(|| "not set".into()),
+        ),
+        opt(
+            "hotkey, mic+system:",
+            app.cfg
+                .hotkey_both
+                .clone()
+                .unwrap_or_else(|| "not set".into()),
+        ),
+        opt(
+            "push to talk:",
+            if app.cfg.push_to_talk() { "hold" } else { "off" }.into(),
+        ),
     ];
     debug_assert_eq!(option_rows.len(), OPTION_COUNT);
     draw_list(
