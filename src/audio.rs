@@ -174,29 +174,29 @@ impl Capture {
     ) -> Result<Capture, String> {
         let host = cpal::default_host();
 
-        // Which device drives the file: the loopback for desktop-only,
-        // otherwise the mic.
-        let loopback = desktop_name
-            .map(|s| s.to_string())
-            .or_else(find_loopback);
-        let primary_name: Option<String> = match source {
-            Source::Desktop => Some(loopback.clone().ok_or(
-                "no loopback device found, install BlackHole (brew install blackhole-2ch) \
-                 and route your output through it to record desktop audio",
-            )?),
-            _ => preferred.map(|s| s.to_string()),
+        // Which device drives the file. Desktop-only goes through the same
+        // resolver the "both" source uses, so it gets the native system-audio
+        // tap (CoreAudio on macOS 14.2+, WASAPI loopback on Windows) when no
+        // virtual driver is installed, instead of insisting on BlackHole.
+        //
+        // The mic path deliberately keeps its fall back to the default input:
+        // a device that was unplugged since the config was written should not
+        // stop a recording. The desktop path must NOT fall back that way, it
+        // would silently record the microphone when you asked for the system.
+        let device = match source {
+            Source::Desktop => desktop_device(&host, desktop_name)?,
+            _ => match preferred {
+                Some(name) => host
+                    .input_devices()
+                    .ok()
+                    .and_then(|mut it| {
+                        it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false))
+                    })
+                    .or_else(|| host.default_input_device()),
+                None => host.default_input_device(),
+            }
+            .ok_or("no input device available")?,
         };
-        let preferred = primary_name.as_deref();
-
-        let device = match preferred {
-            Some(name) => host
-                .input_devices()
-                .ok()
-                .and_then(|mut it| it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false)))
-                .or_else(|| host.default_input_device()),
-            None => host.default_input_device(),
-        }
-        .ok_or("no input device available")?;
 
         let supported = device
             .default_input_config()
@@ -429,11 +429,16 @@ fn build_desktop_stream(
     let mut config = supported.config();
     config.buffer_size = cpal::BufferSize::Default;
 
+    // Same format coverage as the primary stream: a loopback device is just
+    // another device and may well hand back i8/u8 frames.
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => desktop_stream::<f32>(&device, &config, shared),
         cpal::SampleFormat::I16 => desktop_stream::<i16>(&device, &config, shared),
         cpal::SampleFormat::U16 => desktop_stream::<u16>(&device, &config, shared),
+        cpal::SampleFormat::I8 => desktop_stream::<i8>(&device, &config, shared),
+        cpal::SampleFormat::U8 => desktop_stream::<u8>(&device, &config, shared),
         cpal::SampleFormat::I32 => desktop_stream::<i32>(&device, &config, shared),
+        cpal::SampleFormat::U32 => desktop_stream::<u32>(&device, &config, shared),
         cpal::SampleFormat::F64 => desktop_stream::<f64>(&device, &config, shared),
         other => Err(format!("unsupported loopback sample format: {other:?}")),
     }?;
@@ -526,7 +531,8 @@ fn desktop_device(host: &cpal::Host, explicit: Option<&str>) -> Result<cpal::Dev
                 .to_string()
         } else {
             "no output device to capture. Recording system audio needs macOS 14.2+ \
-             or Windows; otherwise install a loopback device such as BlackHole"
+             or Windows; on older macOS install a loopback driver \
+             (brew install --cask blackhole-2ch) and route your output through it"
                 .to_string()
         }
     })
