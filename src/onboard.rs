@@ -383,11 +383,36 @@ pub fn launch_command_plain() -> String {
     launch_command_for(false)
 }
 
+/// The macOS terminal app wrat gets launched in, same detection order as
+/// `launch_command_for`. Everything that brings the window back to the front
+/// has to name *this* app: raising Terminal.app while wrat lives in Ghostty
+/// opened a stray Terminal window on every hotkey tap.
+pub fn terminal_app() -> &'static str {
+    let app = |name: &str| {
+        PathBuf::from(format!("/Applications/{name}.app")).exists()
+            || dirs::home_dir()
+                .map(|h| h.join(format!("Applications/{name}.app")).exists())
+                .unwrap_or(false)
+    };
+    if app("Ghostty") {
+        "Ghostty"
+    } else if crate::engine::find_bin(&["kitty"]).is_some() {
+        "kitty"
+    } else if app("Alacritty") || crate::engine::find_bin(&["alacritty"]).is_some() {
+        "Alacritty"
+    } else if app("WezTerm") {
+        "WezTerm"
+    } else {
+        "Terminal"
+    }
+}
+
 fn launch_command_for(hotkey: bool) -> String {
+    // Quoted: an install path with a space in it ran the wrong command.
     let exe = std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok())
-        .map(|p| p.display().to_string())
+        .map(|p| shell_quote(&p.display().to_string()))
         .unwrap_or_else(|| "wrat".into());
     let wrat = if hotkey {
         format!("{exe} --hotkey")
@@ -396,25 +421,16 @@ fn launch_command_for(hotkey: bool) -> String {
     };
 
     if cfg!(target_os = "macos") {
-        let app = |name: &str| {
-            PathBuf::from(format!("/Applications/{name}.app")).exists()
-                || dirs::home_dir()
-                    .map(|h| h.join(format!("Applications/{name}.app")).exists())
-                    .unwrap_or(false)
-        };
-        if app("Ghostty") {
-            return format!(
-                "open -na Ghostty --args --title=wrat --window-position-x=9999 --window-position-y=40 -e {wrat}"
-            );
-        }
-        if crate::engine::find_bin(&["kitty"]).is_some() {
-            return format!("kitty --title wrat {wrat}");
-        }
-        if app("Alacritty") || crate::engine::find_bin(&["alacritty"]).is_some() {
-            return format!("alacritty -T wrat -e {wrat}");
-        }
-        if app("WezTerm") {
-            return format!("open -na WezTerm --args start -- {wrat}");
+        match terminal_app() {
+            "Ghostty" => {
+                return format!(
+                    "open -na Ghostty --args --title=wrat --window-position-x=9999 --window-position-y=40 -e {wrat}"
+                )
+            }
+            "kitty" => return format!("kitty --title wrat {wrat}"),
+            "Alacritty" => return format!("alacritty -T wrat -e {wrat}"),
+            "WezTerm" => return format!("open -na WezTerm --args start -- {wrat}"),
+            _ => {}
         }
         // Terminal.app (and iTerm) fallback: TCC-free .command launch.
         let script_name = if hotkey { "launch.command" } else { "launch-app.command" };

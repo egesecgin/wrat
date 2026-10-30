@@ -1308,11 +1308,17 @@ impl App {
     /// Terminal's other windows.
     #[cfg(target_os = "macos")]
     fn raise_window(&self) {
+        let terminal = crate::onboard::terminal_app();
         let _ = std::process::Command::new("open")
-            .args(["-a", "Terminal"])
+            .args(["-a", terminal])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn();
+        // AXRaise of "window 1" is only right for Terminal, where wrat owns
+        // its window; elsewhere it would raise some other window of that app.
+        if terminal != "Terminal" {
+            return;
+        }
         let _ = std::process::Command::new("osascript")
             .arg("-e")
             .arg(

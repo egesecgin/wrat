@@ -111,8 +111,9 @@ pub fn run() -> Result<(), String> {
     }
     boot("listening");
 
+    let have_taps = !taps.is_empty();
     #[cfg(target_os = "macos")]
-    if !taps.is_empty() {
+    if have_taps {
         if keyed.is_empty() {
             // Nothing else needs the main thread.
             modifier_poll_loop(taps, ptt);
@@ -130,13 +131,26 @@ pub fn run() -> Result<(), String> {
 
     let manager = GlobalHotKeyManager::new().map_err(|e| format!("hotkey backend: {e}"))?;
     // id -> source override, so the handler knows which hotkey fired.
+    //
+    // Each registration stands alone: one combo another app already owns must
+    // not take the working ones (and the modifier-tap thread) down with it,
+    // and exiting here would just have launchd restart us into the same
+    // failure forever.
     let mut sources: Vec<(u32, Option<&'static str>)> = Vec::new();
     for b in &keyed {
-        let hotkey = to_hotkey(&b.combo)?;
-        manager.register(hotkey).map_err(|e| {
-            format!("could not register {}: {e} (already taken?)", b.text)
-        })?;
-        sources.push((hotkey.id(), b.source));
+        let registered = to_hotkey(&b.combo).and_then(|hotkey| {
+            manager
+                .register(hotkey)
+                .map(|()| hotkey.id())
+                .map_err(|e| format!("{e} (already taken?)"))
+        });
+        match registered {
+            Ok(id) => sources.push((id, b.source)),
+            Err(e) => eprintln!("wrat daemon: skipping {}: {e}", b.text),
+        }
+    }
+    if sources.is_empty() && !have_taps {
+        return Err("none of the configured hotkeys could be registered".into());
     }
 
     // Press starts, release only matters if you held it: that single rule
@@ -331,7 +345,7 @@ fn request(source: Option<&str>) {
         #[cfg(target_os = "macos")]
         {
             let _ = std::process::Command::new("open")
-                .args(["-a", "Terminal"])
+                .args(["-a", crate::onboard::terminal_app()])
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn();
@@ -460,6 +474,22 @@ pub fn clear_instance() {
     let _ = std::fs::remove_file(pending_source_path());
 }
 
+/// Is `pid` a running wrat? A bare kill(pid, 0) only says "something has this
+/// pid", and pidfiles outlive reboots: after one, the stale number belongs to
+/// some other process, and trusting it either wedged the daemon at startup
+/// or swallowed every hotkey tap as a toggle for a window that isn't there.
+#[cfg(unix)]
+fn is_wrat(pid: i32) -> bool {
+    if unsafe { libc_kill(pid, 0) } != 0 {
+        return false;
+    }
+    std::process::Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "comm="])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains("wrat"))
+        .unwrap_or(true) // no ps: fall back to the old liveness-only answer
+}
+
 fn instance_alive() -> bool {
     let Ok(text) = std::fs::read_to_string(instance_path()) else {
         return false;
@@ -469,7 +499,7 @@ fn instance_alive() -> bool {
     };
     #[cfg(unix)]
     {
-        unsafe { libc_kill(pid, 0) == 0 }
+        is_wrat(pid)
     }
     #[cfg(windows)]
     {
@@ -561,7 +591,7 @@ fn ensure_single_instance() -> Result<(), String> {
         .and_then(|s| s.trim().parse::<i32>().ok())
     {
         if pid != std::process::id() as i32 {
-            let alive = || unsafe { libc_kill(pid, 0) } == 0;
+            let alive = || is_wrat(pid);
             if alive() {
                 // Give the outgoing daemon up to ~1.5s to finish exiting.
                 for _ in 0..30 {

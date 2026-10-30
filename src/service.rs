@@ -83,8 +83,11 @@ pub fn install() -> Result<String, String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let unit_path = systemd_unit_path()?;
+        // Tied to the graphical session, not default.target: started before
+        // the session exports DISPLAY, the daemon died at once and systemd's
+        // start limiter gave up on it while install still reported success.
         let unit = format!(
-            "[Unit]\nDescription=wrat global hotkey daemon\n\n[Service]\nExecStart={exe} daemon\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n"
+            "[Unit]\nDescription=wrat global hotkey daemon\nAfter=graphical-session.target\nPartOf=graphical-session.target\n\n[Service]\nExecStart=\"{exe}\" daemon\nRestart=on-failure\nRestartSec=5\n\n[Install]\nWantedBy=graphical-session.target\n"
         );
         if let Some(parent) = unit_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;

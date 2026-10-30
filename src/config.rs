@@ -136,7 +136,14 @@ impl Config {
         ]
         .into_iter()
         .filter_map(|(combo, source)| Some((combo?.to_string(), source)))
-        .collect()
+        // A hand-edited config can repeat a combo across slots; the first
+        // (main) one wins rather than registering it twice.
+        .fold(Vec::new(), |mut seen: Vec<(String, Option<&'static str>)>, (c, s)| {
+            if !seen.iter().any(|(have, _)| *have == c) {
+                seen.push((c, s));
+            }
+            seen
+        })
     }
 
     pub fn language_label(&self) -> &str {
