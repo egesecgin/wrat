@@ -306,6 +306,10 @@ pub struct App {
     pub history_sel: usize,
     /// Which screen History returns to on Esc.
     pub history_return: Screen,
+    /// `--quick`: quit once the transcript is copied. Kept out of the config
+    /// on purpose; it used to be written into it, so one `wrat -q` turned
+    /// "quit after copy" on for good.
+    quick: bool,
     /// Recording source pinned by the hotkey that started this take, which
     /// overrides the `source` setting until a plain hotkey tap clears it.
     source_override: Option<String>,
@@ -313,9 +317,6 @@ pub struct App {
 
 impl App {
     pub fn new(mut cfg: Config, quick: bool, setup: bool) -> App {
-        if quick {
-            cfg.quit_after_copy = true;
-        }
         // Surprise mode: a fresh look every launch (in-memory only, the
         // next launch rolls again).
         if cfg.randomize {
@@ -429,6 +430,7 @@ impl App {
             history_sel: 0,
             history_return: Screen::Record,
             source_override,
+            quick,
         }
     }
 
@@ -479,6 +481,27 @@ impl App {
                 seed,
             });
         }
+    }
+
+    /// The transcript is in the clipboard. Show "copied" for a beat, then
+    /// either leave (quit after copy, `--quick`) or play the finish animation
+    /// and settle into the idle badge.
+    fn after_copy(&mut self) {
+        let beat = Instant::now() + Duration::from_millis(900);
+        if self.quick || self.cfg.quit_after_copy {
+            self.exit_at = Some(beat);
+        } else {
+            self.finish_at = Some(beat);
+        }
+    }
+
+    /// The recording kept for this take, if keep-recordings is on and one was
+    /// actually written: the m4a, or the wav when there was no encoder.
+    fn kept_recording(&self) -> Option<PathBuf> {
+        let m4a = self.archive_path.as_ref()?;
+        [m4a.clone(), m4a.with_extension("wav")]
+            .into_iter()
+            .find(|p| p.exists())
     }
 
     /// Start the "copied" animation. `finish_anim` in the config names one
@@ -608,14 +631,21 @@ impl App {
                     }
                 }
             }
+            // Both timers belong to the result screen. Opening settings or
+            // history during the "copied" beat used to get yanked away into
+            // the badge, with the animation painted over whatever you opened.
             if let Some(deadline) = self.finish_at {
                 if Instant::now() >= deadline {
                     self.finish_at = None;
-                    self.begin_finish();
+                    if self.screen == Screen::Result {
+                        self.begin_finish();
+                    }
                 }
             }
             if let Some(anim) = &self.finishing {
-                if anim.started.elapsed() >= Duration::from_millis(ui::viz::FINISH_MS) {
+                if self.screen != Screen::Result {
+                    self.finishing = None;
+                } else if anim.started.elapsed() >= Duration::from_millis(ui::viz::FINISH_MS) {
                     self.finishing = None;
                     // Fold into the compact badge and stay resident: the
                     // transcript is still one `h` away, and the next hotkey
@@ -860,7 +890,7 @@ impl App {
                         self.record_history(&text, None);
                         self.transcript = Some(text);
                         if self.error.is_none() {
-                            self.finish_at = Some(Instant::now() + Duration::from_millis(900));
+                            self.after_copy();
                         }
                     }
                     self.screen = Screen::Result;
@@ -895,24 +925,18 @@ impl App {
                             // Log to history; keep the audio path only when the
                             // recording is being kept (otherwise it's deleted).
                             let audio = self
-                                .archive_path
-                                .as_ref()
-                                .filter(|p| p.exists())
+                                .kept_recording()
                                 .map(|p| p.to_string_lossy().to_string());
                             self.record_history(&text, audio);
                             self.transcript = Some(text);
-                            // The working wav is gone once archived; drop any
-                            // leftover when the user isn't keeping recordings.
+                            // The working wav is never the kept copy (that is the
+                            // m4a, or the wav moved next to where it would have
+                            // gone), so whatever is left of it is temp litter.
                             if let Some(p) = self.wav_path.take() {
-                                if self.archive_path.is_none() {
-                                    let _ = std::fs::remove_file(p);
-                                }
+                                let _ = std::fs::remove_file(p);
                             }
                             if self.error.is_none() {
-                                // Show the "copied" confirmation for a beat,
-                                // then play the finish animation and tuck away.
-                                self.finish_at =
-                                    Some(Instant::now() + Duration::from_millis(900));
+                                self.after_copy();
                             }
                         }
                         Err(e) => {
@@ -1007,6 +1031,9 @@ impl App {
         let hit = self
             .hits
             .iter()
+            // Last registered wins: overlays (the right-click dropdown) are
+            // drawn after the rows they cover, and must take the click.
+            .rev()
             .find(|(rect, _)| {
                 pos.0 >= rect.x
                     && pos.0 < rect.x + rect.width
@@ -1221,6 +1248,8 @@ impl App {
     }
 
     fn open_history(&mut self, from: Screen) {
+        self.finish_at = None;
+        self.finishing = None;
         self.history = history::load();
         self.history_sel = 0;
         self.history_return = from;
@@ -1338,7 +1367,19 @@ impl App {
         }
     }
 
+    /// A live recording picks up a new source/device immediately instead of
+    /// carrying on with the old one while the status line claims otherwise.
+    fn restart_capture_in_place(&mut self) {
+        if self.capture.is_some() {
+            let here = self.screen;
+            self.restart_recording();
+            self.screen = here;
+        }
+    }
+
     fn open_settings(&mut self, from: Screen) {
+        self.finish_at = None;
+        self.finishing = None;
         self.return_to = from;
         self.settings.refresh(&self.cfg);
         self.settings.status.clear();
@@ -1574,9 +1615,11 @@ impl App {
         match option {
             0 => {
                 self.cfg.source = value.to_string();
+                self.source_override = None;
                 if self.cfg.desktop_device.is_none() {
                     self.cfg.desktop_device = audio::find_loopback();
                 }
+                self.restart_capture_in_place();
             }
             1 => {
                 self.cfg.language = if value == "auto" {
@@ -1657,6 +1700,7 @@ impl App {
                 match self.settings.option_idx {
                     0 => {
                         self.cfg.cycle_source();
+                        self.source_override = None;
                         // Remember which loopback we found so the next launch
                         // doesn't have to hunt for it again.
                         if self.cfg.desktop_device.is_none() {
@@ -1675,6 +1719,7 @@ impl App {
                             }
                             s => format!("{s}: no way to capture system audio on this machine"),
                         };
+                        self.restart_capture_in_place();
                     }
                     1 => self.cfg.cycle_language(),
                     2 => self.cfg.quit_after_copy = !self.cfg.quit_after_copy,
@@ -1726,6 +1771,9 @@ impl App {
                 KeyCode::Esc => {
                     ob.input.clear();
                     ob.input_kind = None;
+                    if ob.hotkey_phase == HotkeyPhase::Type {
+                        ob.hotkey_phase = HotkeyPhase::Capture;
+                    }
                 }
                 KeyCode::Backspace => {
                     ob.input.pop();
@@ -1978,9 +2026,15 @@ impl App {
                 }
             }
             HotkeyPhase::Type => {
-                // Reached only when input_kind was cleared (parse error path);
-                // reopen the input box.
-                ob.input_kind = Some(InputKind::Combo);
+                // Reached once the input box was closed: by a parse error (the
+                // status says why, reopen it) or by esc (go back to capture).
+                // Reopening unconditionally made esc a no-op, which left skip
+                // and quit unreachable from this step.
+                if key.code == KeyCode::Esc {
+                    ob.hotkey_phase = HotkeyPhase::Capture;
+                } else {
+                    ob.input_kind = Some(InputKind::Combo);
+                }
             }
             HotkeyPhase::Target => match key.code {
                 KeyCode::Up | KeyCode::Char('k') => ob.sel = ob.sel.saturating_sub(1),
@@ -2188,7 +2242,17 @@ impl App {
                     let _ = std::fs::remove_file(&wav);
                     m4a.clone()
                 }
-                _ => wav.clone(),
+                // No encoder (Linux without ffmpeg): keep the wav itself rather
+                // than silently keeping nothing while the temp file piles up.
+                Some(m4a) => {
+                    let kept = m4a.with_extension("wav");
+                    if std::fs::rename(&wav, &kept).is_ok() {
+                        kept
+                    } else {
+                        wav.clone()
+                    }
+                }
+                None => wav.clone(),
             };
             // `prepare` is a no-op when the engine already accepts this file,
             // and converts (e.g. m4a -> wav for whisper-cli) when it doesn't.
@@ -2218,11 +2282,9 @@ impl App {
     fn cleanup(&mut self) {
         crate::daemon::clear_instance();
         self.capture = None;
-        // Working wavs are temp files; the m4a archive (if any) is kept.
+        // Working wavs are temp files; the archive (if any) lives elsewhere.
         if let Some(p) = self.wav_path.take() {
-            if self.archive_path.is_none() {
-                let _ = std::fs::remove_file(p);
-            }
+            let _ = std::fs::remove_file(p);
         }
     }
 }

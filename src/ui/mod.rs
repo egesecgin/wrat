@@ -968,7 +968,9 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
         } else {
             dd.anchor.1.saturating_sub(h)
         };
-        let popup = Rect { x, y, width: w, height: h };
+        // Clamped to the frame: Clear indexes the buffer directly and panics
+        // on cells outside it, which a tall list in a short terminal reached.
+        let popup = Rect { x, y, width: w, height: h }.intersection(area);
         f.render_widget(Clear, popup);
         let block = Block::default()
             .borders(Borders::ALL)
@@ -996,7 +998,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
                 ))
             })
             .collect();
-        for (i, _) in dd.items.iter().enumerate() {
+        for (i, _) in dd.items.iter().enumerate().take(inner.height as usize) {
             hits.push((
                 Rect {
                     x: inner.x,
