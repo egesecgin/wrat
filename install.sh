@@ -58,5 +58,55 @@ case ":$PATH:" in
 esac
 
 say "installed ($installed) → $BIN_DIR/wrat"
+
+# ── optional: BlackHole for desktop audio on macOS ──────────────────────────
+# wrat records system audio natively on macOS 14.2+ (a CoreAudio tap, nothing
+# to install). BlackHole is only worth having on older macOS, or to route a
+# single app's audio. It's a driver cask that needs your password, so it is
+# offered, never forced: WRAT_BLACKHOLE=yes|no skips the question.
+offer_blackhole() {
+  [ "$os" = "Darwin" ] || return 0
+  if [ -d /Library/Audio/Plug-Ins/HAL/BlackHole2ch.driver ]; then
+    say "BlackHole already installed, desktop audio is covered"
+    return 0
+  fi
+  ver=$(sw_vers -productVersion 2>/dev/null || echo 0)
+  major=${ver%%.*}
+  rest=${ver#*.}; minor=${rest%%.*}
+  native=no
+  if [ "$major" -gt 14 ] 2>/dev/null || { [ "$major" -eq 14 ] && [ "${minor:-0}" -ge 2 ]; } 2>/dev/null; then
+    native=yes
+  fi
+  answer="${WRAT_BLACKHOLE:-}"
+  if [ -z "$answer" ]; then
+    if [ "$native" = yes ]; then
+      say "desktop audio works natively on macOS $ver, no driver needed"
+      prompt="install BlackHole anyway, for per-app routing? [y/N] "
+      default=n
+    else
+      say "macOS $ver predates the native system-audio tap (14.2)"
+      prompt="install BlackHole so wrat can record desktop audio? [Y/n] "
+      default=y
+    fi
+    # `curl | sh` means stdin is this script, so ask the terminal directly.
+    if [ -r /dev/tty ]; then
+      printf '\033[38;5;215m▸\033[0m %s' "$prompt"
+      read -r answer < /dev/tty || answer=""
+    fi
+    answer="${answer:-$default}"
+  fi
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) return 0 ;;
+  esac
+  if ! command -v brew >/dev/null 2>&1; then
+    say "no Homebrew; grab BlackHole from https://existential.audio/blackhole/"
+    return 0
+  fi
+  say "installing BlackHole (macOS will ask for your password)…"
+  brew install --cask blackhole-2ch || say "BlackHole install failed, wrat works without it"
+}
+offer_blackhole
+
 say "starting guided setup…"
 exec "$BIN_DIR/wrat" setup

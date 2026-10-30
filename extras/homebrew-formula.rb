@@ -55,6 +55,11 @@ class Wrat < Formula
         wrat service install         (LaunchAgent, managed by wrat)
         brew services start wrat     (managed by Homebrew)
       Pick one, not both.
+
+      Desktop audio: macOS 14.2+ records system audio natively, nothing to
+      install. On older macOS, or to route a single app, add a loopback
+      driver (formulas can't depend on casks, so it's separate):
+        brew install --cask blackhole-2ch
     EOS
   end
 
