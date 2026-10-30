@@ -76,28 +76,6 @@ pub fn find_loopback() -> Option<String> {
     })
 }
 
-/// Can this machine capture desktop audio at all?
-///
-/// Two ways, in order of preference:
-///
-/// 1. Natively. Asking for an *input* stream on an *output* device makes cpal
-///    set up a CoreAudio process tap on macOS (14.2+) or WASAPI loopback on
-///    Windows, so system audio needs no extra software at all. macOS asks once
-///    for the "system audio recording" permission.
-/// 2. Through a virtual loopback device the user installed, which is also how
-///    Linux works: PulseAudio/PipeWire expose ".monitor" sources as inputs.
-pub fn desktop_capture_available() -> bool {
-    find_loopback().is_some() || tappable_output(&cpal::default_host()).is_some()
-}
-
-/// The default output device, if cpal can record it. cpal only builds a
-/// loopback tap for a device with *no* input side; ask for "input" on a
-/// headset that has a mic and you get that mic. So such a device doesn't
-/// count, it would silently record the wrong thing.
-fn tappable_output(host: &cpal::Host) -> Option<cpal::Device> {
-    host.default_output_device().filter(|d| !d.supports_input())
-}
-
 /// Stream config for capturing from `device`. A tapped output device has no
 /// input scope at all, so its format has to be read from the output side;
 /// asking for the input config there just fails, which is why the native
@@ -113,20 +91,18 @@ fn capture_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, 
 
 /// Human-readable description of where desktop audio would come from, for the
 /// settings screen.
-pub fn desktop_source_label() -> String {
-    if let Some(name) = find_loopback() {
-        return name;
-    }
-    match cpal::default_host().default_output_device() {
-        Some(d) => {
-            let name = device_name(&d).unwrap_or_else(|| "system output".into());
-            if cfg!(any(target_os = "macos", target_os = "windows")) {
-                format!("{name} (system audio)")
-            } else {
-                name
-            }
+pub fn desktop_source_label(explicit: Option<&str>) -> (String, Option<DesktopVia>) {
+    match resolve_desktop(&cpal::default_host(), explicit) {
+        Ok((device, via)) => {
+            let name = device_name(&device).unwrap_or_else(|| "system output".into());
+            let text = match via {
+                DesktopVia::Tap => format!("{name} (system audio)"),
+                DesktopVia::Loopback => format!("{name} (loopback)"),
+                DesktopVia::Chosen => name,
+            };
+            (text, Some(via))
         }
-        None => "no output device".to_string(),
+        Err(e) => (e, None),
     }
 }
 
@@ -544,53 +520,75 @@ where
         .map_err(|e| friendly("could not open the loopback stream", &e.to_string()))
 }
 
+/// How desktop audio is reached, for the settings label.
+#[derive(Clone, Copy, PartialEq)]
+pub enum DesktopVia {
+    /// The device named in the config.
+    Chosen,
+    /// The OS taps the default output: CoreAudio on macOS 14.2+, WASAPI
+    /// loopback on Windows. Nothing installed, asks for permission once.
+    Tap,
+    /// A loopback driver's input (BlackHole, a PulseAudio monitor).
+    Loopback,
+}
+
 /// Resolve where desktop audio comes from.
 ///
-/// Order: an explicitly configured device, then any loopback/monitor *input*
-/// the user already has, then the default *output* device. That last case is
-/// the interesting one: cpal turns an input stream on an output device into a
-/// CoreAudio process tap (macOS 14.2+) or WASAPI loopback (Windows), so system
-/// audio works with nothing installed.
-fn desktop_device(host: &cpal::Host, explicit: Option<&str>) -> Result<cpal::Device, String> {
+/// Order matters, and it used to be wrong. An installed loopback driver was
+/// taken first, but BlackHole only carries what you route into it: with the
+/// output still on the speakers, every "desktop" take was silence. So:
+///
+/// 1. the device the config names, if it still exists;
+/// 2. the default output, when it can be tapped (no input side of its own),
+///    or when it *is* the loopback (BlackHole selected as the output, whose
+///    input then carries exactly what plays);
+/// 3. any loopback input, which on Linux is the PulseAudio/PipeWire monitor;
+/// 4. a reason it can't work.
+fn resolve_desktop(
+    host: &cpal::Host,
+    explicit: Option<&str>,
+) -> Result<(cpal::Device, DesktopVia), String> {
+    fn named(name: &str, devices: Option<impl Iterator<Item = cpal::Device>>) -> Option<cpal::Device> {
+        devices.and_then(|mut it| it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false)))
+    }
     if let Some(name) = explicit {
-        if let Some(found) = host
-            .devices()
-            .ok()
-            .and_then(|mut it| it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false)))
-        {
-            return Ok(found);
+        if let Some(found) = named(name, host.devices().ok()) {
+            return Ok((found, DesktopVia::Chosen));
         }
     }
-    if let Some(name) = find_loopback() {
-        if let Some(found) = host
-            .input_devices()
-            .ok()
-            .and_then(|mut it| it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false)))
-        {
-            return Ok(found);
-        }
-    }
+    let mut headset: Option<String> = None;
     if let Some(out) = host.default_output_device() {
         if !out.supports_input() {
-            return Ok(out);
+            return Ok((out, DesktopVia::Tap));
         }
-        let name = device_name(&out).unwrap_or_else(|| "your output device".into());
-        return Err(format!(
+        let name = device_name(&out).unwrap_or_default();
+        let lower = name.to_ascii_lowercase();
+        if LOOPBACK_HINTS.iter().any(|h| lower.contains(h)) {
+            return Ok((out, DesktopVia::Loopback));
+        }
+        headset = Some(name);
+    }
+    if let Some(name) = find_loopback() {
+        if let Some(found) = named(&name, host.input_devices().ok()) {
+            return Ok((found, DesktopVia::Loopback));
+        }
+    }
+    Err(match headset {
+        Some(name) => format!(
             "{name} has a microphone of its own, so it can't be tapped for system audio \
              (it would record that mic instead). Switch the output to your speakers, or \
              install a loopback driver: brew install --cask blackhole-2ch"
-        ));
-    }
-    Err({
-        if cfg!(target_os = "linux") {
-            "no monitor source found. On PulseAudio/PipeWire pick the \
-             \"Monitor of ...\" input, or install a loopback device"
-                .to_string()
-        } else {
-            "no output device to capture. Recording system audio needs macOS 14.2+ \
+        ),
+        None if cfg!(target_os = "linux") => "no monitor source found. On PulseAudio/PipeWire \
+             pick the \"Monitor of ...\" input, or install a loopback device"
+            .to_string(),
+        None => "no output device to capture. Recording system audio needs macOS 14.2+ \
              or Windows; on older macOS install a loopback driver \
              (brew install --cask blackhole-2ch) and route your output through it"
-                .to_string()
-        }
+            .to_string(),
     })
+}
+
+fn desktop_device(host: &cpal::Host, explicit: Option<&str>) -> Result<cpal::Device, String> {
+    resolve_desktop(host, explicit).map(|(device, _)| device)
 }

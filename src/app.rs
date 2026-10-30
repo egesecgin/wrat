@@ -1622,9 +1622,6 @@ impl App {
             0 => {
                 self.cfg.source = value.to_string();
                 self.source_override = None;
-                if self.cfg.desktop_device.is_none() {
-                    self.cfg.desktop_device = audio::find_loopback();
-                }
                 self.restart_capture_in_place();
             }
             1 => {
@@ -1707,23 +1704,22 @@ impl App {
                     0 => {
                         self.cfg.cycle_source();
                         self.source_override = None;
-                        // Remember which loopback we found so the next launch
-                        // doesn't have to hunt for it again.
-                        if self.cfg.desktop_device.is_none() {
-                            self.cfg.desktop_device = audio::find_loopback();
-                        }
+                        // The desktop device is resolved fresh every take and
+                        // never written back. Pinning whatever loopback was
+                        // installed into the config is what made desktop takes
+                        // record a silent BlackHole forever.
                         self.settings.status = match self.cfg.source() {
                             "mic" => "recording your microphone".into(),
-                            s if audio::desktop_capture_available() => {
-                                let mut msg = format!("{s}: {}", audio::desktop_source_label());
-                                if cfg!(target_os = "macos") && audio::find_loopback().is_none() {
-                                    msg.push_str(
-                                        " (needs Screen & System Audio Recording permission)",
-                                    );
+                            s => match audio::desktop_source_label(self.cfg.desktop_device.as_deref()) {
+                                (label, Some(audio::DesktopVia::Tap)) if cfg!(target_os = "macos") => {
+                                    format!("{s}: {label}, macOS asks once for system audio recording")
                                 }
-                                msg
-                            }
-                            s => format!("{s}: no way to capture system audio on this machine"),
+                                (label, Some(audio::DesktopVia::Loopback)) => {
+                                    format!("{s}: {label}, hears only what you route into it")
+                                }
+                                (label, Some(_)) => format!("{s}: {label}"),
+                                (why, None) => format!("{s}: {why}"),
+                            },
                         };
                         self.restart_capture_in_place();
                     }
