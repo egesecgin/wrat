@@ -21,4 +21,3 @@ pub const LOGO_GRID: [&str; 15] = [
 ];
 
 pub const LOGO_COLS: usize = 36;
-pub const LOGO_ROWS: usize = 15;
