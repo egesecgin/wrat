@@ -16,6 +16,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(33);
+const SILENT_SYSTEM_AUDIO: &str = "system audio is pure silence: nothing playing, or the terminal \
+     needs System Settings → Privacy & Security → Screen & System Audio Recording";
 const MIN_RECORDING_SECS: f32 = 0.4;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -681,6 +683,15 @@ impl App {
         if let Some(cap) = &self.capture {
             if let Some(e) = cap.error() {
                 self.capture_error = Some(e);
+            }
+            // Pure digital silence from the system side for a few seconds:
+            // say so, because the alternative is a transcript of nothing and
+            // no idea why. Cleared as soon as a single real sample arrives.
+            let silent = cap.desktop_silent() && cap.seconds() > 4.0;
+            if silent && self.capture_error.is_none() {
+                self.capture_error = Some(SILENT_SYSTEM_AUDIO.into());
+            } else if !silent && self.capture_error.as_deref() == Some(SILENT_SYSTEM_AUDIO) {
+                self.capture_error = None;
             }
             self.rec_seconds = cap.seconds();
             let raw = cap.level();

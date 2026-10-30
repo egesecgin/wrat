@@ -33,6 +33,12 @@ pub struct Shared {
     /// callbacks simply stop when that happens, so without this the clock
     /// just freezes and nobody says why.
     error: Mutex<Option<String>>,
+    /// The system-audio half of this take has produced at least one sample
+    /// that isn't exactly zero. macOS's tap returns digital silence, never an
+    /// error, when the permission is missing, so this is the only tell.
+    desktop_heard: std::sync::atomic::AtomicBool,
+    /// The primary stream *is* the system audio (desktop-only source).
+    primary_is_desktop: bool,
 }
 
 /// Which input(s) a recording is made from.
@@ -116,6 +122,8 @@ fn device_name(device: &cpal::Device) -> Option<String> {
 
 pub struct Capture {
     _stream: cpal::Stream,
+    /// This take includes system audio (desktop, or a working "both").
+    has_desktop: bool,
     /// Something the user should know that didn't stop the recording, e.g.
     /// "both" falling back to mic-only.
     pub warning: Option<String>,
@@ -232,6 +240,8 @@ impl Capture {
             desktop: Mutex::new(VecDeque::new()),
             mixing: std::sync::atomic::AtomicBool::new(false),
             error: Mutex::new(None),
+            desktop_heard: std::sync::atomic::AtomicBool::new(false),
+            primary_is_desktop: source == Source::Desktop,
         });
 
         let stream = match supported.sample_format() {
@@ -277,6 +287,7 @@ impl Capture {
 
         Ok(Capture {
             _stream: stream,
+            has_desktop: source == Source::Desktop || desktop_stream.is_some(),
             warning,
             _desktop_stream: desktop_stream,
             shared,
@@ -289,6 +300,13 @@ impl Capture {
     /// Peak level of the most recent callback buffer, 0.0..1.0.
     pub fn level(&self) -> f32 {
         self.shared.peak_milli.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+
+    /// True while a take that includes system audio has received nothing but
+    /// exact digital zeros. Either nothing is playing, or the OS is silently
+    /// withholding it (macOS: Screen & System Audio Recording not granted).
+    pub fn desktop_silent(&self) -> bool {
+        self.has_desktop && !self.shared.desktop_heard.load(Ordering::Relaxed)
     }
 
     /// Why the stream stopped, if it did.
@@ -356,6 +374,9 @@ where
                     }
                     let mono = sum / frame.len() as f32;
                     peak = peak.max(mono.abs());
+                    if shared.primary_is_desktop && mono != 0.0 {
+                        shared.desktop_heard.store(true, Ordering::Relaxed);
+                    }
 
                     if viz.len() >= VIZ_SAMPLES {
                         viz.pop_front();
@@ -494,6 +515,9 @@ where
                         sum += f32::from_sample(s);
                     }
                     let mono = sum / frame.len() as f32;
+                    if mono != 0.0 {
+                        shared.desktop_heard.store(true, Ordering::Relaxed);
+                    }
                     if !primed {
                         prev = mono;
                         primed = true;
