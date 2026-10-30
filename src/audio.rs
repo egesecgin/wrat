@@ -29,6 +29,10 @@ pub struct Shared {
     desktop: Mutex<VecDeque<f32>>,
     /// True while a desktop stream is feeding `desktop`.
     mixing: std::sync::atomic::AtomicBool,
+    /// Set by a stream's error callback (device unplugged, tap revoked). The
+    /// callbacks simply stop when that happens, so without this the clock
+    /// just freezes and nobody says why.
+    error: Mutex<Option<String>>,
 }
 
 /// Which input(s) a recording is made from.
@@ -83,7 +87,28 @@ pub fn find_loopback() -> Option<String> {
 /// 2. Through a virtual loopback device the user installed, which is also how
 ///    Linux works: PulseAudio/PipeWire expose ".monitor" sources as inputs.
 pub fn desktop_capture_available() -> bool {
-    find_loopback().is_some() || cpal::default_host().default_output_device().is_some()
+    find_loopback().is_some() || tappable_output(&cpal::default_host()).is_some()
+}
+
+/// The default output device, if cpal can record it. cpal only builds a
+/// loopback tap for a device with *no* input side; ask for "input" on a
+/// headset that has a mic and you get that mic. So such a device doesn't
+/// count, it would silently record the wrong thing.
+fn tappable_output(host: &cpal::Host) -> Option<cpal::Device> {
+    host.default_output_device().filter(|d| !d.supports_input())
+}
+
+/// Stream config for capturing from `device`. A tapped output device has no
+/// input scope at all, so its format has to be read from the output side;
+/// asking for the input config there just fails, which is why the native
+/// system-audio path could never actually open before.
+fn capture_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
+    if device.supports_input() {
+        device.default_input_config()
+    } else {
+        device.default_output_config()
+    }
+    .map_err(|e| friendly("could not read the device's audio format", &e.to_string()))
 }
 
 /// Human-readable description of where desktop audio would come from, for the
@@ -115,6 +140,9 @@ fn device_name(device: &cpal::Device) -> Option<String> {
 
 pub struct Capture {
     _stream: cpal::Stream,
+    /// Something the user should know that didn't stop the recording, e.g.
+    /// "both" falling back to mic-only.
+    pub warning: Option<String>,
     /// Second stream when mixing desktop audio in ("both" source).
     _desktop_stream: Option<cpal::Stream>,
     pub shared: Arc<Shared>,
@@ -198,27 +226,14 @@ impl Capture {
             .ok_or("no input device available")?,
         };
 
-        let supported = device
-            .default_input_config()
-            .map_err(|e| friendly("could not read microphone config", &e.to_string()))?;
+        let supported = capture_config(&device)?;
 
-        // Prefer 16 kHz (whisper's native rate) when the device offers it,
-        // avoids resampling entirely. Otherwise take the default rate and
-        // resample on save.
+        // Always the device's own rate. Asking for 16 kHz looked free, but on
+        // macOS cpal sets the *device's* nominal rate to match, which re-clocks
+        // it for every other app using it (a call, music) and fails the whole
+        // recording if the change doesn't settle in time. The streaming
+        // resampler in the callback makes 16 kHz out of anything anyway.
         let mut config = supported.config();
-        if let Ok(ranges) = device.supported_input_configs() {
-            let target: cpal::SampleRate = 16_000;
-            for range in ranges {
-                if range.sample_format() == supported.sample_format()
-                    && range.min_sample_rate() <= target
-                    && range.max_sample_rate() >= target
-                    && range.channels() <= 2
-                {
-                    config = range.with_sample_rate(target).config();
-                    break;
-                }
-            }
-        }
         config.buffer_size = cpal::BufferSize::Default;
 
         if let Some(parent) = path.parent() {
@@ -240,6 +255,7 @@ impl Capture {
             peak_milli: AtomicU32::new(0),
             desktop: Mutex::new(VecDeque::new()),
             mixing: std::sync::atomic::AtomicBool::new(false),
+            error: Mutex::new(None),
         });
 
         let stream = match supported.sample_format() {
@@ -260,18 +276,32 @@ impl Capture {
 
         // "both": a second stream reads the loopback and parks its samples in
         // `shared.desktop`; the primary callback mixes them in as it writes.
-        let desktop_stream = if source == Source::Both {
-            let device = desktop_device(&host, desktop_name)?;
-            shared
-                .mixing
-                .store(true, std::sync::atomic::Ordering::Relaxed);
-            Some(build_desktop_stream(device, shared.clone())?)
+        //
+        // Best effort: the mic stream is already running, and throwing away a
+        // working mic recording because the desktop half failed (no system
+        // audio permission yet, say) is worse than recording mic-only and
+        // saying so.
+        let (desktop_stream, warning) = if source == Source::Both {
+            match desktop_device(&host, desktop_name)
+                .and_then(|device| build_desktop_stream(device, shared.clone()))
+            {
+                Ok(stream) => {
+                    // Only now: mixing before the stream exists would have the
+                    // primary callback waiting on samples that never come.
+                    shared
+                        .mixing
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                    (Some(stream), None)
+                }
+                Err(e) => (None, Some(format!("recording mic only, system audio failed: {e}"))),
+            }
         } else {
-            None
+            (None, None)
         };
 
         Ok(Capture {
             _stream: stream,
+            warning,
             _desktop_stream: desktop_stream,
             shared,
             sample_rate: config.sample_rate,
@@ -283,6 +313,11 @@ impl Capture {
     /// Peak level of the most recent callback buffer, 0.0..1.0.
     pub fn level(&self) -> f32 {
         self.shared.peak_milli.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+
+    /// Why the stream stopped, if it did.
+    pub fn error(&self) -> Option<String> {
+        self.shared.error.lock().ok().and_then(|e| e.clone())
     }
 
     pub fn seconds(&self) -> f32 {
@@ -326,6 +361,7 @@ where
     let mut prev = 0.0f32;
     let mut acc = 0.0f64;
     let mut primed = false;
+    let shared_err = shared.clone();
 
     device
         .build_input_stream(
@@ -361,12 +397,12 @@ where
                         while acc <= 1.0 {
                             let mut out = prev + (mono - prev) * acc as f32;
                             // "both": pull one desktop sample per written
-                            // sample and sum. Halved so a loud desktop can't
-                            // clip the voice out of the mix.
+                            // sample and sum, each at half so the mix can never
+                            // clip (0.75 + 0.75 used to, on any loud overlap).
                             if mixing {
                                 if let Ok(mut q) = shared.desktop.lock() {
                                     if let Some(d) = q.pop_front() {
-                                        out = (out * 0.75 + d * 0.75).clamp(-1.0, 1.0);
+                                        out = out * 0.5 + d * 0.5;
                                     }
                                 }
                             }
@@ -388,7 +424,14 @@ where
                     .peak_milli
                     .store((peak.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
             },
-            |_err| {}, // stream errors surface as silence; the UI stays intact
+            {
+                let shared = shared_err.clone();
+                move |err| {
+                    if let Ok(mut slot) = shared.error.lock() {
+                        slot.get_or_insert_with(|| format!("the input stopped: {err}"));
+                    }
+                }
+            },
             None,
         )
         .map_err(|e| friendly("could not open microphone stream", &e.to_string()))
@@ -423,9 +466,7 @@ fn build_desktop_stream(
     device: cpal::Device,
     shared: Arc<Shared>,
 ) -> Result<cpal::Stream, String> {
-    let supported = device
-        .default_input_config()
-        .map_err(|e| friendly("could not read loopback config", &e.to_string()))?;
+    let supported = capture_config(&device)?;
     let mut config = supported.config();
     config.buffer_size = cpal::BufferSize::Default;
 
@@ -462,6 +503,7 @@ where
     let mut prev = 0.0f32;
     let mut acc = 0.0f64;
     let mut primed = false;
+    let shared_err = shared.clone();
 
     device
         .build_input_stream(
@@ -492,7 +534,11 @@ where
                     q.pop_front();
                 }
             },
-            |_err| {},
+            move |err| {
+                if let Ok(mut slot) = shared_err.error.lock() {
+                    slot.get_or_insert_with(|| format!("system audio stopped: {err}"));
+                }
+            },
             None,
         )
         .map_err(|e| friendly("could not open the loopback stream", &e.to_string()))
@@ -524,7 +570,18 @@ fn desktop_device(host: &cpal::Host, explicit: Option<&str>) -> Result<cpal::Dev
             return Ok(found);
         }
     }
-    host.default_output_device().ok_or_else(|| {
+    if let Some(out) = host.default_output_device() {
+        if !out.supports_input() {
+            return Ok(out);
+        }
+        let name = device_name(&out).unwrap_or_else(|| "your output device".into());
+        return Err(format!(
+            "{name} has a microphone of its own, so it can't be tapped for system audio \
+             (it would record that mic instead). Switch the output to your speakers, or \
+             install a loopback driver: brew install --cask blackhole-2ch"
+        ));
+    }
+    Err({
         if cfg!(target_os = "linux") {
             "no monitor source found. On PulseAudio/PipeWire pick the \
              \"Monitor of ...\" input, or install a loopback device"

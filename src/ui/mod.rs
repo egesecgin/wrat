@@ -206,6 +206,16 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
                 .fg(theme::TEXT)
                 .add_modifier(Modifier::BOLD),
         ),
+        // What is being recorded, so a system-audio take started from its own
+        // hotkey is never mistaken for a mic one.
+        Span::styled(
+            format!(" {}", app.source_label()),
+            Style::default().fg(if app.source_label() == "mic" {
+                theme::DIM
+            } else {
+                theme::WARN
+            }),
+        ),
         Span::styled(
             format!("   {} · {}", app.viz_mode.name(), app.palette().name),
             Style::default().fg(theme::DIM),

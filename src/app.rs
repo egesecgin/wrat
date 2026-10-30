@@ -357,7 +357,10 @@ impl App {
                 audio::Source::from_name(source),
                 cfg.desktop_device.as_deref(),
             ) {
-                Ok(c) => (Some(c), None),
+                Ok(c) => {
+                    let warning = c.warning.clone();
+                    (Some(c), warning)
+                }
                 Err(e) => (None, Some(e)),
             }
         };
@@ -646,6 +649,9 @@ impl App {
 
     fn tick(&mut self) {
         if let Some(cap) = &self.capture {
+            if let Some(e) = cap.error() {
+                self.capture_error = Some(e);
+            }
             self.rec_seconds = cap.seconds();
             let raw = cap.level();
             self.level = raw.max(self.level * 0.82);
@@ -2046,7 +2052,7 @@ impl App {
             Ok(cap) => {
                 self.spectro.reset(cap.sample_rate);
                 self.capture = Some(cap);
-                self.capture_error = None;
+                self.capture_error = self.capture.as_ref().and_then(|c| c.warning.clone());
             }
             Err(e) => self.capture_error = Some(e),
         }
@@ -2125,7 +2131,7 @@ impl App {
                 self.spectro.reset(cap.sample_rate);
                 self.scope_buf.clear();
                 self.capture = Some(cap);
-                self.capture_error = None;
+                self.capture_error = self.capture.as_ref().and_then(|c| c.warning.clone());
             }
             Err(e) => self.capture_error = Some(e),
         }
