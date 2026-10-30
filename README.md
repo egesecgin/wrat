@@ -37,12 +37,19 @@ mic, and a global hotkey. First launch does all the setup for you.
 
 ## The flow
 
-1. Bind a hotkey in setup (I use a plain **ctrl+shift** tap).
+1. Bind a hotkey in setup (a plain **ctrl+shift** tap works, so does any
+   combo with a key).
 2. Tap it anywhere → window appears, already recording.
 3. Talk. Watch the waveform do its thing.
-4. Tap again → transcript copied, quick "done" animation, then the window
-   shrinks to a tiny badge in the corner and waits. Tap again for a new take,
-   `h` to read what it heard, `q` when you actually want it gone.
+4. Tap again → transcript copied, quick "done" animation, then it settles
+   into a small "copied" badge, right where and how big you left the window.
+   Tap again for a new take, `h` to read what it heard, `q` when you actually
+   want it gone.
+
+Or **hold** the hotkey instead of tapping it: it records exactly as long as
+you hold it and transcribes on release. Two more optional hotkeys in
+settings pin the source for that take, one for **system audio**, one for
+**mic + system**, whatever the default source is.
 
 Drag an audio or video file onto the window (or `wrat talk.mp4`) and it
 transcribes that instead. Long recordings, big files, handled, it compresses
@@ -63,15 +70,17 @@ so wrat tells you that's what happened instead of pretending it heard nothing.
 On **Linux**, PulseAudio and PipeWire already expose a `Monitor of ...` input;
 wrat picks it up automatically.
 
-If you'd rather route audio yourself, or you're on an older macOS, install a
-loopback driver and wrat prefers it over the native path:
+On older macOS, or to route a single app, use a loopback driver. The
+installer offers it (never forces it, it needs your password), or:
 
 ```sh
-brew install blackhole-2ch
+brew install --cask blackhole-2ch
 ```
 
-Then in Audio MIDI Setup make a Multi-Output Device (your speakers plus
-BlackHole) so you still hear things while it records.
+BlackHole only hears what you send into it, so wrat uses it when it *is* your
+output (or when you pick it explicitly), and the native tap otherwise. To hear
+things while BlackHole records, make a Multi-Output Device in Audio MIDI Setup
+(your speakers plus BlackHole) and select that as the output.
 
 ## Engines
 
@@ -79,6 +88,7 @@ Pick whatever fits. On-device or cloud, swap anytime in settings.
 
 | | engine | notes |
 |---|---|---|
+| local | **Parakeet** | NVIDIA's Parakeet on MLX, the fastest on Apple Silicon, `uv tool install parakeet-mlx` |
 | local | **MLX Whisper** | fast on Apple Silicon, `pip install mlx-whisper` |
 | local | **whisper.cpp** | everywhere, `brew install whisper-cpp` |
 | cloud | **OpenAI · Groq · Mistral · Fireworks · ElevenLabs · Deepgram** | paste an API key, done |
@@ -93,8 +103,9 @@ polar scope, particle swarm, glyph rain, doom fire, plasma, a warp starfield,
 more. Five color themes. `v` cycles views, `t` cycles themes, or turn on
 **surprise me** and get a random combo every launch. Copying a transcript plays
 a randomly-picked, seed-varied finish animation (rings, kaleidoscope, bloom,
-ripple, spiral, or pin one of them in settings). It's a terminal app that looks
-like a toy synth, on purpose.
+ripple, spiral, or pin one of them in settings). The whole thing is pixel art,
+chunky frames, a pixel font for the clock and headings, down to the app icon.
+It's a terminal app that looks like a toy synth, on purpose.
 
 ## Keys
 
