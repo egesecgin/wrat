@@ -8,7 +8,7 @@ use crate::onboard::{HotkeyPhase, InputKind, Onboard, Step};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::Frame;
 
 use super::{draw_input, draw_keybar, draw_list, theme, KeyHit};
@@ -614,7 +614,7 @@ fn draw_hotkey(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hi
                     .block(
                         Block::default()
                             .borders(Borders::ALL)
-                            .border_type(BorderType::Rounded)
+                            .border_set(super::pixel::FRAME)
                             .border_style(Style::default().fg(theme::PANEL)),
                     );
                 f.render_widget(preview, chunks[2]);

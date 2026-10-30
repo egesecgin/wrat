@@ -1157,6 +1157,7 @@ pub fn draw_scope(f: &mut Frame, area: Rect, app: &App, with_block: bool) {
         chart = chart.block(
             Block::default()
                 .borders(ratatui::widgets::Borders::TOP)
+                .border_set(super::pixel::FRAME)
                 .border_style(Style::default().fg(theme::PANEL)),
         );
     }

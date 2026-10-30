@@ -1,5 +1,6 @@
 pub mod logo;
 mod onboard;
+pub(crate) mod pixel;
 mod spectrogram;
 pub mod theme;
 pub mod viz;
@@ -11,7 +12,7 @@ use crate::history;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
 use ratatui::Frame;
 use spectrogram::SpectrogramWidget;
 pub use viz::cell_noise as viz_noise;
@@ -128,7 +129,14 @@ fn draw_record(f: &mut Frame, app: &App, hits: &mut Hits) {
     let area = f.area();
     let banner =
         app.engine_missing.is_some() || app.capture_error.is_some() || app.accessibility_hint;
-    let mut constraints = vec![Constraint::Length(1)];
+    // The pixel clock wants three rows; a small window keeps the one-line
+    // header so the visualizer isn't squeezed out.
+    let header_rows = if area.height >= 18 && area.width >= 64 {
+        pixel::BIG_H
+    } else {
+        1
+    };
+    let mut constraints = vec![Constraint::Length(header_rows)];
     if banner {
         constraints.push(Constraint::Length(1));
     }
@@ -226,12 +234,8 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         .as_ref()
         .map(|c| c.device_name.clone())
         .unwrap_or_else(|| "no microphone".into());
-    let mut right_spans = vec![
-        Span::styled(device, Style::default().fg(theme::DIM)),
-        Span::raw("  "),
-    ];
-    right_spans.extend(engine_sprite(&app.cfg.engine));
-    right_spans.push(Span::styled(
+    let mut engine_spans = engine_sprite(&app.cfg.engine);
+    engine_spans.push(Span::styled(
         format!(
             " {} · {}",
             engine::label(&app.cfg.engine),
@@ -239,10 +243,102 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         ),
         Style::default().fg(theme::ACCENT),
     ));
-    right_spans.push(Span::raw(" "));
+    engine_spans.push(Span::raw(" "));
+    let mut right_spans = vec![
+        Span::styled(device.clone(), Style::default().fg(theme::DIM)),
+        Span::raw("  "),
+    ];
+    right_spans.extend(engine_spans.clone());
     let right = Line::from(right_spans);
-    f.render_widget(Paragraph::new(left), area);
-    f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
+    if area.height < pixel::BIG_H {
+        f.render_widget(Paragraph::new(left), area);
+        f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
+        return;
+    }
+
+    // Pixel header: the clock in the pixel font on the left, the three facts
+    // (what, with what, how it looks) stacked on the right.
+    let clock = format!("{label} {:02}:{:02}", secs / 60, secs % 60);
+    let rec_color = dot_style.fg.unwrap_or(theme::DIM);
+    pixel::draw_big(f.buffer_mut(), area.x + 1, area.y, &clock, |i| {
+        if i < label.len() {
+            rec_color
+        } else {
+            theme::TEXT
+        }
+    });
+    let facts = vec![
+        Line::from(vec![
+            Span::styled(
+                format!("{} ", app.source_label()),
+                Style::default().fg(if app.source_label() == "mic" {
+                    theme::DIM
+                } else {
+                    theme::WARN
+                }),
+            ),
+            Span::styled(device, Style::default().fg(theme::DIM)),
+            Span::raw(" "),
+        ]),
+        Line::from(engine_spans),
+        Line::from(Span::styled(
+            format!("{} · {} ", app.viz_mode.name(), app.palette().name),
+            Style::default().fg(theme::DIM),
+        )),
+    ];
+    let clock_end = pixel::big_width(&clock) + 3;
+    let facts_area = Rect {
+        x: area.x + clock_end.min(area.width),
+        width: area.width.saturating_sub(clock_end),
+        ..area
+    };
+    f.render_widget(Paragraph::new(facts).alignment(Alignment::Right), facts_area);
+}
+
+/// Rows a screen title gets: the pixel font when the window has room.
+fn title_rows(area: Rect) -> u16 {
+    if area.height >= 22 && area.width >= 50 {
+        pixel::BIG_H + 1
+    } else {
+        1
+    }
+}
+
+/// Screen heading. In the pixel font, with the palette running across it,
+/// when `area` is tall enough; plain bold text otherwise.
+fn draw_title(f: &mut Frame, area: Rect, app: &App, text: &str, aside: &str) {
+    if area.height < pixel::BIG_H {
+        f.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    format!(" {text}"),
+                    Style::default()
+                        .fg(theme::ACCENT)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("   {aside}"), Style::default().fg(theme::DIM)),
+            ])),
+            area,
+        );
+        return;
+    }
+    let pal = app.palette();
+    let n = text.chars().count().max(1) as f32;
+    pixel::draw_big(f.buffer_mut(), area.x + 1, area.y, text, |i| {
+        pal.heat(0.6 + 0.38 * i as f32 / n)
+    });
+    let x = area.x + 1 + pixel::big_width(text) + 3;
+    if x < area.right() && !aside.is_empty() {
+        f.render_widget(
+            Paragraph::new(Span::styled(aside.to_string(), Style::default().fg(theme::DIM))),
+            Rect {
+                x,
+                y: area.y + 1,
+                width: area.right() - x,
+                height: 1,
+            },
+        );
+    }
 }
 
 fn short_model(app: &App) -> String {
@@ -294,7 +390,7 @@ fn draw_transcribing(f: &mut Frame, app: &App) {
     f.render_widget(Clear, box_area);
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_set(pixel::FRAME)
         .border_style(Style::default().fg(theme::ACCENT));
     let title = match &app.current_file {
         Some((name, i, total)) if *total > 1 => format!(" {name} ({i}/{total})…"),
@@ -370,13 +466,13 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
         .unwrap_or_else(|| "(no transcript)".into());
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_set(pixel::FRAME)
         .border_style(Style::default().fg(if app.error.is_some() {
             theme::REC_RED
         } else {
             theme::PANEL
         }))
-        .title(Span::styled(" transcript ", Style::default().fg(theme::DIM)));
+        .title(pixel::chip("transcript", theme::PANEL));
     f.render_widget(
         Paragraph::new(body)
             .wrap(Wrap { trim: false })
@@ -421,9 +517,24 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
 /// and how big it is stays the user's call.
 fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
     let full = f.area();
-    // Sit the badge in the middle of whatever window the user has.
+    // Sit the badge in the middle of whatever window the user has, with the
+    // pixel "copied" on top when there's room for it.
+    let big = full.height >= 9 && full.width >= pixel::big_width("copied") + 4;
+    let block_h = if big { pixel::BIG_H + 1 + 3 } else { 3 };
+    let top = full.y + full.height.saturating_sub(block_h) / 2;
+    if big {
+        let w = pixel::big_width("copied");
+        let breathe = ((anim_t() * 1.6).sin() * 0.5 + 0.5) * 0.35;
+        pixel::draw_big(
+            f.buffer_mut(),
+            full.x + (full.width - w) / 2,
+            top,
+            "copied",
+            |_| mix(theme::OK_GREEN, theme::TEXT, breathe),
+        );
+    }
     let area = Rect {
-        y: full.y + full.height.saturating_sub(3) / 2,
+        y: if big { top + pixel::BIG_H + 1 } else { top },
         height: 3.min(full.height),
         ..full
     };
@@ -440,8 +551,9 @@ fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
     let lines = vec![
         Line::from(vec![
             Span::styled("● ", Style::default().fg(mix(theme::PANEL, pal.hot(), pulse))),
+            // The pixel heading already says "copied" when it fits.
             Span::styled(
-                "copied",
+                if big { "in your clipboard" } else { "copied" },
                 Style::default()
                     .fg(theme::OK_GREEN)
                     .add_modifier(Modifier::BOLD),
@@ -474,7 +586,7 @@ fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
 fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
     let area = f.area();
     let chunks = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(title_rows(area)),
         Constraint::Min(4),
         Constraint::Length(1),
         Constraint::Length(1),
@@ -482,20 +594,12 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
     .split(area);
 
     let count = app.history.len();
-    f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(
-                " history",
-                Style::default()
-                    .fg(theme::ACCENT)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("   {count} transcript{}", if count == 1 { "" } else { "s" }),
-                Style::default().fg(theme::DIM),
-            ),
-        ])),
+    draw_title(
+        f,
         chunks[0],
+        app,
+        "history",
+        &format!("{count} transcript{}", if count == 1 { "" } else { "s" }),
     );
 
     if app.history.is_empty() {
@@ -523,9 +627,9 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
         // Left: scrollable list of titles, each with a relative timestamp.
         let list_block = Block::default()
             .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
+            .border_set(pixel::FRAME)
             .border_style(Style::default().fg(theme::ACCENT))
-            .title(Span::styled(" transcripts ", Style::default().fg(theme::DIM)));
+            .title(pixel::chip("transcripts", theme::ACCENT));
         let inner = list_block.inner(cols[0]);
         f.render_widget(list_block, cols[0]);
 
@@ -588,9 +692,9 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
             );
             let detail_block = Block::default()
                 .borders(Borders::ALL)
-                .border_type(BorderType::Rounded)
+                .border_set(pixel::FRAME)
                 .border_style(Style::default().fg(theme::PANEL))
-                .title(Span::styled(meta, Style::default().fg(theme::DIM)));
+                .title(pixel::chip(meta.trim(), theme::PANEL));
             f.render_widget(
                 Paragraph::new(entry.text.clone())
                     .wrap(Wrap { trim: false })
@@ -659,22 +763,14 @@ fn copied_flash(copied_at: Option<Instant>) -> Color {
 fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
     let area = f.area();
     let chunks = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(title_rows(area)),
         Constraint::Min(6),
         Constraint::Length(1),
         Constraint::Length(1),
     ])
     .split(area);
 
-    f.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            " settings",
-            Style::default()
-                .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ))),
-        chunks[0],
-    );
+    draw_title(f, chunks[0], app, "settings", "");
 
     // Panels hug their content instead of stretching to the floor.
     let s = &app.settings;
@@ -689,11 +785,13 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
         width: chunks[1].width,
         height: content_rows.min(chunks[1].height),
     };
+    // Engines and options are fixed vocabulary, so they get exactly the width
+    // their rows need; model and mic names vary and share whatever is left.
     let cols = Layout::horizontal([
-        Constraint::Percentage(23),
-        Constraint::Percentage(28),
-        Constraint::Percentage(26),
-        Constraint::Percentage(23),
+        Constraint::Length(23),
+        Constraint::Fill(1),
+        Constraint::Fill(1),
+        Constraint::Length(26),
     ])
     .split(panel_area);
 
@@ -854,14 +952,14 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
             app.cfg.hotkey.clone().unwrap_or_else(|| "not set".into()),
         ),
         opt(
-            "hotkey, system audio:",
+            "sys hotkey:",
             app.cfg
                 .hotkey_desktop
                 .clone()
                 .unwrap_or_else(|| "not set".into()),
         ),
         opt(
-            "hotkey, mic+system:",
+            "mix hotkey:",
             app.cfg
                 .hotkey_both
                 .clone()
@@ -974,7 +1072,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
         f.render_widget(Clear, popup);
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
+            .border_set(pixel::FRAME)
             .border_style(Style::default().fg(theme::ACCENT));
         let inner = block.inner(popup);
         f.render_widget(block, popup);
@@ -1038,13 +1136,11 @@ pub(crate) fn draw_list(
     };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_set(pixel::FRAME)
         .border_style(Style::default().fg(border_color))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::default()
-                .fg(if focused { theme::ACCENT } else { theme::DIM })
-                .add_modifier(Modifier::BOLD),
+        .title(pixel::chip(
+            title,
+            if focused { theme::ACCENT } else { theme::PANEL },
         ));
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -1129,10 +1225,11 @@ pub(crate) fn draw_keybar(
     let mut x = area.x + 1;
     for (i, (key, action, hit)) in keys.iter().enumerate() {
         if i > 0 {
-            spans.push(Span::styled("  ·  ", Style::default().fg(theme::PANEL)));
-            x += 5;
+            spans.push(Span::raw("   "));
+            x += 3;
         }
-        let chip_len = (key.chars().count() + 1 + action.chars().count()) as u16;
+        // ▐key▌ action: the key is a lit pixel cap, clickable as a whole.
+        let chip_len = (key.chars().count() + 2 + 1 + action.chars().count()) as u16;
         if let Some(hits) = hits.as_deref_mut() {
             let code = match hit {
                 KeyHit::Code('\r') => Some(KeyCode::Enter),
@@ -1154,12 +1251,15 @@ pub(crate) fn draw_keybar(
             }
         }
         x += chip_len;
+        spans.push(Span::styled("▐", Style::default().fg(theme::ACCENT)));
         spans.push(Span::styled(
             *key,
             Style::default()
-                .fg(theme::ACCENT)
+                .fg(pixel::INK)
+                .bg(theme::ACCENT)
                 .add_modifier(Modifier::BOLD),
         ));
+        spans.push(Span::styled("▌", Style::default().fg(theme::ACCENT)));
         spans.push(Span::styled(
             format!(" {action}"),
             Style::default().fg(theme::DIM),
@@ -1171,12 +1271,9 @@ pub(crate) fn draw_keybar(
 pub(crate) fn draw_input(f: &mut Frame, area: Rect, title: &str, shown: &str) {
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
+        .border_set(pixel::FRAME)
         .border_style(Style::default().fg(theme::ACCENT))
-        .title(Span::styled(
-            format!(" {title} "),
-            Style::default().fg(theme::ACCENT),
-        ));
+        .title(pixel::chip(title, theme::ACCENT));
     f.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(shown.to_string(), Style::default().fg(theme::TEXT)),
