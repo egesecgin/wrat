@@ -60,8 +60,11 @@ pub fn parse_dropped_paths(text: &str) -> Vec<PathBuf> {
         if line.is_empty() {
             continue;
         }
-        let cleaned = if (line.starts_with('\'') && line.ends_with('\''))
-            || (line.starts_with('"') && line.ends_with('"'))
+        // len >= 2: a lone quote both starts and ends with itself, and
+        // slicing 1..0 out of it panicked.
+        let cleaned = if line.len() >= 2
+            && ((line.starts_with('\'') && line.ends_with('\''))
+                || (line.starts_with('"') && line.ends_with('"')))
         {
             line[1..line.len() - 1].to_string()
         } else {
@@ -86,7 +89,21 @@ pub fn prepare(path: &Path, engine: &str) -> Result<PathBuf, String> {
             return Ok(path.to_path_buf());
         }
         // Unsupported container or too big: squeeze to 16k mono m4a (~14 MB/h).
-        convert(path, "m4a")
+        let out = convert(path, "m4a")?;
+        // Still over the cap means hours of audio. Say so now, not as a raw
+        // HTTP 413 after the upload.
+        if std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0) > CLOUD_MAX_BYTES {
+            let _ = std::fs::remove_file(&out);
+            return Err(
+                "too long for a cloud engine (25 MB upload cap even compressed), \
+                 use an on-device engine or split the file"
+                    .into(),
+            );
+        }
+        Ok(out)
+    } else if engine == "parakeet" {
+        // parakeet-mlx requires ffmpeg and decodes anything through it.
+        Ok(path.to_path_buf())
     } else if engine == "mlx" {
         // mlx_whisper decodes via ffmpeg itself when available; feed wav
         // otherwise so it never chokes.

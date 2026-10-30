@@ -148,7 +148,15 @@ pub fn transcribe(id: &str, job: &Job) -> Result<String, String> {
                 .set("Content-Type", &content_type)
                 .timeout(std::time::Duration::from_secs(120))
                 .send_bytes(&body);
-            read_text(resp, p.label)
+            // Not every OpenAI-dialect provider honours response_format=text;
+            // one that answers in JSON would otherwise land a JSON blob in the
+            // clipboard instead of the transcript.
+            let raw = read_text(resp, p.label)?;
+            Ok(if raw.starts_with('{') {
+                json_field(&raw, "text").unwrap_or(raw)
+            } else {
+                raw
+            })
         }
         Kind::ElevenLabs => {
             let fields = vec![("model_id", job.model.clone())];
@@ -200,6 +208,12 @@ fn multipart(
     audio: &[u8],
 ) -> (Vec<u8>, String) {
     let boundary = format!("----wrat{:016x}", std::process::id() as u64 ^ 0x9e37_79b9_7f4a_7c15);
+    // A dropped file's name goes into a quoted header: a quote or a newline
+    // in it would break the request. Providers only use it as a hint.
+    let filename: String = filename
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\\' | '\r' | '\n'))
+        .collect();
     let mut body: Vec<u8> = Vec::with_capacity(audio.len() + 1024);
     for (name, value) in fields {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());

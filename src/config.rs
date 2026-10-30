@@ -91,9 +91,21 @@ impl Config {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if let Ok(json) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(path, json);
+        // Write-then-rename: the file holds API keys, and a crash halfway
+        // through an in-place write left a truncated file that `load` reads as
+        // "no config", silently dropping every key and setting. Owner-only
+        // permissions for the same reason.
+        let Ok(json) = serde_json::to_string_pretty(self) else { return };
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_err() {
+            return;
         }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        let _ = std::fs::rename(&tmp, &path);
     }
 
     pub fn model_for(&self, engine: &str) -> String {
