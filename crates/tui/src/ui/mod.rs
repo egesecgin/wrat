@@ -6,6 +6,7 @@ mod spectrogram;
 pub mod theme;
 pub mod viz;
 
+use crate::ui::theme::Heat;
 use crate::app::{App, Hit, Screen, VizMode, OPTION_COUNT};
 use crate::engine::{self, ModelStatus};
 use crate::history;

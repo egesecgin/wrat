@@ -75,7 +75,7 @@ fn demo_voice(buf: &mut VecDeque<f32>, tick: u32, pane: usize) -> f32 {
     }
     peak.min(1.0)
 }
-const MIN_RECORDING_SECS: f32 = 0.4;
+use wrat_core::take::MIN_RECORDING_SECS;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Screen {
@@ -194,8 +194,7 @@ struct JobNote {
 }
 
 /// Progress of the job in flight, for the transcribing screen.
-pub const STAGE_TRANSCRIBING: u8 = 0;
-pub const STAGE_POLISHING: u8 = 1;
+pub use wrat_core::take::STAGE_POLISHING;
 
 /// A randomly-chosen exit animation in flight.
 pub struct ExitAnim {
@@ -2444,96 +2443,26 @@ impl App {
             return;
         }
         self.rec_seconds = seconds;
-        // Whispered takes are quiet takes: lift them before the model hears them.
-        audio::lift_quiet_take(&wav);
 
-        // Kept recordings are archived as m4a, roughly a fifth the size of
-        // the WAV for speech, and a format every cloud engine accepts as-is.
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let archive = self.cfg.keep_recordings.then(|| {
-            let dir = crate::history::recordings_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            dir.join(format!("wrat-{stamp}.m4a"))
-        });
-        self.wav_path = Some(wav.clone());
-        self.archive_path = archive.clone();
-
-        let model = self.cfg.model_for(&self.cfg.engine);
-        let language = self.cfg.language.clone();
-        let api_key = self.cfg.api_key_for(&self.cfg.engine);
-        let engine_id = self.cfg.engine.clone();
+        // The whole pipeline (archive, transcribe, clean up) lives in the core,
+        // shared with the native app.
         let front = crate::paste::front_app();
-        let setup = crate::polish::Setup::from_cfg(&self.cfg, front.as_deref());
-        let command = self.command_take;
-        let hint = crate::polish::vocabulary();
+        let job = wrat_core::take::TakeJob::from_cfg(&self.cfg, wav.clone(), front, self.command_take);
+        self.wav_path = Some(wav);
+        self.archive_path = job.archive.clone();
         let note = self.job_note.clone();
         let stage = self.job_stage.clone();
-        stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
         if let Ok(mut n) = note.lock() {
             *n = JobNote::default();
         }
         let (tx, rx): (Sender<Result<String, String>>, _) = mpsc::channel();
         std::thread::spawn(move || {
-            // Archive first: transcoding to m4a shrinks speech ~5x, and the
-            // result is also what gets uploaded, so long recordings can't trip
-            // the 25 MB cloud cap the way raw WAV did (Groq answered 413).
-            let source = match &archive {
-                Some(m4a) if crate::media::transcode_m4a(&wav, m4a).is_ok() => {
-                    let _ = std::fs::remove_file(&wav);
-                    m4a.clone()
-                }
-                // No encoder (Linux without ffmpeg): keep the wav itself rather
-                // than silently keeping nothing while the temp file piles up.
-                Some(m4a) => {
-                    let kept = m4a.with_extension("wav");
-                    if std::fs::rename(&wav, &kept).is_ok() {
-                        kept
-                    } else {
-                        wav.clone()
-                    }
-                }
-                None => wav.clone(),
-            };
-            // `prepare` is a no-op when the engine already accepts this file,
-            // and converts (e.g. m4a -> wav for whisper-cli) when it doesn't.
-            let result = match crate::media::prepare(&source, &engine_id) {
-                Ok(prepared) => {
-                    let job = Job {
-                        wav: prepared.clone(),
-                        model,
-                        language,
-                        api_key,
-                        hint,
-                    };
-                    let out = engine::transcribe(&engine_id, &job);
-                    if crate::media::is_temp_conversion(&source, &prepared) {
-                        let _ = std::fs::remove_file(&prepared);
-                    }
-                    out
-                }
-                Err(e) => Err(e),
-            };
-            // A failed clean-up keeps the plain transcript: it's what you said,
-            // and the note says why it wasn't polished.
-            let result = result.and_then(|raw| {
-                if raw.trim().is_empty() {
-                    return Ok(raw);
-                }
-                stage.store(STAGE_POLISHING, Ordering::Relaxed);
-                if command {
-                    let app = front.as_deref().ok_or("voice commands start from the app you're editing in")?;
-                    let selection = crate::paste::copy_selection(app)?;
-                    return crate::polish::command(&raw, &selection, &setup);
-                }
-                let (text, warning) = crate::polish::run(&raw, &setup);
+            let result = job.run(&stage).map(|done| {
                 if let Ok(mut n) = note.lock() {
-                    n.warning = warning;
-                    n.raw = (text != raw).then_some(raw);
+                    n.warning = done.warning;
+                    n.raw = done.raw;
                 }
-                Ok(text)
+                done.text
             });
             let _ = tx.send(result);
         });
@@ -2603,16 +2532,7 @@ fn accessibility_granted() -> bool {
     true // no such permission elsewhere; the marker is macOS-only anyway
 }
 
-/// Fresh working file for a new recording. Audio streams here live; on stop
-/// it is transcoded to m4a for archiving (small) or deleted (if the user
-/// isn't keeping recordings).
-fn new_recording_path() -> PathBuf {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!("wrat-rec-{stamp}.wav"))
-}
+use wrat_core::take::new_recording_path;
 
 fn pick_default_engine(cfg: &Config) -> String {
     for id in engine::ENGINES {

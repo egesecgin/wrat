@@ -1,6 +1,7 @@
 //! Onboarding wizard rendering. State lives in `onboard::Onboard`; key
 //! handling in `app.rs`. Everything is centered in a fixed-width column.
 
+use crate::ui::theme::Heat;
 use crate::app::{App, Hit};
 use crate::engine::{self, ModelStatus};
 use crate::onboard::{HotkeyPhase, InputKind, Onboard, Step};

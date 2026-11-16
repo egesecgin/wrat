@@ -12,6 +12,7 @@
 //!   warp, starfield accelerating with your voice
 //!   scope, classic triggered oscilloscope
 
+use crate::ui::theme::Heat;
 use crate::scene::Scene;
 use crate::dsp::trigger_offset;
 use crate::ui::theme::{self, Palette};

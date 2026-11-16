@@ -1,0 +1,156 @@
+//! One take, from "you stopped talking" to "here is your text": archive the
+//! recording, transcribe it, clean it up. Both front-ends run exactly this, on
+//! a worker thread, so a fix to the pipeline is a fix everywhere.
+
+use crate::config::Config;
+use crate::engine::{self, Job};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+/// Progress of a job in flight, for whoever is drawing it.
+pub const STAGE_TRANSCRIBING: u8 = 0;
+pub const STAGE_POLISHING: u8 = 1;
+
+/// Takes shorter than this are a slipped finger, not dictation.
+pub const MIN_RECORDING_SECS: f32 = 0.4;
+
+pub struct TakeJob {
+    /// The finished 16 kHz mono recording.
+    pub wav: PathBuf,
+    /// Where to keep it as m4a, when recordings are kept.
+    pub archive: Option<PathBuf>,
+    pub engine: String,
+    pub model: String,
+    pub language: Option<String>,
+    pub api_key: Option<String>,
+    pub setup: crate::polish::Setup,
+    /// The app the take started from (bundle id / window id), if known.
+    pub front: Option<String>,
+    /// A spoken instruction for the selected text rather than dictation.
+    pub command: bool,
+}
+
+pub struct TakeDone {
+    pub text: String,
+    /// What was actually said, when clean-up changed it.
+    pub raw: Option<String>,
+    /// Something went wrong that didn't cost the transcript.
+    pub warning: Option<String>,
+}
+
+/// Fresh working file for a new recording. Audio streams here live; on stop it
+/// is transcoded to m4a for archiving (small) or deleted.
+pub fn new_recording_path() -> PathBuf {
+    use std::sync::atomic::AtomicU32;
+    // The stamp alone collided when two takes started in the same second (a
+    // restart right after a too-short take): both wrote the same file.
+    static SERIAL: AtomicU32 = AtomicU32::new(0);
+    let n = SERIAL.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("wrat-rec-{}-{}-{n}.wav", stamp(), std::process::id()))
+}
+
+fn stamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+impl TakeJob {
+    /// Everything a take needs from the settings as they are right now.
+    pub fn from_cfg(cfg: &Config, wav: PathBuf, front: Option<String>, command: bool) -> TakeJob {
+        // Kept recordings are archived as m4a, roughly a fifth the size of the
+        // WAV for speech, and a format every cloud engine accepts as-is.
+        let archive = cfg.keep_recordings.then(|| {
+            let dir = crate::history::recordings_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            let mut path = dir.join(format!("wrat-{}.m4a", stamp()));
+            let mut n = 1;
+            while path.exists() || path.with_extension("wav").exists() {
+                n += 1;
+                path = dir.join(format!("wrat-{}-{n}.m4a", stamp()));
+            }
+            path
+        });
+        TakeJob {
+            wav,
+            archive,
+            engine: cfg.engine.clone(),
+            model: cfg.model_for(&cfg.engine),
+            language: cfg.language.clone(),
+            api_key: cfg.api_key_for(&cfg.engine),
+            setup: crate::polish::Setup::from_cfg(cfg, front.as_deref()),
+            front,
+            command,
+        }
+    }
+
+    /// The recording kept for this take, if one was actually written: the m4a,
+    /// or the wav when there was no encoder.
+    pub fn kept(archive: Option<&PathBuf>) -> Option<PathBuf> {
+        let m4a = archive?;
+        [m4a.clone(), m4a.with_extension("wav")].into_iter().find(|p| p.exists())
+    }
+
+    /// Blocking: call it from a worker thread.
+    pub fn run(self, stage: &AtomicU8) -> Result<TakeDone, String> {
+        stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
+        let TakeJob { wav, archive, engine: engine_id, model, language, api_key, setup, front, command } = self;
+        // Whispered takes are quiet takes: lift them before the model hears them.
+        crate::audio::lift_quiet_take(&wav);
+        // Archive first: transcoding to m4a shrinks speech ~5x, and the result
+        // is also what gets uploaded, so long recordings can't trip the 25 MB
+        // cloud cap the way raw WAV did (Groq answered 413).
+        let source = match &archive {
+            Some(m4a) if crate::media::transcode_m4a(&wav, m4a).is_ok() => {
+                let _ = std::fs::remove_file(&wav);
+                m4a.clone()
+            }
+            // No encoder (Linux without ffmpeg): keep the wav itself rather
+            // than silently keeping nothing while the temp file piles up.
+            Some(m4a) => {
+                let kept = m4a.with_extension("wav");
+                if std::fs::rename(&wav, &kept).is_ok() {
+                    kept
+                } else {
+                    wav.clone()
+                }
+            }
+            None => wav.clone(),
+        };
+        let hint = crate::polish::vocabulary();
+        // `prepare` is a no-op when the engine already accepts this file, and
+        // converts (e.g. m4a -> wav for whisper-cli) when it doesn't.
+        let raw = match crate::media::prepare(&source, &engine_id) {
+            Ok(prepared) => {
+                let job = Job { wav: prepared.clone(), model, language, api_key, hint };
+                let out = engine::transcribe(&engine_id, &job);
+                if crate::media::is_temp_conversion(&source, &prepared) {
+                    let _ = std::fs::remove_file(&prepared);
+                }
+                out
+            }
+            Err(e) => Err(e),
+        };
+        // Nothing is being kept: the working wav has done its job either way.
+        if archive.is_none() {
+            let _ = std::fs::remove_file(&wav);
+        }
+        let raw = raw?;
+        if raw.trim().is_empty() {
+            return Ok(TakeDone { text: raw, raw: None, warning: None });
+        }
+        stage.store(STAGE_POLISHING, Ordering::Relaxed);
+        if command {
+            let app = front.as_deref().ok_or("voice commands start from the app you're editing in")?;
+            let selection = crate::paste::copy_selection(app)?;
+            let text = crate::polish::command(&raw, &selection, &setup)?;
+            return Ok(TakeDone { text, raw: None, warning: None });
+        }
+        // A failed clean-up keeps the plain transcript: it's what you said, and
+        // the warning says why it wasn't polished.
+        let (text, warning) = crate::polish::run(&raw, &setup);
+        let raw = (text != raw).then_some(raw);
+        Ok(TakeDone { text, raw, warning })
+    }
+}

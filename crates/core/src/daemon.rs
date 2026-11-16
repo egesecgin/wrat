@@ -15,13 +15,7 @@
 use crate::config::Config;
 use crate::onboard::{launch_command, Combo};
 
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-
-/// Hold a hotkey at least this long and it counts as push-to-talk rather than
-/// a tap. Long enough that a deliberate tap never trips it, short enough that
-/// holding it feels immediate.
-const PTT_HOLD: std::time::Duration = std::time::Duration::from_millis(350);
+pub use crate::hotkeys::{combo_from_mask, held_modifiers, other_key_held};
 
 /// One bound hotkey: the combo, the source it pins (None = whatever the
 /// source setting says), and the text it was parsed from, for log lines.
@@ -65,7 +59,6 @@ pub fn run() -> Result<(), String> {
         eprintln!("wrat daemon: no hotkey configured, run `wrat setup` or set one in settings (s)");
         return Ok(());
     }
-    let ptt = cfg.push_to_talk();
     let mut bindings: Vec<Binding> = Vec::new();
     for (text, source) in bound {
         let combo = Combo::parse(&text)
@@ -85,107 +78,30 @@ pub fn run() -> Result<(), String> {
     ensure_single_instance()?;
     boot("single-instance-ok");
 
-    // Two kinds of binding, and a config can mix them freely.
-    //
-    // Modifier-only combos ("ctrl+shift") can't go through Carbon's hotkey API
-    // at all, but CGEventSource state queries are permission-free, so those
-    // are polled on their own thread. Everything with a real key registers
-    // normally and arrives as press/release events.
-    let (taps, keyed): (Vec<Binding>, Vec<Binding>) =
-        bindings.into_iter().partition(|b| b.combo.is_modifier_only());
-
-    // Wayland doesn't let anyone read the keyboard state, by design.
-    if !taps.is_empty() && keys::modifiers().is_none() {
-        let text = &taps[0].text;
-        return Err(format!(
-            "modifier-only hotkeys ({text}) can't work here, add a key, e.g. {text}+space"
-        ));
-    }
-
-    for b in taps.iter().chain(keyed.iter()) {
-        let how = if b.combo.is_modifier_only() {
-            "modifier tap"
-        } else {
-            "key"
-        };
+    for b in &bindings {
+        let how = if b.combo.is_modifier_only() { "modifier tap" } else { "key" };
         match b.source {
             Some(src) => eprintln!("wrat daemon: listening for {} ({how}, {src})", b.text),
             None => eprintln!("wrat daemon: listening for {} ({how})", b.text),
         }
     }
     boot("listening");
+    drop(bindings);
 
-    let have_taps = !taps.is_empty();
-    if have_taps {
-        if keyed.is_empty() {
-            // Nothing else needs the main thread.
-            modifier_poll_loop(taps, ptt);
-        }
-        std::thread::spawn(move || modifier_poll_loop(taps, ptt));
+    let listener = crate::hotkeys::listen(&cfg, |fired| match fired {
+        crate::hotkeys::Fired::Press(source) => request(source),
+        crate::hotkeys::Fired::Release => stop_held(),
+    })?;
+    for note in &listener.skipped {
+        eprintln!("wrat daemon: skipping {note}");
     }
-
-    if keyed.is_empty() {
-        unreachable!("the poll loop above never returns");
-    }
-
-    let manager = GlobalHotKeyManager::new().map_err(|e| format!("hotkey backend: {e}"))?;
-    // id -> source override, so the handler knows which hotkey fired.
-    //
-    // Each registration stands alone: one combo another app already owns must
-    // not take the working ones (and the modifier-tap thread) down with it,
-    // and exiting here would just have launchd restart us into the same
-    // failure forever.
-    let mut sources: Vec<(u32, Option<&'static str>)> = Vec::new();
-    for b in &keyed {
-        let registered = to_hotkey(&b.combo).and_then(|hotkey| {
-            manager
-                .register(hotkey)
-                .map(|()| hotkey.id())
-                .map_err(|e| format!("{e} (already taken?)"))
-        });
-        match registered {
-            Ok(id) => sources.push((id, b.source)),
-            Err(e) => eprintln!("wrat daemon: skipping {}: {e}", b.text),
+    if !listener.needs_event_loop {
+        // Only modifier taps: their poll thread is all there is, and nothing
+        // needs the main thread.
+        loop {
+            std::thread::park();
         }
     }
-    if sources.is_empty() && !have_taps {
-        return Err("none of the configured hotkeys could be registered".into());
-    }
-
-    // Press starts, release only matters if you held it: that single rule
-    // gives tap-to-toggle and hold-to-talk without a timer. A tap's release
-    // does nothing, so the recording keeps running until the next tap; a long
-    // hold's release finishes it.
-    // The handler has to be Fn, and it has to remember when each key went
-    // down, so the press times live behind a lock.
-    let held: std::sync::Mutex<Vec<(u32, std::time::Instant)>> =
-        std::sync::Mutex::new(Vec::new());
-    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-        let source = sources
-            .iter()
-            .find(|(id, _)| *id == event.id)
-            .map(|(_, s)| *s)
-            .unwrap_or(None);
-        match event.state {
-            HotKeyState::Pressed => {
-                if let Ok(mut down) = held.lock() {
-                    down.retain(|(id, _)| *id != event.id);
-                    down.push((event.id, std::time::Instant::now()));
-                }
-                request(source);
-            }
-            HotKeyState::Released => {
-                let since = held.lock().ok().and_then(|mut down| {
-                    down.iter()
-                        .position(|(id, _)| *id == event.id)
-                        .map(|i| down.remove(i).1.elapsed())
-                });
-                if ptt && since.map(|d| d >= PTT_HOLD).unwrap_or(false) {
-                    stop_held();
-                }
-            }
-        }
-    }));
 
     // macOS delivers Carbon hotkey events to the *application* event target,
     // a bare CFRunLoopRun never dispatches them, it must be Carbon's
@@ -208,263 +124,6 @@ pub fn run() -> Result<(), String> {
 #[link(name = "Carbon", kind = "framework")]
 extern "C" {
     fn RunApplicationEventLoop();
-}
-
-// ── modifier-only hotkey (macOS) ────────────────────────────────────────────
-// Polling key *state* needs no Input Monitoring / Accessibility permission
-// (unlike event taps or hooks), we only ever ask "is this key down right now",
-// never observe the event stream. Same idea on all three: CGEventSource on
-// macOS, GetAsyncKeyState on Windows, XQueryKeymap on X11.
-
-const SHIFT: u64 = 1;
-const CTRL: u64 = 2;
-const ALT: u64 = 4;
-const CMD: u64 = 8;
-
-#[cfg(target_os = "macos")]
-mod keys {
-    use super::{ALT, CMD, CTRL, SHIFT};
-
-    #[link(name = "CoreGraphics", kind = "framework")]
-    extern "C" {
-        fn CGEventSourceFlagsState(state: i32) -> u64;
-        fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
-    }
-    const COMBINED: i32 = 0; // kCGEventSourceStateCombinedSessionState
-
-    pub fn modifiers() -> Option<u64> {
-        let flags = unsafe { CGEventSourceFlagsState(COMBINED) };
-        let mut mask = 0;
-        for (bit, ours) in [(0x0002_0000, SHIFT), (0x0004_0000, CTRL), (0x0008_0000, ALT), (0x0010_0000, CMD)] {
-            if flags & bit != 0 {
-                mask |= ours;
-            }
-        }
-        Some(mask)
-    }
-
-    /// Is a non-modifier key down? Asks about every keycode, so callers keep
-    /// this off the fast path.
-    pub fn other_key_down() -> bool {
-        const MOD_KEYCODES: [u16; 10] = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63];
-        (0u16..127)
-            .filter(|k| !MOD_KEYCODES.contains(k))
-            .any(|k| unsafe { CGEventSourceKeyState(COMBINED, k) })
-    }
-}
-
-#[cfg(target_os = "windows")]
-mod keys {
-    use super::{ALT, CMD, CTRL, SHIFT};
-
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetAsyncKeyState(key: i32) -> i16;
-    }
-    fn down(key: i32) -> bool {
-        unsafe { GetAsyncKeyState(key) as u16 & 0x8000 != 0 }
-    }
-
-    pub fn modifiers() -> Option<u64> {
-        let mut mask = 0;
-        for (vk, ours) in [(0x10, SHIFT), (0x11, CTRL), (0x12, ALT), (0x5B, CMD), (0x5C, CMD)] {
-            if down(vk) {
-                mask |= ours;
-            }
-        }
-        Some(mask)
-    }
-
-    pub fn other_key_down() -> bool {
-        // Everything except the mouse buttons, the generic and left/right
-        // modifier codes and the windows keys.
-        (0x08..0xFE)
-            .filter(|vk| !matches!(*vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5))
-            .any(down)
-    }
-}
-
-/// X11 through a runtime-loaded libX11, so a Wayland-only or headless machine
-/// doesn't fail to start over a library it would never use.
-#[cfg(target_os = "linux")]
-mod keys {
-    use super::{ALT, CMD, CTRL, SHIFT};
-    use std::ffi::{c_char, c_int, c_ulong, c_void};
-    use std::sync::OnceLock;
-
-    extern "C" {
-        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
-    }
-
-    struct X {
-        display: usize,
-        query: extern "C" fn(*mut c_void, *mut [u8; 32]) -> c_int,
-        /// Keycodes of each modifier (left and right).
-        mods: [(u8, u64); 8],
-    }
-
-    fn x() -> Option<&'static X> {
-        static CONN: OnceLock<Option<X>> = OnceLock::new();
-        CONN.get_or_init(|| unsafe {
-            let lib = dlopen(c"libX11.so.6".as_ptr(), 2);
-            if lib.is_null() {
-                return None;
-            }
-            let open = dlsym(lib, c"XOpenDisplay".as_ptr());
-            let query = dlsym(lib, c"XQueryKeymap".as_ptr());
-            let code = dlsym(lib, c"XKeysymToKeycode".as_ptr());
-            if open.is_null() || query.is_null() || code.is_null() {
-                return None;
-            }
-            let open: extern "C" fn(*const c_char) -> *mut c_void = std::mem::transmute(open);
-            let code: extern "C" fn(*mut c_void, c_ulong) -> u8 = std::mem::transmute(code);
-            let display = open(std::ptr::null());
-            if display.is_null() {
-                return None;
-            }
-            let of = |sym: c_ulong| code(display, sym);
-            Some(X {
-                display: display as usize,
-                query: std::mem::transmute::<*mut c_void, extern "C" fn(*mut c_void, *mut [u8; 32]) -> c_int>(query),
-                mods: [
-                    (of(0xffe1), SHIFT), (of(0xffe2), SHIFT),
-                    (of(0xffe3), CTRL), (of(0xffe4), CTRL),
-                    (of(0xffe9), ALT), (of(0xffea), ALT),
-                    (of(0xffeb), CMD), (of(0xffec), CMD),
-                ],
-            })
-        })
-        .as_ref()
-    }
-
-    fn keymap(x: &X) -> [u8; 32] {
-        let mut map = [0u8; 32];
-        (x.query)(x.display as *mut c_void, &mut map);
-        map
-    }
-
-    pub fn modifiers() -> Option<u64> {
-        let x = x()?;
-        let map = keymap(x);
-        let down = |code: u8| map[code as usize / 8] & (1 << (code % 8)) != 0;
-        Some(x.mods.iter().filter(|(c, _)| down(*c)).fold(0, |m, (_, bit)| m | bit))
-    }
-
-    pub fn other_key_down() -> bool {
-        let Some(x) = x() else { return false };
-        let mut map = keymap(x);
-        for (code, _) in x.mods {
-            map[code as usize / 8] &= !(1 << (code % 8));
-        }
-        map.iter().any(|b| *b != 0)
-    }
-}
-
-/// Which modifiers are held right now, where the OS lets us ask without any
-/// permission. None on Wayland, which by design doesn't.
-pub fn held_modifiers() -> Option<u64> {
-    keys::modifiers()
-}
-
-/// Is a key other than a modifier down right now?
-pub fn other_key_held() -> bool {
-    keys::other_key_down()
-}
-
-pub fn combo_from_mask(mask: u64) -> Combo {
-    Combo {
-        cmd: mask & CMD != 0,
-        ctrl: mask & CTRL != 0,
-        alt: mask & ALT != 0,
-        shift: mask & SHIFT != 0,
-        key: String::new(),
-    }
-}
-
-fn modifier_poll_loop(bindings: Vec<Binding>, ptt: bool) -> ! {
-    // Modifier mask per binding, worked out once.
-    let wanted: Vec<(u64, Option<&'static str>)> = bindings
-        .iter()
-        .map(|b| {
-            let mut mask = 0u64;
-            if b.combo.shift {
-                mask |= SHIFT;
-            }
-            if b.combo.ctrl {
-                mask |= CTRL;
-            }
-            if b.combo.alt {
-                mask |= ALT;
-            }
-            if b.combo.cmd {
-                mask |= CMD;
-            }
-            (mask, b.source)
-        })
-        .collect();
-
-    // Which binding is currently held, if any, and what has happened to it.
-    let mut armed: Option<(u64, Option<&'static str>)> = None;
-    let mut dirty = false;
-    let mut fired = false;
-    let mut armed_at = std::time::Instant::now();
-    let mut last_scan = std::time::Instant::now();
-
-    loop {
-        // Poll gently when idle; tightly while a combo is held, so a real key
-        // press during the hold (ctrl+shift+T, …) can't slip between polls and
-        // cause a false trigger.
-        std::thread::sleep(std::time::Duration::from_millis(if armed.is_some() {
-            2
-        } else {
-            8
-        }));
-        let held = keys::modifiers().unwrap_or(0);
-
-        if armed.is_none() {
-            if let Some(&(mask, source)) = wanted.iter().find(|(mask, _)| *mask == held) {
-                armed = Some((mask, source));
-                dirty = false;
-                fired = false;
-                armed_at = std::time::Instant::now();
-                last_scan = armed_at;
-            }
-        }
-        let Some((mask, source)) = armed else { continue };
-
-        // Any real key going down while held means this was a normal shortcut,
-        // disarm the tap. The scan asks about every non-modifier keycode, so
-        // it is far too expensive to run on every 2 ms poll; a key involved in
-        // a shortcut stays down for tens of milliseconds, so 16 ms is plenty.
-        if !dirty && last_scan.elapsed() >= std::time::Duration::from_millis(16) {
-            last_scan = std::time::Instant::now();
-            dirty = keys::other_key_down();
-        }
-
-        if (held & mask) != mask {
-            // Released (at least one of the pair went up).
-            let for_how_long = armed_at.elapsed();
-            if fired {
-                // Push-to-talk: it has been recording since the hold began.
-                stop_held();
-            } else if !dirty
-                && for_how_long >= std::time::Duration::from_millis(15)
-                && for_how_long < std::time::Duration::from_millis(1200)
-            {
-                request(source);
-            }
-            armed = None;
-        } else if held != mask {
-            // Extra modifier joined in, not our tap.
-            dirty = true;
-        } else if ptt && !fired && !dirty && armed_at.elapsed() >= PTT_HOLD {
-            // Still down past the hold threshold: start recording now and let
-            // the release end it.
-            fired = true;
-            request(source);
-        }
-    }
 }
 
 /// A hotkey fired. Either nudge the running instance or start one.
@@ -679,63 +338,6 @@ fn instance_alive() -> bool {
             .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
             .unwrap_or(false)
     }
-}
-
-fn to_hotkey(c: &Combo) -> Result<HotKey, String> {
-    let mut mods = Modifiers::empty();
-    if c.cmd {
-        mods |= Modifiers::META;
-    }
-    if c.ctrl {
-        mods |= Modifiers::CONTROL;
-    }
-    if c.alt {
-        mods |= Modifiers::ALT;
-    }
-    if c.shift {
-        mods |= Modifiers::SHIFT;
-    }
-    let code = key_code(&c.key).ok_or_else(|| format!("unsupported key '{}'", c.key))?;
-    Ok(HotKey::new(Some(mods), code))
-}
-
-fn key_code(key: &str) -> Option<Code> {
-    let k = key.to_lowercase();
-    if k.len() == 1 {
-        let ch = k.chars().next()?;
-        if ch.is_ascii_alphabetic() {
-            return code_from_name(&format!("Key{}", ch.to_ascii_uppercase()));
-        }
-        if ch.is_ascii_digit() {
-            return code_from_name(&format!("Digit{ch}"));
-        }
-    }
-    match k.as_str() {
-        "space" => Some(Code::Space),
-        "enter" | "return" => Some(Code::Enter),
-        "tab" => Some(Code::Tab),
-        "escape" | "esc" => Some(Code::Escape),
-        "backspace" => Some(Code::Backspace),
-        "minus" | "-" => Some(Code::Minus),
-        "equal" | "=" => Some(Code::Equal),
-        "comma" | "," => Some(Code::Comma),
-        "period" | "." => Some(Code::Period),
-        "slash" | "/" => Some(Code::Slash),
-        "backquote" | "`" => Some(Code::Backquote),
-        _ => {
-            if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
-                if (1..=24).contains(&n) {
-                    return code_from_name(&format!("F{n}"));
-                }
-            }
-            None
-        }
-    }
-}
-
-fn code_from_name(name: &str) -> Option<Code> {
-    use std::str::FromStr;
-    Code::from_str(name).ok()
 }
 
 /// One daemon max: a pidfile with a liveness check.
