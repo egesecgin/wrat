@@ -1,8 +1,18 @@
+//! Recording. Up to two tracks at once: track 0 drives the file and the clock,
+//! track 1 (system audio in "mic + system") is mixed into it. Each track has
+//! its own visualizer buffer and level, which is what lets the UI draw them as
+//! two separate graphs.
+//!
+//! System audio comes from wherever this machine can actually get it, see
+//! `resolve_system`. Every backend ends up in the same `Feeder`, whether its
+//! samples arrive through a cpal callback or a pipe.
+
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample};
 use std::collections::VecDeque;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// How many recent mono samples are kept around for the visualizers.
@@ -11,34 +21,63 @@ pub const VIZ_SAMPLES: usize = 8192;
 /// Everything is recorded at whisper's native rate: mono, 16 kHz, 16-bit.
 pub const RECORD_RATE: u32 = 16_000;
 
-/// State shared between the audio callback thread and the UI thread.
+/// One signal's live view for the UI.
+pub struct Track {
+    pub viz: Mutex<VecDeque<f32>>,
+    peak_milli: AtomicU32,
+}
+
+impl Track {
+    fn new() -> Track {
+        Track {
+            viz: Mutex::new(VecDeque::with_capacity(VIZ_SAMPLES)),
+            peak_milli: AtomicU32::new(0),
+        }
+    }
+
+    /// Peak level of the most recent buffer, 0.0..1.0.
+    pub fn level(&self) -> f32 {
+        self.peak_milli.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+}
+
+/// What the system-audio side of a take is doing right now.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum SystemState {
+    /// This take has no system audio.
+    None,
+    /// Started, nothing delivered yet (on macOS: the permission dialog).
+    Waiting,
+    /// Delivering, but so far only exact digital zeros. Either nothing is
+    /// playing, or the OS is withholding it without any error.
+    Silent,
+    /// Real audio has arrived.
+    Live,
+}
+
+/// State shared between the audio threads and the UI thread.
 ///
 /// Audio is streamed straight to a WAV file as it arrives rather than piling
 /// up in a Vec, so memory stays flat and a recording can run as long as there
-/// is disk (the old in-RAM buffer forced a 30-minute cap). Downmix,
-/// resampling to 16 kHz and i16 conversion all happen in the callback, so the
-/// file on disk is already in the exact shape every engine wants.
+/// is disk. Downmix, resampling to 16 kHz and i16 conversion all happen on the
+/// way in, so the file on disk is already what every engine wants.
 pub struct Shared {
-    pub viz: Mutex<VecDeque<f32>>,
+    pub tracks: [Track; 2],
     writer: Mutex<Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>>>,
     /// Frames written so far (at RECORD_RATE), drives the elapsed clock.
     frames: AtomicU64,
-    pub peak_milli: AtomicU32,
-    /// Desktop-audio samples waiting to be mixed into the primary stream
-    /// (already at RECORD_RATE, mono). Only used by the "both" source.
-    desktop: Mutex<VecDeque<f32>>,
-    /// True while a desktop stream is feeding `desktop`.
-    mixing: std::sync::atomic::AtomicBool,
-    /// Set by a stream's error callback (device unplugged, tap revoked). The
-    /// callbacks simply stop when that happens, so without this the clock
-    /// just freezes and nobody says why.
+    /// Track-1 samples waiting to be mixed in (at RECORD_RATE, mono).
+    mix: Mutex<VecDeque<f32>>,
+    mixing: AtomicBool,
+    /// Set by a stream's error path (device unplugged, helper died). The
+    /// callbacks simply stop when that happens, so without this the clock just
+    /// freezes and nobody says why.
     error: Mutex<Option<String>>,
-    /// The system-audio half of this take has produced at least one sample
-    /// that isn't exactly zero. macOS's tap returns digital silence, never an
-    /// error, when the permission is missing, so this is the only tell.
-    desktop_heard: std::sync::atomic::AtomicBool,
-    /// The primary stream *is* the system audio (desktop-only source).
-    primary_is_desktop: bool,
+    /// Which track carries system audio, if any.
+    system_track: Option<usize>,
+    /// 0 waiting, 1 delivering. See `SystemState`.
+    system_started: AtomicU8,
+    system_heard: AtomicBool,
 }
 
 /// Which input(s) a recording is made from.
@@ -61,7 +100,7 @@ impl Source {
 
 /// Names that suggest a device is already a loopback/monitor input: a virtual
 /// driver the user installed (BlackHole, Loopback, VB-Cable) or, on Linux, a
-/// PulseAudio monitor source. Checked before falling back to native capture.
+/// PulseAudio monitor source.
 pub const LOOPBACK_HINTS: [&str; 7] = [
     "blackhole",
     "loopback",
@@ -72,44 +111,14 @@ pub const LOOPBACK_HINTS: [&str; 7] = [
     "aggregate",
 ];
 
-/// First installed loopback-ish *input*, if any. Users who already route audio
-/// through a virtual device keep working exactly as before.
+fn is_loopback_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    LOOPBACK_HINTS.iter().any(|h| lower.contains(h))
+}
+
+/// First installed loopback-ish *input*, if any.
 pub fn find_loopback() -> Option<String> {
-    let devices = list_devices().ok()?;
-    devices.into_iter().find(|d| {
-        let lower = d.to_ascii_lowercase();
-        LOOPBACK_HINTS.iter().any(|h| lower.contains(h))
-    })
-}
-
-/// Stream config for capturing from `device`. A tapped output device has no
-/// input scope at all, so its format has to be read from the output side;
-/// asking for the input config there just fails, which is why the native
-/// system-audio path could never actually open before.
-fn capture_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
-    if device.supports_input() {
-        device.default_input_config()
-    } else {
-        device.default_output_config()
-    }
-    .map_err(|e| friendly("could not read the device's audio format", &e.to_string()))
-}
-
-/// Human-readable description of where desktop audio would come from, for the
-/// settings screen.
-pub fn desktop_source_label(explicit: Option<&str>) -> (String, Option<DesktopVia>) {
-    match resolve_desktop(&cpal::default_host(), explicit) {
-        Ok((device, via)) => {
-            let name = device_name(&device).unwrap_or_else(|| "system output".into());
-            let text = match via {
-                DesktopVia::Tap => format!("{name} (system audio)"),
-                DesktopVia::Loopback => format!("{name} (loopback)"),
-                DesktopVia::Chosen => name,
-            };
-            (text, Some(via))
-        }
-        Err(e) => (e, None),
-    }
+    list_devices().ok()?.into_iter().find(|d| is_loopback_name(d))
 }
 
 /// cpal 0.17 deprecates `Device::name()` in favour of `description()`, but a
@@ -120,18 +129,158 @@ fn device_name(device: &cpal::Device) -> Option<String> {
     device.name().ok()
 }
 
+/// Stream config for capturing from `device`. A tapped output device has no
+/// input scope at all, so its format has to be read from the output side.
+fn capture_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig, String> {
+    if device.supports_input() {
+        device.default_input_config()
+    } else {
+        device.default_output_config()
+    }
+    .map_err(|e| friendly("could not read the device's audio format", &e.to_string()))
+}
+
+// ── where system audio comes from ───────────────────────────────────────────
+
+/// A system-audio backend chosen for this machine.
+pub enum SystemInput {
+    /// An ordinary cpal device: a loopback driver, or (Windows) the default
+    /// output, which WASAPI loops back.
+    Device(cpal::Device, String),
+    /// A child process writing f32le mono 16 kHz to stdout.
+    Command(Vec<String>),
+    /// The macOS helper app (see `systap`).
+    #[cfg(target_os = "macos")]
+    MacHelper,
+}
+
+/// Decide how to reach system audio. The rule, on every platform: use what
+/// hears everything without the user having to re-route anything, and only
+/// then a driver that needs routing.
+///
+/// 1. `WRAT_SYSTEM_CMD`, for anyone with an unusual setup: any command that
+///    writes f32le mono 16 kHz to stdout.
+/// 2. The device named in the config, if it still exists.
+/// 3. The default output when it *is* a loopback (BlackHole selected as the
+///    output): its input carries exactly what is playing.
+/// 4. The native route. macOS 14.2+: a global tap in a helper app. It covers
+///    every output including Bluetooth headsets, which a per-device tap can't.
+///    Windows: WASAPI loopback. Linux: the PulseAudio/PipeWire monitor.
+/// 5. Any loopback input, which only hears what was routed into it.
+pub fn resolve_system(explicit: Option<&str>) -> Result<SystemInput, String> {
+    if let Ok(cmd) = std::env::var("WRAT_SYSTEM_CMD") {
+        let parts: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
+        if !parts.is_empty() {
+            return Ok(SystemInput::Command(parts));
+        }
+    }
+    let host = cpal::default_host();
+    let named = |name: &str, devices: Option<Box<dyn Iterator<Item = cpal::Device>>>| {
+        devices.and_then(|mut it| it.find(|d| device_name(d).as_deref() == Some(name)))
+    };
+    let all = || -> Option<Box<dyn Iterator<Item = cpal::Device>>> {
+        host.devices().ok().map(|d| Box::new(d) as Box<dyn Iterator<Item = cpal::Device>>)
+    };
+    if let Some(name) = explicit {
+        if let Some(found) = named(name, all()) {
+            return Ok(SystemInput::Device(found, name.to_string()));
+        }
+    }
+    let output = host.default_output_device();
+    if let Some(out) = &output {
+        let name = device_name(out).unwrap_or_default();
+        if out.supports_input() && is_loopback_name(&name) {
+            return Ok(SystemInput::Device(out.clone(), format!("{name} (loopback)")));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    if crate::systap::supported() {
+        return Ok(SystemInput::MacHelper);
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(out) = output {
+        if !out.supports_input() {
+            let name = device_name(&out).unwrap_or_else(|| "system output".into());
+            return Ok(SystemInput::Device(out, format!("{name} (system audio)")));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(cmd) = linux_monitor_command() {
+        return Ok(SystemInput::Command(cmd));
+    }
+
+    if let Some(name) = find_loopback() {
+        if let Some(found) = named(&name, all()) {
+            return Ok(SystemInput::Device(found, format!("{name} (loopback)")));
+        }
+    }
+    Err(if cfg!(target_os = "linux") {
+        "no way to hear system audio: install pulseaudio-utils (parec) or pipewire (pw-cat)".into()
+    } else if cfg!(target_os = "macos") {
+        "system audio needs macOS 14.2+; on older macOS install a loopback driver \
+         (brew install --cask blackhole-2ch) and route your output through it"
+            .into()
+    } else {
+        "no output device to capture".into()
+    })
+}
+
+/// Whatever is installed that can record the default sink's monitor. These
+/// all speak to both PulseAudio and PipeWire's Pulse layer, and unlike ALSA
+/// (cpal's Linux backend) they can name the monitor without any configuration.
+#[cfg(target_os = "linux")]
+fn linux_monitor_command() -> Option<Vec<String>> {
+    let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    if crate::engine::find_bin(&["parec"]).is_some() {
+        return Some(v(&[
+            "parec", "-d", "@DEFAULT_MONITOR@", "--raw", "--format=float32le", "--rate=16000",
+            "--channels=1", "--latency-msec=50",
+        ]));
+    }
+    if crate::engine::find_bin(&["pw-cat"]).is_some() {
+        return Some(v(&[
+            "pw-cat", "--record", "--raw", "-P", "{ stream.capture.sink=true }", "--rate", "16000",
+            "--channels", "1", "--format", "f32", "-",
+        ]));
+    }
+    if crate::engine::find_bin(&["ffmpeg"]).is_some() {
+        return Some(v(&[
+            "ffmpeg", "-loglevel", "quiet", "-f", "pulse", "-i", "@DEFAULT_MONITOR@", "-ac", "1",
+            "-ar", "16000", "-f", "f32le", "-",
+        ]));
+    }
+    None
+}
+
+/// Human-readable answer to "where would system audio come from", for the
+/// settings line. Ok(label) or Err(why it can't work).
+pub fn system_label(explicit: Option<&str>) -> Result<String, String> {
+    Ok(match resolve_system(explicit)? {
+        SystemInput::Device(_, label) => label,
+        SystemInput::Command(cmd) => format!("{} (monitor)", cmd[0]),
+        #[cfg(target_os = "macos")]
+        SystemInput::MacHelper => "everything your Mac plays".to_string(),
+    })
+}
+
+// ── capture ─────────────────────────────────────────────────────────────────
+
 pub struct Capture {
-    _stream: cpal::Stream,
-    /// This take includes system audio (desktop, or a working "both").
-    has_desktop: bool,
+    streams: Vec<cpal::Stream>,
+    /// Pipe-fed system audio: the producer and its reader thread's stop flag.
+    child: Option<std::process::Child>,
+    stop: Arc<AtomicBool>,
+    #[cfg(unix)]
+    fifo: Option<PathBuf>,
     /// Something the user should know that didn't stop the recording, e.g.
     /// "both" falling back to mic-only.
     pub warning: Option<String>,
-    /// Second stream when mixing desktop audio in ("both" source).
-    _desktop_stream: Option<cpal::Stream>,
     pub shared: Arc<Shared>,
-    /// The device's own rate; the visualizers reason in these units.
-    pub sample_rate: u32,
+    /// Sample rate of each track's visualizer buffer.
+    pub rates: [u32; 2],
+    /// Display labels, one per live track.
+    pub labels: Vec<&'static str>,
     pub device_name: String,
     path: PathBuf,
 }
@@ -173,11 +322,280 @@ fn friendly(context: &str, details: &str) -> String {
     }
 }
 
+/// The streaming resampler: linear, with its carry kept across buffers so
+/// chunk boundaries don't click. `prev` is the last input sample, `acc` how far
+/// the next output sample sits into the current input interval.
+pub struct Resampler {
+    ratio: f64,
+    prev: f32,
+    acc: f64,
+    primed: bool,
+}
+
+impl Resampler {
+    pub fn new(input_rate: u32) -> Resampler {
+        Resampler {
+            ratio: input_rate as f64 / RECORD_RATE as f64,
+            prev: 0.0,
+            acc: 0.0,
+            primed: false,
+        }
+    }
+
+    /// Feed one input sample; `out` runs for each output sample it produces
+    /// (none when downsampling mid-interval, several when upsampling).
+    pub fn push(&mut self, mono: f32, mut out: impl FnMut(f32)) {
+        if !self.primed {
+            self.prev = mono;
+            self.primed = true;
+        }
+        while self.acc <= 1.0 {
+            out(self.prev + (mono - self.prev) * self.acc as f32);
+            self.acc += self.ratio;
+        }
+        self.acc -= 1.0;
+        self.prev = mono;
+    }
+}
+
+/// Everything between "a buffer of mono samples arrived" and the file: level,
+/// visualizer ring, resampling, and either writing (track 0) or queueing for
+/// the mix (track 1).
+struct Feeder {
+    shared: Arc<Shared>,
+    track: usize,
+    resampler: Resampler,
+}
+
+impl Feeder {
+    fn new(shared: Arc<Shared>, track: usize, rate: u32) -> Feeder {
+        Feeder { shared, track, resampler: Resampler::new(rate) }
+    }
+
+    fn push(&mut self, samples: impl Iterator<Item = f32>) {
+        let shared = self.shared.clone();
+        let track = &shared.tracks[self.track];
+        let is_system = shared.system_track == Some(self.track);
+        let Ok(mut viz) = track.viz.lock() else { return };
+        let mut peak = 0.0f32;
+        let mut heard = false;
+        if self.track == 0 {
+            let Ok(mut writer) = shared.writer.lock() else { return };
+            let mixing = shared.mixing.load(Ordering::Relaxed);
+            let mut written = 0u64;
+            for mono in samples {
+                peak = peak.max(mono.abs());
+                heard |= mono != 0.0;
+                if viz.len() >= VIZ_SAMPLES {
+                    viz.pop_front();
+                }
+                viz.push_back(mono);
+                let Some(w) = writer.as_mut() else { continue };
+                self.resampler.push(mono, |mut out| {
+                    // "both": one queued sample per written sample, each side
+                    // at half gain so the sum can never clip.
+                    if mixing {
+                        if let Ok(mut q) = shared.mix.lock() {
+                            if let Some(d) = q.pop_front() {
+                                out = out * 0.5 + d * 0.5;
+                            }
+                        }
+                    }
+                    let v = (out.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                    if w.write_sample(v).is_ok() {
+                        written += 1;
+                    }
+                });
+            }
+            if written > 0 {
+                shared.frames.fetch_add(written, Ordering::Relaxed);
+            }
+        } else {
+            let Ok(mut q) = shared.mix.lock() else { return };
+            for mono in samples {
+                peak = peak.max(mono.abs());
+                heard |= mono != 0.0;
+                if viz.len() >= VIZ_SAMPLES {
+                    viz.pop_front();
+                }
+                viz.push_back(mono);
+                self.resampler.push(mono, |out| q.push_back(out));
+            }
+            // Don't let the queue grow without bound if the mic stalls.
+            while q.len() > RECORD_RATE as usize * 2 {
+                q.pop_front();
+            }
+        }
+        track
+            .peak_milli
+            .store((peak.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
+        if is_system {
+            shared.system_started.store(1, Ordering::Relaxed);
+            if heard {
+                shared.system_heard.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+fn fail(shared: &Shared, what: &str) {
+    if let Ok(mut slot) = shared.error.lock() {
+        slot.get_or_insert_with(|| what.to_string());
+    }
+}
+
+/// Open a cpal stream on `device` feeding `track`. Returns the stream and the
+/// rate its visualizer buffer runs at.
+fn open_stream(
+    device: &cpal::Device,
+    shared: Arc<Shared>,
+    track: usize,
+) -> Result<(cpal::Stream, u32), String> {
+    // Always the device's own rate. Asking for 16 kHz looked free, but on macOS
+    // cpal sets the *device's* nominal rate to match, which re-clocks it for
+    // every other app using it and fails the recording if it doesn't settle.
+    let supported = capture_config(device)?;
+    let mut config = supported.config();
+    config.buffer_size = cpal::BufferSize::Default;
+    let rate = config.sample_rate;
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => build::<f32>(device, &config, shared, track),
+        cpal::SampleFormat::I16 => build::<i16>(device, &config, shared, track),
+        cpal::SampleFormat::U16 => build::<u16>(device, &config, shared, track),
+        cpal::SampleFormat::I8 => build::<i8>(device, &config, shared, track),
+        cpal::SampleFormat::I32 => build::<i32>(device, &config, shared, track),
+        cpal::SampleFormat::U8 => build::<u8>(device, &config, shared, track),
+        cpal::SampleFormat::U32 => build::<u32>(device, &config, shared, track),
+        cpal::SampleFormat::F64 => build::<f64>(device, &config, shared, track),
+        other => Err(format!("unsupported sample format: {other:?}")),
+    }?;
+    stream
+        .play()
+        .map_err(|e| friendly("could not start the audio stream", &e.to_string()))?;
+    Ok((stream, rate))
+}
+
+fn build<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    shared: Arc<Shared>,
+    track: usize,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample,
+    f32: FromSample<T>,
+{
+    let channels = (config.channels as usize).max(1);
+    let errors = shared.clone();
+    let mut feeder = Feeder::new(shared, track, config.sample_rate);
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _| {
+                feeder.push(data.chunks(channels).map(|frame| {
+                    frame.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / frame.len() as f32
+                }));
+            },
+            move |err| fail(&errors, &format!("the input stopped: {err}")),
+            None,
+        )
+        .map_err(|e| friendly("could not open the audio stream", &e.to_string()))
+}
+
+/// Pump f32le mono 16 kHz from `pipe` into a track until EOF or `stop`.
+fn pump(mut pipe: impl Read + Send + 'static, shared: Arc<Shared>, track: usize, stop: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut feeder = Feeder::new(shared.clone(), track, RECORD_RATE);
+        let mut buf = [0u8; 4096];
+        let mut held = 0usize;
+        // Producers can be slow to start, so nothing having arrived yet isn't
+        // a failure; only an EOF after real data is.
+        let mut any = false;
+        while !stop.load(Ordering::Relaxed) {
+            match pipe.read(&mut buf[held..]) {
+                Ok(0) if any => {
+                    if !stop.load(Ordering::Relaxed) {
+                        fail(&shared, "system audio stopped");
+                    }
+                    return;
+                }
+                Ok(0) => std::thread::sleep(std::time::Duration::from_millis(20)),
+                Ok(n) => {
+                    any = true;
+                    let total = held + n;
+                    let whole = total - total % 4;
+                    feeder.push(
+                        buf[..whole]
+                            .chunks_exact(4)
+                            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                    );
+                    buf.copy_within(whole..total, 0);
+                    held = total - whole;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(e) => {
+                    fail(&shared, &format!("system audio stopped: {e}"));
+                    return;
+                }
+            }
+        }
+    });
+}
+
+/// A started system-audio backend.
+#[derive(Default)]
+struct SystemRunning {
+    stream: Option<cpal::Stream>,
+    child: Option<std::process::Child>,
+    #[cfg(unix)]
+    fifo: Option<PathBuf>,
+    rate: u32,
+    label: String,
+}
+
+fn start_system(
+    input: SystemInput,
+    shared: Arc<Shared>,
+    track: usize,
+    stop: Arc<AtomicBool>,
+) -> Result<SystemRunning, String> {
+    let mut running = SystemRunning { rate: RECORD_RATE, ..Default::default() };
+    match input {
+        SystemInput::Device(device, label) => {
+            let (stream, rate) = open_stream(&device, shared, track)?;
+            running.stream = Some(stream);
+            running.rate = rate;
+            running.label = label;
+        }
+        SystemInput::Command(cmd) => {
+            let mut child = std::process::Command::new(&cmd[0])
+                .args(&cmd[1..])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("could not run {}: {e}", cmd[0]))?;
+            let out = child.stdout.take().ok_or("no stdout from the capture command")?;
+            pump(out, shared, track, stop);
+            running.child = Some(child);
+            running.label = format!("{} (monitor)", cmd[0]);
+        }
+        #[cfg(target_os = "macos")]
+        SystemInput::MacHelper => {
+            let fifo = crate::systap::spawn_helper()?;
+            let pipe = crate::systap::open_reader(&fifo)?;
+            pump(pipe, shared, track, stop);
+            running.fifo = Some(fifo);
+            running.label = "everything your Mac plays".to_string();
+        }
+    }
+    Ok(running)
+}
+
 impl Capture {
-    /// Open the input device(s) and begin streaming to `path` (a 16 kHz mono
-    /// WAV that grows as you talk). Pick the source (mic / desktop / both). "desktop" records
-    /// the loopback device instead of the mic; "both" opens two streams and
-    /// mixes them into one mono track.
+    /// Begin recording to `path` (a 16 kHz mono WAV that grows as you talk).
     pub fn start_with(
         preferred: Option<&str>,
         path: &Path,
@@ -185,41 +603,6 @@ impl Capture {
         desktop_name: Option<&str>,
     ) -> Result<Capture, String> {
         let host = cpal::default_host();
-
-        // Which device drives the file. Desktop-only goes through the same
-        // resolver the "both" source uses, so it gets the native system-audio
-        // tap (CoreAudio on macOS 14.2+, WASAPI loopback on Windows) when no
-        // virtual driver is installed, instead of insisting on BlackHole.
-        //
-        // The mic path deliberately keeps its fall back to the default input:
-        // a device that was unplugged since the config was written should not
-        // stop a recording. The desktop path must NOT fall back that way, it
-        // would silently record the microphone when you asked for the system.
-        let device = match source {
-            Source::Desktop => desktop_device(&host, desktop_name)?,
-            _ => match preferred {
-                Some(name) => host
-                    .input_devices()
-                    .ok()
-                    .and_then(|mut it| {
-                        it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false))
-                    })
-                    .or_else(|| host.default_input_device()),
-                None => host.default_input_device(),
-            }
-            .ok_or("no input device available")?,
-        };
-
-        let supported = capture_config(&device)?;
-
-        // Always the device's own rate. Asking for 16 kHz looked free, but on
-        // macOS cpal sets the *device's* nominal rate to match, which re-clocks
-        // it for every other app using it (a call, music) and fails the whole
-        // recording if the change doesn't settle in time. The streaming
-        // resampler in the callback makes 16 kHz out of anything anyway.
-        let mut config = supported.config();
-        config.buffer_size = cpal::BufferSize::Default;
-
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -231,99 +614,129 @@ impl Capture {
         };
         let writer = hound::WavWriter::create(path, spec)
             .map_err(|e| format!("could not create the recording file: {e}"))?;
-
         let shared = Arc::new(Shared {
-            viz: Mutex::new(VecDeque::with_capacity(VIZ_SAMPLES)),
+            tracks: [Track::new(), Track::new()],
             writer: Mutex::new(Some(writer)),
             frames: AtomicU64::new(0),
-            peak_milli: AtomicU32::new(0),
-            desktop: Mutex::new(VecDeque::new()),
-            mixing: std::sync::atomic::AtomicBool::new(false),
+            mix: Mutex::new(VecDeque::new()),
+            mixing: AtomicBool::new(false),
             error: Mutex::new(None),
-            desktop_heard: std::sync::atomic::AtomicBool::new(false),
-            primary_is_desktop: source == Source::Desktop,
+            system_track: match source {
+                Source::Mic => None,
+                Source::Desktop => Some(0),
+                Source::Both => Some(1),
+            },
+            system_started: AtomicU8::new(0),
+            system_heard: AtomicBool::new(false),
         });
+        let stop = Arc::new(AtomicBool::new(false));
 
-        let stream = match supported.sample_format() {
-            cpal::SampleFormat::F32 => build::<f32>(&device, &config, shared.clone()),
-            cpal::SampleFormat::I16 => build::<i16>(&device, &config, shared.clone()),
-            cpal::SampleFormat::U16 => build::<u16>(&device, &config, shared.clone()),
-            cpal::SampleFormat::I8 => build::<i8>(&device, &config, shared.clone()),
-            cpal::SampleFormat::I32 => build::<i32>(&device, &config, shared.clone()),
-            cpal::SampleFormat::U8 => build::<u8>(&device, &config, shared.clone()),
-            cpal::SampleFormat::U32 => build::<u32>(&device, &config, shared.clone()),
-            cpal::SampleFormat::F64 => build::<f64>(&device, &config, shared.clone()),
-            other => Err(format!("unsupported sample format: {other:?}")),
-        }?;
-
-        stream
-            .play()
-            .map_err(|e| friendly("could not start microphone stream", &e.to_string()))?;
-
-        // "both": a second stream reads the loopback and parks its samples in
-        // `shared.desktop`; the primary callback mixes them in as it writes.
-        //
-        // Best effort: the mic stream is already running, and throwing away a
-        // working mic recording because the desktop half failed (no system
-        // audio permission yet, say) is worse than recording mic-only and
-        // saying so.
-        let (desktop_stream, warning) = if source == Source::Both {
-            match desktop_device(&host, desktop_name)
-                .and_then(|device| build_desktop_stream(device, shared.clone()))
-            {
-                Ok(stream) => {
-                    // Only now: mixing before the stream exists would have the
-                    // primary callback waiting on samples that never come.
-                    shared
-                        .mixing
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                    (Some(stream), None)
-                }
-                Err(e) => (None, Some(format!("recording mic only, system audio failed: {e}"))),
-            }
-        } else {
-            (None, None)
+        let mut capture = Capture {
+            streams: Vec::new(),
+            child: None,
+            stop: stop.clone(),
+            #[cfg(unix)]
+            fifo: None,
+            warning: None,
+            shared: shared.clone(),
+            rates: [RECORD_RATE; 2],
+            labels: Vec::new(),
+            device_name: String::new(),
+            path: path.to_path_buf(),
         };
 
-        Ok(Capture {
-            _stream: stream,
-            has_desktop: source == Source::Desktop || desktop_stream.is_some(),
-            warning,
-            _desktop_stream: desktop_stream,
-            shared,
-            sample_rate: config.sample_rate,
-            device_name: device_name(&device).unwrap_or_else(|| "unknown".into()),
-            path: path.to_path_buf(),
-        })
+        if source == Source::Desktop {
+            let input = resolve_system(desktop_name)?;
+            let running = start_system(input, shared, 0, stop)?;
+            capture.adopt(running, 0);
+            capture.labels = vec!["system"];
+            return Ok(capture);
+        }
+
+        // The mic keeps its fall back to the default input: a device unplugged
+        // since the config was written should not stop a recording.
+        let device = match preferred {
+            Some(name) => host
+                .input_devices()
+                .ok()
+                .and_then(|mut it| it.find(|d| device_name(d).as_deref() == Some(name)))
+                .or_else(|| host.default_input_device()),
+            None => host.default_input_device(),
+        }
+        .ok_or("no input device available")?;
+        let (stream, rate) = open_stream(&device, shared.clone(), 0)?;
+        capture.streams.push(stream);
+        capture.rates[0] = rate;
+        capture.device_name = device_name(&device).unwrap_or_else(|| "unknown".into());
+        capture.labels = vec!["mic"];
+
+        // Best effort: the mic is already running, and throwing away a working
+        // recording because the system half failed is worse than recording
+        // mic-only and saying so.
+        if source == Source::Both {
+            let started = resolve_system(desktop_name)
+                .and_then(|input| start_system(input, shared.clone(), 1, stop));
+            match started {
+                Ok(running) => {
+                    capture.adopt(running, 1);
+                    shared.mixing.store(true, Ordering::Relaxed);
+                    capture.labels.push("system");
+                }
+                Err(e) => {
+                    capture.warning = Some(format!("recording mic only, system audio failed: {e}"));
+                }
+            }
+        }
+        Ok(capture)
     }
 
-    /// Peak level of the most recent callback buffer, 0.0..1.0.
+    fn adopt(&mut self, running: SystemRunning, track: usize) {
+        if let Some(stream) = running.stream {
+            self.streams.push(stream);
+        }
+        self.child = running.child;
+        #[cfg(unix)]
+        {
+            self.fifo = running.fifo;
+        }
+        self.rates[track] = running.rate;
+        if track == 0 {
+            self.device_name = running.label;
+        }
+    }
+
+    /// Level of the primary track, 0.0..1.0.
     pub fn level(&self) -> f32 {
-        self.shared.peak_milli.load(Ordering::Relaxed) as f32 / 1000.0
-    }
-
-    /// True while a take that includes system audio has received nothing but
-    /// exact digital zeros. Either nothing is playing, or the OS is silently
-    /// withholding it (macOS: Screen & System Audio Recording not granted).
-    pub fn desktop_silent(&self) -> bool {
-        self.has_desktop && !self.shared.desktop_heard.load(Ordering::Relaxed)
-    }
-
-    /// Why the stream stopped, if it did.
-    pub fn error(&self) -> Option<String> {
-        self.shared.error.lock().ok().and_then(|e| e.clone())
+        self.shared.tracks[0].level()
     }
 
     pub fn seconds(&self) -> f32 {
         self.shared.frames.load(Ordering::Relaxed) as f32 / RECORD_RATE as f32
     }
 
-    /// Stop the stream, close the file, and hand back the finished recording
+    pub fn system_state(&self) -> SystemState {
+        if self.shared.system_track.is_none() {
+            SystemState::None
+        } else if self.shared.system_heard.load(Ordering::Relaxed) {
+            SystemState::Live
+        } else if self.shared.system_started.load(Ordering::Relaxed) == 0 {
+            SystemState::Waiting
+        } else {
+            SystemState::Silent
+        }
+    }
+
+    /// Why a stream stopped, if one did.
+    pub fn error(&self) -> Option<String> {
+        self.shared.error.lock().ok().and_then(|e| e.clone())
+    }
+
+    /// Stop everything, close the file, and hand back the finished recording
     /// (path plus its duration in seconds).
     pub fn finish(self) -> Result<(PathBuf, f32), String> {
         let shared = self.shared.clone();
         let path = self.path.clone();
-        drop(self); // drops the stream first, so no callback can still be writing
+        drop(self); // stops the streams first, so nothing can still be writing
 
         let seconds = shared.frames.load(Ordering::Relaxed) as f32 / RECORD_RATE as f32;
         let writer = shared.writer.lock().ok().and_then(|mut w| w.take());
@@ -336,102 +749,21 @@ impl Capture {
     }
 }
 
-fn build<T>(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    shared: Arc<Shared>,
-) -> Result<cpal::Stream, String>
-where
-    T: cpal::SizedSample,
-    f32: FromSample<T>,
-{
-    let channels = (config.channels as usize).max(1);
-    // Inputs consumed per output sample: 1.0 when the device already runs at
-    // 16 kHz (the common case, since `start` asks for it), 3.0 at 48 kHz, …
-    let ratio = config.sample_rate as f64 / RECORD_RATE as f64;
-    // Resampler carry, kept across callbacks so chunk boundaries don't click:
-    // `prev` is the last input sample, `acc` how far the next output sample
-    // sits into the current input interval.
-    let mut prev = 0.0f32;
-    let mut acc = 0.0f64;
-    let mut primed = false;
-    let shared_err = shared.clone();
-
-    device
-        .build_input_stream(
-            config,
-            move |data: &[T], _| {
-                let mut peak = 0.0f32;
-                let (Ok(mut viz), Ok(mut writer)) = (shared.viz.lock(), shared.writer.lock())
-                else {
-                    return;
-                };
-                let mut written = 0u64;
-                for frame in data.chunks(channels) {
-                    let mut sum = 0.0f32;
-                    for &s in frame {
-                        sum += f32::from_sample(s);
-                    }
-                    let mono = sum / frame.len() as f32;
-                    peak = peak.max(mono.abs());
-                    if shared.primary_is_desktop && mono != 0.0 {
-                        shared.desktop_heard.store(true, Ordering::Relaxed);
-                    }
-
-                    if viz.len() >= VIZ_SAMPLES {
-                        viz.pop_front();
-                    }
-                    viz.push_back(mono);
-
-                    if !primed {
-                        prev = mono;
-                        primed = true;
-                    }
-                    // Emit however many output samples fall inside this input
-                    // interval (none when downsampling, several when up).
-                    let mixing = shared.mixing.load(std::sync::atomic::Ordering::Relaxed);
-                    if let Some(w) = writer.as_mut() {
-                        while acc <= 1.0 {
-                            let mut out = prev + (mono - prev) * acc as f32;
-                            // "both": pull one desktop sample per written
-                            // sample and sum, each at half so the mix can never
-                            // clip (0.75 + 0.75 used to, on any loud overlap).
-                            if mixing {
-                                if let Ok(mut q) = shared.desktop.lock() {
-                                    if let Some(d) = q.pop_front() {
-                                        out = out * 0.5 + d * 0.5;
-                                    }
-                                }
-                            }
-                            let v = (out.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-                            if w.write_sample(v).is_err() {
-                                break; // disk trouble: keep the UI alive, stop writing
-                            }
-                            written += 1;
-                            acc += ratio;
-                        }
-                        acc -= 1.0;
-                    }
-                    prev = mono;
-                }
-                if written > 0 {
-                    shared.frames.fetch_add(written, Ordering::Relaxed);
-                }
-                shared
-                    .peak_milli
-                    .store((peak.clamp(0.0, 1.0) * 1000.0) as u32, Ordering::Relaxed);
-            },
-            {
-                let shared = shared_err.clone();
-                move |err| {
-                    if let Ok(mut slot) = shared.error.lock() {
-                        slot.get_or_insert_with(|| format!("the input stopped: {err}"));
-                    }
-                }
-            },
-            None,
-        )
-        .map_err(|e| friendly("could not open microphone stream", &e.to_string()))
+impl Drop for Capture {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.streams.clear();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        #[cfg(unix)]
+        if let Some(fifo) = self.fifo.take() {
+            // The reader thread closes its end when it sees `stop`, which is
+            // what tells the helper to exit.
+            let _ = std::fs::remove_file(fifo);
+        }
+    }
 }
 
 /// Write mono 16-bit WAV at 16 kHz, the one format every engine accepts.
@@ -455,164 +787,141 @@ pub fn write_wav(path: &std::path::Path, samples: &[f32]) -> Result<(), String> 
         .map_err(|e| format!("could not finalize wav: {e}"))
 }
 
-/// Open the loopback device and push its (mono, 16 kHz) samples into
-/// `shared.desktop` for the primary callback to mix in. Same streaming
-/// resampler idea as the main stream, kept separate so the two devices can run
-/// at different rates.
-fn build_desktop_stream(
-    device: cpal::Device,
-    shared: Arc<Shared>,
-) -> Result<cpal::Stream, String> {
-    let supported = capture_config(&device)?;
-    let mut config = supported.config();
-    config.buffer_size = cpal::BufferSize::Default;
-
-    // Same format coverage as the primary stream: a loopback device is just
-    // another device and may well hand back i8/u8 frames.
-    let stream = match supported.sample_format() {
-        cpal::SampleFormat::F32 => desktop_stream::<f32>(&device, &config, shared),
-        cpal::SampleFormat::I16 => desktop_stream::<i16>(&device, &config, shared),
-        cpal::SampleFormat::U16 => desktop_stream::<u16>(&device, &config, shared),
-        cpal::SampleFormat::I8 => desktop_stream::<i8>(&device, &config, shared),
-        cpal::SampleFormat::U8 => desktop_stream::<u8>(&device, &config, shared),
-        cpal::SampleFormat::I32 => desktop_stream::<i32>(&device, &config, shared),
-        cpal::SampleFormat::U32 => desktop_stream::<u32>(&device, &config, shared),
-        cpal::SampleFormat::F64 => desktop_stream::<f64>(&device, &config, shared),
-        other => Err(format!("unsupported loopback sample format: {other:?}")),
-    }?;
-    stream
-        .play()
-        .map_err(|e| friendly("could not start the loopback stream", &e.to_string()))?;
-    Ok(stream)
-}
-
-fn desktop_stream<T>(
-    device: &cpal::Device,
-    config: &cpal::StreamConfig,
-    shared: Arc<Shared>,
-) -> Result<cpal::Stream, String>
-where
-    T: cpal::SizedSample,
-    f32: FromSample<T>,
-{
-    let channels = (config.channels as usize).max(1);
-    let ratio = config.sample_rate as f64 / RECORD_RATE as f64;
-    let mut prev = 0.0f32;
-    let mut acc = 0.0f64;
-    let mut primed = false;
-    let shared_err = shared.clone();
-
-    device
-        .build_input_stream(
-            config,
-            move |data: &[T], _| {
-                let Ok(mut q) = shared.desktop.lock() else {
-                    return;
-                };
-                for frame in data.chunks(channels) {
-                    let mut sum = 0.0f32;
-                    for &s in frame {
-                        sum += f32::from_sample(s);
-                    }
-                    let mono = sum / frame.len() as f32;
-                    if mono != 0.0 {
-                        shared.desktop_heard.store(true, Ordering::Relaxed);
-                    }
-                    if !primed {
-                        prev = mono;
-                        primed = true;
-                    }
-                    while acc <= 1.0 {
-                        q.push_back(prev + (mono - prev) * acc as f32);
-                        acc += ratio;
-                    }
-                    acc -= 1.0;
-                    prev = mono;
-                }
-                // Don't let the queue grow without bound if the mic stalls.
-                while q.len() > RECORD_RATE as usize * 2 {
-                    q.pop_front();
-                }
-            },
-            move |err| {
-                if let Ok(mut slot) = shared_err.error.lock() {
-                    slot.get_or_insert_with(|| format!("system audio stopped: {err}"));
-                }
-            },
-            None,
-        )
-        .map_err(|e| friendly("could not open the loopback stream", &e.to_string()))
-}
-
-/// How desktop audio is reached, for the settings label.
-#[derive(Clone, Copy, PartialEq)]
-pub enum DesktopVia {
-    /// The device named in the config.
-    Chosen,
-    /// The OS taps the default output: CoreAudio on macOS 14.2+, WASAPI
-    /// loopback on Windows. Nothing installed, asks for permission once.
-    Tap,
-    /// A loopback driver's input (BlackHole, a PulseAudio monitor).
-    Loopback,
-}
-
-/// Resolve where desktop audio comes from.
-///
-/// Order matters, and it used to be wrong. An installed loopback driver was
-/// taken first, but BlackHole only carries what you route into it: with the
-/// output still on the speakers, every "desktop" take was silence. So:
-///
-/// 1. the device the config names, if it still exists;
-/// 2. the default output, when it can be tapped (no input side of its own),
-///    or when it *is* the loopback (BlackHole selected as the output, whose
-///    input then carries exactly what plays);
-/// 3. any loopback input, which on Linux is the PulseAudio/PipeWire monitor;
-/// 4. a reason it can't work.
-fn resolve_desktop(
-    host: &cpal::Host,
-    explicit: Option<&str>,
-) -> Result<(cpal::Device, DesktopVia), String> {
-    fn named(name: &str, devices: Option<impl Iterator<Item = cpal::Device>>) -> Option<cpal::Device> {
-        devices.and_then(|mut it| it.find(|d| device_name(d).map(|n| n == name).unwrap_or(false)))
-    }
-    if let Some(name) = explicit {
-        if let Some(found) = named(name, host.devices().ok()) {
-            return Ok((found, DesktopVia::Chosen));
+/// `wrat audio-check`: listen to the system for a few seconds and say plainly
+/// what came through. The first thing to run when desktop recording misbehaves.
+pub fn check_system(seconds: u32) -> Result<(), String> {
+    println!("where it comes from: {}", system_label(None)?);
+    println!("play something now. listening for {seconds}s...\n");
+    let path = std::env::temp_dir().join(format!("wrat-check-{}.wav", std::process::id()));
+    let cap = Capture::start_with(None, &path, Source::Desktop, None)?;
+    let mut loudest = 0.0f32;
+    for second in 1..=seconds {
+        let mut peak = 0.0f32;
+        for _ in 0..20 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            peak = peak.max(cap.level());
         }
+        loudest = loudest.max(peak);
+        let bars = "#".repeat((peak * 40.0) as usize);
+        println!("{second:>3}s  {:<8} {bars}", format!("{:?}", cap.system_state()).to_lowercase());
     }
-    let mut headset: Option<String> = None;
-    if let Some(out) = host.default_output_device() {
-        if !out.supports_input() {
-            return Ok((out, DesktopVia::Tap));
+    let state = cap.system_state();
+    let error = cap.error();
+    let _ = cap.finish();
+    let _ = std::fs::remove_file(&path);
+    println!();
+    match (state, error) {
+        (_, Some(e)) => println!("problem: {e}"),
+        (SystemState::Live, _) => println!("working: heard audio, peak level {:.0}%.", loudest * 100.0),
+        (SystemState::Waiting, _) if cfg!(target_os = "macos") => {
+            println!("still waiting: macOS is asking for permission, click Allow for Wrat Audio, then run this again.")
         }
-        let name = device_name(&out).unwrap_or_default();
-        let lower = name.to_ascii_lowercase();
-        if LOOPBACK_HINTS.iter().any(|h| lower.contains(h)) {
-            return Ok((out, DesktopVia::Loopback));
-        }
-        headset = Some(name);
-    }
-    if let Some(name) = find_loopback() {
-        if let Some(found) = named(&name, host.input_devices().ok()) {
-            return Ok((found, DesktopVia::Loopback));
-        }
-    }
-    Err(match headset {
-        Some(name) => format!(
-            "{name} has a microphone of its own, so it can't be tapped for system audio \
-             (it would record that mic instead). Switch the output to your speakers, or \
-             install a loopback driver: brew install --cask blackhole-2ch"
+        (SystemState::Waiting, _) => println!("nothing arrived from the capture command."),
+        _ if cfg!(target_os = "macos") => println!(
+            "only silence. Either nothing was playing, or Wrat Audio isn't allowed:\n\
+             System Settings > Privacy & Security > System Audio Recording > Wrat Audio."
         ),
-        None if cfg!(target_os = "linux") => "no monitor source found. On PulseAudio/PipeWire \
-             pick the \"Monitor of ...\" input, or install a loopback device"
-            .to_string(),
-        None => "no output device to capture. Recording system audio needs macOS 14.2+ \
-             or Windows; on older macOS install a loopback driver \
-             (brew install --cask blackhole-2ch) and route your output through it"
-            .to_string(),
-    })
+        _ => println!("only silence: was anything playing?"),
+    }
+    Ok(())
 }
 
-fn desktop_device(host: &cpal::Host, explicit: Option<&str>) -> Result<cpal::Device, String> {
-    resolve_desktop(host, explicit).map(|(device, _)| device)
+/// Bring a quiet recording up to a level speech models like, so dictating at a
+/// whisper works. Only ever raises, and leaves a take that is already loud
+/// enough untouched.
+pub fn lift_quiet_take(path: &Path) {
+    const TARGET: f32 = 0.7;
+    const MAX_GAIN: f32 = 12.0;
+    let Ok(mut reader) = hound::WavReader::open(path) else { return };
+    let spec = reader.spec();
+    let samples: Vec<i16> = reader.samples::<i16>().filter_map(Result::ok).collect();
+    drop(reader);
+    let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0) as f32 / i16::MAX as f32;
+    // Below this it's room noise: amplifying nothing helps nobody.
+    if !(0.003..TARGET / 1.5).contains(&peak) {
+        return;
+    }
+    let gain = (TARGET / peak).min(MAX_GAIN);
+    let Ok(mut writer) = hound::WavWriter::create(path, spec) else { return };
+    for s in samples {
+        let _ = writer.write_sample((s as f32 * gain).clamp(-32768.0, 32767.0) as i16);
+    }
+    let _ = writer.finalize();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_takes_get_lifted_and_loud_ones_left_alone() {
+        let path = std::env::temp_dir().join(format!("wrat-lift-{}.wav", std::process::id()));
+        let peak_after = |amp: f32| {
+            write_wav(&path, &(0..8000).map(|i| (i as f32 * 0.1).sin() * amp).collect::<Vec<_>>()).unwrap();
+            lift_quiet_take(&path);
+            let mut r = hound::WavReader::open(&path).unwrap();
+            r.samples::<i16>().map(|s| s.unwrap().unsigned_abs()).max().unwrap() as f32 / 32767.0
+        };
+        assert!((peak_after(0.1) - 0.7).abs() < 0.02);
+        assert!((peak_after(0.9) - 0.9).abs() < 0.02);
+        assert!(peak_after(0.001) < 0.002);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// The whole pipe route end to end, the same one Linux monitors and the
+    /// macOS helper use: a real process, real f32le, a real file at the end.
+    #[test]
+    fn piped_system_audio_reaches_the_file_and_the_graph() {
+        if crate::engine::find_bin(&["ffmpeg"]).is_none() {
+            return;
+        }
+        std::env::set_var(
+            "WRAT_SYSTEM_CMD",
+            "ffmpeg -loglevel quiet -re -f lavfi -i sine=frequency=440:sample_rate=16000 -ac 1 -ar 16000 -f f32le -",
+        );
+        let path = std::env::temp_dir().join(format!("wrat-pipe-test-{}.wav", std::process::id()));
+        let cap = Capture::start_with(None, &path, Source::Desktop, None).unwrap();
+        assert_eq!(cap.labels, vec!["system"]);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        assert_eq!(cap.system_state(), SystemState::Live);
+        assert!(cap.shared.tracks[0].level() > 0.01, "the graph got nothing");
+        assert!(cap.error().is_none());
+        let (out, seconds) = cap.finish().unwrap();
+        assert!(seconds > 0.5, "only {seconds}s recorded");
+        let mut reader = hound::WavReader::open(&out).unwrap();
+        let peak = reader.samples::<i16>().map(|s| s.unwrap().unsigned_abs()).max().unwrap();
+        assert!(peak > 500, "the file is silent (peak {peak})");
+        let _ = std::fs::remove_file(&out);
+
+        // Mic + system: two tracks, two levels, one file. Skipped on machines
+        // with no input device.
+        std::env::set_var(
+            "WRAT_SYSTEM_CMD",
+            "ffmpeg -loglevel quiet -re -f lavfi -i sine=frequency=880:sample_rate=16000 -ac 1 -ar 16000 -f f32le -",
+        );
+        if let Ok(cap) = Capture::start_with(None, &path, Source::Both, None) {
+            assert_eq!(cap.labels, vec!["mic", "system"]);
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            assert_eq!(cap.system_state(), SystemState::Live);
+            assert!(cap.shared.tracks[1].level() > 0.01, "the system graph got nothing");
+            let (out, _) = cap.finish().unwrap();
+            let mut reader = hound::WavReader::open(&out).unwrap();
+            let peak = reader.samples::<i16>().map(|s| s.unwrap().unsigned_abs()).max().unwrap();
+            assert!(peak > 300, "system audio didn't reach the mix (peak {peak})");
+            let _ = std::fs::remove_file(out);
+        }
+        std::env::remove_var("WRAT_SYSTEM_CMD");
+    }
+
+    #[test]
+    fn resampler_keeps_time() {
+        for rate in [8_000u32, 16_000, 44_100, 48_000] {
+            let mut r = Resampler::new(rate);
+            let mut n = 0u32;
+            for i in 0..rate * 2 {
+                r.push((i as f32 * 0.01).sin(), |_| n += 1);
+            }
+            assert!(n.abs_diff(RECORD_RATE * 2) <= 2, "{rate} Hz gave {n} samples");
+        }
+    }
 }

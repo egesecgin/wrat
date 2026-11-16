@@ -90,11 +90,11 @@ pub fn run() -> Result<(), String> {
     let (taps, keyed): (Vec<Binding>, Vec<Binding>) =
         bindings.into_iter().partition(|b| b.combo.is_modifier_only());
 
-    #[cfg(not(target_os = "macos"))]
-    if let Some(b) = taps.first() {
+    // Wayland doesn't let anyone read the keyboard state, by design.
+    if !taps.is_empty() && keys::modifiers().is_none() {
+        let text = &taps[0].text;
         return Err(format!(
-            "modifier-only hotkeys ({}) are macOS-only for now, add a key, e.g. {}+space",
-            b.text, b.text
+            "modifier-only hotkeys ({text}) can't work here, add a key, e.g. {text}+space"
         ));
     }
 
@@ -112,7 +112,6 @@ pub fn run() -> Result<(), String> {
     boot("listening");
 
     let have_taps = !taps.is_empty();
-    #[cfg(target_os = "macos")]
     if have_taps {
         if keyed.is_empty() {
             // Nothing else needs the main thread.
@@ -122,11 +121,7 @@ pub fn run() -> Result<(), String> {
     }
 
     if keyed.is_empty() {
-        // Only reachable off macOS (the branch above never returns there);
-        // park so launchd doesn't treat the exit as a crash loop.
-        loop {
-            std::thread::park();
-        }
+        unreachable!("the poll loop above never returns");
     }
 
     let manager = GlobalHotKeyManager::new().map_err(|e| format!("hotkey backend: {e}"))?;
@@ -212,30 +207,179 @@ extern "C" {
 }
 
 // ── modifier-only hotkey (macOS) ────────────────────────────────────────────
-// CGEventSource *state queries* need no Input Monitoring / Accessibility
-// permission (unlike event taps), we only ever ask "is this key down right
-// now", never observe the event stream.
+// Polling key *state* needs no Input Monitoring / Accessibility permission
+// (unlike event taps or hooks), we only ever ask "is this key down right now",
+// never observe the event stream. Same idea on all three: CGEventSource on
+// macOS, GetAsyncKeyState on Windows, XQueryKeymap on X11.
+
+const SHIFT: u64 = 1;
+const CTRL: u64 = 2;
+const ALT: u64 = 4;
+const CMD: u64 = 8;
 
 #[cfg(target_os = "macos")]
-#[link(name = "CoreGraphics", kind = "framework")]
-extern "C" {
-    fn CGEventSourceFlagsState(state: i32) -> u64;
-    fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+mod keys {
+    use super::{ALT, CMD, CTRL, SHIFT};
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceFlagsState(state: i32) -> u64;
+        fn CGEventSourceKeyState(state: i32, key: u16) -> bool;
+    }
+    const COMBINED: i32 = 0; // kCGEventSourceStateCombinedSessionState
+
+    pub fn modifiers() -> Option<u64> {
+        let flags = unsafe { CGEventSourceFlagsState(COMBINED) };
+        let mut mask = 0;
+        for (bit, ours) in [(0x0002_0000, SHIFT), (0x0004_0000, CTRL), (0x0008_0000, ALT), (0x0010_0000, CMD)] {
+            if flags & bit != 0 {
+                mask |= ours;
+            }
+        }
+        Some(mask)
+    }
+
+    /// Is a non-modifier key down? Asks about every keycode, so callers keep
+    /// this off the fast path.
+    pub fn other_key_down() -> bool {
+        const MOD_KEYCODES: [u16; 10] = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63];
+        (0u16..127)
+            .filter(|k| !MOD_KEYCODES.contains(k))
+            .any(|k| unsafe { CGEventSourceKeyState(COMBINED, k) })
+    }
 }
 
-#[cfg(target_os = "macos")]
-fn modifier_poll_loop(bindings: Vec<Binding>, ptt: bool) -> ! {
-    const COMBINED: i32 = 0; // kCGEventSourceStateCombinedSessionState
-    const SHIFT: u64 = 0x0002_0000;
-    const CTRL: u64 = 0x0004_0000;
-    const ALT: u64 = 0x0008_0000;
-    const CMD: u64 = 0x0010_0000;
-    // Virtual keycodes that ARE modifiers, everything else counts as "the
-    // user was typing a real shortcut, don't fire".
-    const MOD_KEYCODES: [u16; 10] = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63];
-    let all = SHIFT | CTRL | ALT | CMD;
+#[cfg(target_os = "windows")]
+mod keys {
+    use super::{ALT, CMD, CTRL, SHIFT};
 
-    // Flag mask per binding, worked out once.
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetAsyncKeyState(key: i32) -> i16;
+    }
+    fn down(key: i32) -> bool {
+        unsafe { GetAsyncKeyState(key) as u16 & 0x8000 != 0 }
+    }
+
+    pub fn modifiers() -> Option<u64> {
+        let mut mask = 0;
+        for (vk, ours) in [(0x10, SHIFT), (0x11, CTRL), (0x12, ALT), (0x5B, CMD), (0x5C, CMD)] {
+            if down(vk) {
+                mask |= ours;
+            }
+        }
+        Some(mask)
+    }
+
+    pub fn other_key_down() -> bool {
+        // Everything except the mouse buttons, the generic and left/right
+        // modifier codes and the windows keys.
+        (0x08..0xFE)
+            .filter(|vk| !matches!(*vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5))
+            .any(down)
+    }
+}
+
+/// X11 through a runtime-loaded libX11, so a Wayland-only or headless machine
+/// doesn't fail to start over a library it would never use.
+#[cfg(target_os = "linux")]
+mod keys {
+    use super::{ALT, CMD, CTRL, SHIFT};
+    use std::ffi::{c_char, c_int, c_ulong, c_void};
+    use std::sync::OnceLock;
+
+    extern "C" {
+        fn dlopen(path: *const c_char, mode: c_int) -> *mut c_void;
+        fn dlsym(handle: *mut c_void, name: *const c_char) -> *mut c_void;
+    }
+
+    struct X {
+        display: usize,
+        query: extern "C" fn(*mut c_void, *mut [u8; 32]) -> c_int,
+        /// Keycodes of each modifier (left and right).
+        mods: [(u8, u64); 8],
+    }
+
+    fn x() -> Option<&'static X> {
+        static CONN: OnceLock<Option<X>> = OnceLock::new();
+        CONN.get_or_init(|| unsafe {
+            let lib = dlopen(c"libX11.so.6".as_ptr(), 2);
+            if lib.is_null() {
+                return None;
+            }
+            let open = dlsym(lib, c"XOpenDisplay".as_ptr());
+            let query = dlsym(lib, c"XQueryKeymap".as_ptr());
+            let code = dlsym(lib, c"XKeysymToKeycode".as_ptr());
+            if open.is_null() || query.is_null() || code.is_null() {
+                return None;
+            }
+            let open: extern "C" fn(*const c_char) -> *mut c_void = std::mem::transmute(open);
+            let code: extern "C" fn(*mut c_void, c_ulong) -> u8 = std::mem::transmute(code);
+            let display = open(std::ptr::null());
+            if display.is_null() {
+                return None;
+            }
+            let of = |sym: c_ulong| code(display, sym);
+            Some(X {
+                display: display as usize,
+                query: std::mem::transmute::<*mut c_void, extern "C" fn(*mut c_void, *mut [u8; 32]) -> c_int>(query),
+                mods: [
+                    (of(0xffe1), SHIFT), (of(0xffe2), SHIFT),
+                    (of(0xffe3), CTRL), (of(0xffe4), CTRL),
+                    (of(0xffe9), ALT), (of(0xffea), ALT),
+                    (of(0xffeb), CMD), (of(0xffec), CMD),
+                ],
+            })
+        })
+        .as_ref()
+    }
+
+    fn keymap(x: &X) -> [u8; 32] {
+        let mut map = [0u8; 32];
+        (x.query)(x.display as *mut c_void, &mut map);
+        map
+    }
+
+    pub fn modifiers() -> Option<u64> {
+        let x = x()?;
+        let map = keymap(x);
+        let down = |code: u8| map[code as usize / 8] & (1 << (code % 8)) != 0;
+        Some(x.mods.iter().filter(|(c, _)| down(*c)).fold(0, |m, (_, bit)| m | bit))
+    }
+
+    pub fn other_key_down() -> bool {
+        let Some(x) = x() else { return false };
+        let mut map = keymap(x);
+        for (code, _) in x.mods {
+            map[code as usize / 8] &= !(1 << (code % 8));
+        }
+        map.iter().any(|b| *b != 0)
+    }
+}
+
+/// Which modifiers are held right now, where the OS lets us ask without any
+/// permission. None on Wayland, which by design doesn't.
+pub fn held_modifiers() -> Option<u64> {
+    keys::modifiers()
+}
+
+/// Is a key other than a modifier down right now?
+pub fn other_key_held() -> bool {
+    keys::other_key_down()
+}
+
+pub fn combo_from_mask(mask: u64) -> Combo {
+    Combo {
+        cmd: mask & CMD != 0,
+        ctrl: mask & CTRL != 0,
+        alt: mask & ALT != 0,
+        shift: mask & SHIFT != 0,
+        key: String::new(),
+    }
+}
+
+fn modifier_poll_loop(bindings: Vec<Binding>, ptt: bool) -> ! {
+    // Modifier mask per binding, worked out once.
     let wanted: Vec<(u64, Option<&'static str>)> = bindings
         .iter()
         .map(|b| {
@@ -272,8 +416,7 @@ fn modifier_poll_loop(bindings: Vec<Binding>, ptt: bool) -> ! {
         } else {
             8
         }));
-        let flags = unsafe { CGEventSourceFlagsState(COMBINED) };
-        let held = flags & all;
+        let held = keys::modifiers().unwrap_or(0);
 
         if armed.is_none() {
             if let Some(&(mask, source)) = wanted.iter().find(|(mask, _)| *mask == held) {
@@ -292,18 +435,10 @@ fn modifier_poll_loop(bindings: Vec<Binding>, ptt: bool) -> ! {
         // a shortcut stays down for tens of milliseconds, so 16 ms is plenty.
         if !dirty && last_scan.elapsed() >= std::time::Duration::from_millis(16) {
             last_scan = std::time::Instant::now();
-            for key in 0u16..127 {
-                if MOD_KEYCODES.contains(&key) {
-                    continue;
-                }
-                if unsafe { CGEventSourceKeyState(COMBINED, key) } {
-                    dirty = true;
-                    break;
-                }
-            }
+            dirty = keys::other_key_down();
         }
 
-        if (flags & mask) != mask {
+        if (held & mask) != mask {
             // Released (at least one of the pair went up).
             let for_how_long = armed_at.elapsed();
             if fired {
@@ -333,6 +468,9 @@ fn modifier_poll_loop(bindings: Vec<Binding>, ptt: bool) -> ! {
 /// `source` pins the recording source for this one take ("desktop", "both");
 /// None means the configured default.
 fn request(source: Option<&str>) {
+    // Before anything takes focus: this is where the transcript should go back
+    // to if auto-paste is on.
+    crate::paste::remember_front_app();
     // A wrat window is already up: hand it a toggle (the app drains the signal
     // file every tick) and bring it back to the front. The window may be
     // buried behind whatever you were doing, so fronting it is the whole point
@@ -472,6 +610,12 @@ pub fn clear_instance() {
     let _ = std::fs::remove_file(instance_path());
     let _ = std::fs::remove_file(signal_path());
     let _ = std::fs::remove_file(pending_source_path());
+}
+
+/// Is anything running under this pid?
+#[cfg(target_os = "macos")]
+pub fn pid_alive(pid: i32) -> bool {
+    unsafe { libc_kill(pid, 0) == 0 }
 }
 
 /// Is `pid` a running wrat? A bare kill(pid, 0) only says "something has this

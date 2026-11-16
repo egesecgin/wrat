@@ -87,6 +87,9 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
         .arg("-np") // no progress prints
         .arg("-l")
         .arg(job.language.as_deref().unwrap_or("auto"));
+    if let Some(hint) = &job.hint {
+        cmd.arg("--prompt").arg(hint);
+    }
 
     let output = cmd
         .output()

@@ -2,8 +2,10 @@
 //! login. LaunchAgent on macOS, systemd user unit on Linux, Run registry key
 //! on Windows.
 
+#[cfg(not(windows))]
 use std::path::PathBuf;
 
+#[cfg(target_os = "macos")]
 const MAC_LABEL: &str = "dev.wrat.daemon";
 
 fn exe() -> Result<String, String> {

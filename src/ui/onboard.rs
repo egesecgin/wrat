@@ -22,6 +22,12 @@ pub fn draw_onboard(f: &mut Frame, app: &App, hits: &mut Hits) {
     };
     let area = f.area();
 
+    // Your look gets the whole window: the preview is the point.
+    if ob.step == Step::Look {
+        super::look::draw_look(f, app, hits);
+        return;
+    }
+
     // Drifting star field behind everything on the welcome screen.
     if ob.step == Step::Welcome {
         draw_starfield(f, area, app, ob.started.elapsed().as_secs_f32());
@@ -51,6 +57,7 @@ pub fn draw_onboard(f: &mut Frame, app: &App, hits: &mut Hits) {
         Step::Engine => draw_engine(f, chunks[1], app, ob, hits),
         Step::Model => draw_model(f, chunks[1], app, ob, hits),
         Step::Mic => draw_mic(f, chunks[1], app, ob, hits),
+        Step::Look => {}
         Step::Hotkey => draw_hotkey(f, chunks[1], app, ob, hits),
         Step::Done => draw_done(f, chunks[1], app, ob),
     }
@@ -79,6 +86,7 @@ pub fn draw_onboard(f: &mut Frame, app: &App, hits: &mut Hits) {
             ("enter", "sounds good", KeyHit::Code('\r')),
             ("q", "quit", KeyHit::Code('q')),
         ],
+        Step::Look => &[],
         Step::Hotkey => match ob.hotkey_phase {
             HotkeyPhase::Capture => &[
                 ("p", "presets", KeyHit::Code('p')),
@@ -137,6 +145,7 @@ fn draw_top(f: &mut Frame, area: Rect, ob: &Onboard, app: &App) {
         Step::Engine,
         Step::Model,
         Step::Mic,
+        Step::Look,
         Step::Hotkey,
         Step::Done,
     ];
@@ -493,10 +502,10 @@ fn draw_mic(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits)
         app.pulse_level(),
     );
 
-    super::draw_meter(f, chunks[2], app.level, app.peak_hold);
+    super::draw_meter(f, chunks[2], app.scenes[0].level, app.scenes[0].peak_hold);
     f.render_widget(
         super::spectrogram::SpectrogramWidget {
-            spectro: &app.spectro,
+            spectro: &app.scenes[0].spectro,
             palette: app.palette(),
             dim: false,
         },
@@ -516,12 +525,12 @@ fn draw_hotkey(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hi
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "include ctrl or alt, press it right now, I'm listening",
+                    "include ctrl or alt, or just hold two modifiers (ctrl+shift) and let go",
                     Style::default().fg(theme::DIM),
                 )),
                 Line::from(""),
                 Line::from(Span::styled(
-                    "note: terminals swallow ⌘, for a ⌘ combo use p (presets) or t (type it)",
+                    "tap to toggle, hold to talk. p has presets, t lets you type one",
                     Style::default().fg(theme::WARN),
                 )),
             ];

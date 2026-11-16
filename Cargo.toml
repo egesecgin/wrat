@@ -21,6 +21,14 @@ dirs = "6"
 ureq = { version = "2", features = ["json"] }
 global-hotkey = "0.7"
 
+# Already in the tree through cpal; used directly for the system-audio tap,
+# which cpal can only build per-output-device and never for a device with a mic.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-core-audio = "0.3"
+objc2-core-foundation = "0.3"
+objc2-foundation = "0.3"
+
 # Note: opt-level "z"/"s" miscompiles CoreAudio device enumeration on macOS
 # (segfault in cpal's device listing); opt-level 2 is safe and still tiny.
 [profile.release]

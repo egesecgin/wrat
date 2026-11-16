@@ -28,6 +28,14 @@ pub struct Config {
     pub groq_api_key: Option<String>,
     /// Visualizer mode name (waterfall / ridge / bars / rings / scope).
     pub viz: String,
+    /// The same, for the second graph when recording mic + system.
+    pub viz2: String,
+    /// What the record screen shows, see `Look`.
+    pub look: Look,
+    /// Transcript clean-up, see `Polish`.
+    pub polish: Polish,
+    /// Paste the transcript straight into the app you were in.
+    pub auto_paste: bool,
     /// Color palette name (see ui::theme::PALETTES).
     pub theme: String,
     /// Global hotkey combo for the daemon, canonical form e.g. "ctrl+alt+space".
@@ -37,6 +45,8 @@ pub struct Config {
     /// `source` is set to: system audio, and the mic+system mix.
     pub hotkey_desktop: Option<String>,
     pub hotkey_both: Option<String>,
+    /// Voice commands on selected text ("make this shorter").
+    pub hotkey_command: Option<String>,
     /// Hold a hotkey to record only while it is held (tap still toggles).
     /// None = on, which is the default for config files written before it
     /// existed.
@@ -50,6 +60,55 @@ pub struct Config {
     pub source: String,
     /// Loopback input that carries system output (e.g. "BlackHole 2ch").
     pub desktop_device: Option<String>,
+}
+
+/// The parts of the record screen you can turn off, and how it draws.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// The recording clock: "big" (pixel font), "small" or "off".
+    pub clock: String,
+    /// The level strip that jumps with your voice.
+    pub meter: bool,
+    /// Device, engine and view names.
+    pub info: bool,
+    /// The row of key hints along the bottom.
+    pub keys: bool,
+    /// Two-source layout: "auto", "side" or "stacked".
+    pub split: String,
+    /// Drawing rate. Lower is gentler on the terminal, and on your GPU.
+    pub fps: u32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look {
+            clock: "big".into(),
+            meter: true,
+            info: true,
+            keys: true,
+            split: "auto".into(),
+            fps: 30,
+        }
+    }
+}
+
+/// Clean-up applied to a dictated transcript before it reaches the clipboard.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Polish {
+    /// Strip um/uh locally, no AI involved.
+    pub fillers: bool,
+    /// AI rewrite backend: "" (off), or one of `polish::BACKENDS`.
+    pub backend: String,
+    /// Chosen model per backend.
+    pub models: HashMap<String, String>,
+    /// Built-in style name, see `polish::STYLES`.
+    pub style: String,
+    /// Your own extra instructions, followed on every rewrite.
+    pub instructions: String,
+    /// Base URL for the "custom" backend (any OpenAI-compatible server).
+    pub base_url: String,
 }
 
 /// Recording sources, in settings order.
@@ -145,6 +204,7 @@ impl Config {
             (self.hotkey.as_deref(), None),
             (self.hotkey_desktop.as_deref(), Some("desktop")),
             (self.hotkey_both.as_deref(), Some("both")),
+            (self.hotkey_command.as_deref(), Some("command")),
         ]
         .into_iter()
         .filter_map(|(combo, source)| Some((combo?.to_string(), source)))

@@ -100,6 +100,9 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
     if let Some(lang) = &job.language {
         cmd.arg("--language").arg(lang);
     }
+    if let Some(hint) = &job.hint {
+        cmd.arg("--initial-prompt").arg(hint);
+    }
 
     let output = cmd
         .output()

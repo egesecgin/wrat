@@ -28,6 +28,8 @@ pub struct Job {
     pub model: String,
     pub language: Option<String>,
     pub api_key: Option<String>,
+    /// Words the speech model should expect (your dictionary).
+    pub hint: Option<String>,
 }
 
 #[derive(Clone)]

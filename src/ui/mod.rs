@@ -1,4 +1,5 @@
 pub mod logo;
+mod look;
 mod onboard;
 pub(crate) mod pixel;
 mod spectrogram;
@@ -84,6 +85,8 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::Tucked => draw_tucked(f, app, &mut hits),
         Screen::History => draw_history(f, app, &mut hits),
         Screen::Onboard => onboard::draw_onboard(f, app, &mut hits),
+        Screen::Look => look::draw_look(f, app, &mut hits),
+        Screen::Polish => look::draw_polish(f, app, &mut hits),
     }
     if let Some(anim) = &app.finishing {
         let secs = viz::FINISH_MS as f32 / 1000.0;
@@ -99,27 +102,29 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     app.hits = hits;
 }
 
-fn render_viz(f: &mut Frame, area: Rect, app: &App) {
-    match app.viz_mode {
+fn render_viz(f: &mut Frame, area: Rect, app: &App, pane: usize) {
+    let s = &app.scenes[pane];
+    let pal = app.palette();
+    match app.viz_modes[pane] {
         VizMode::Waterfall => f.render_widget(
             SpectrogramWidget {
-                spectro: &app.spectro,
-                palette: app.palette(),
+                spectro: &s.spectro,
+                palette: pal,
                 dim: false,
             },
             area,
         ),
-        VizMode::Ridge => viz::draw_ridge(f, area, app),
-        VizMode::Bars => viz::draw_bars(f, area, app),
-        VizMode::Rings => viz::draw_rings(f, area, app),
-        VizMode::Duo => viz::draw_duo(f, area, app),
-        VizMode::Lissa => viz::draw_lissa(f, area, app),
-        VizMode::Matrix => viz::draw_matrix(f, area, app),
-        VizMode::Swarm => viz::draw_swarm(f, area, app),
-        VizMode::Flame => viz::draw_flame(f, area, app),
-        VizMode::Plasma => viz::draw_plasma(f, area, app),
-        VizMode::Warp => viz::draw_warp(f, area, app),
-        VizMode::Scope => viz::draw_scope(f, area, app, false),
+        VizMode::Ridge => viz::draw_ridge(f, area, s, pal),
+        VizMode::Bars => viz::draw_bars(f, area, s, pal),
+        VizMode::Rings => viz::draw_rings(f, area, s, pal),
+        VizMode::Duo => viz::draw_duo(f, area, s, pal),
+        VizMode::Lissa => viz::draw_lissa(f, area, s, pal),
+        VizMode::Matrix => viz::draw_matrix(f, area, s, pal),
+        VizMode::Swarm => viz::draw_swarm(f, area, s, pal),
+        VizMode::Flame => viz::draw_flame(f, area, s, pal),
+        VizMode::Plasma => viz::draw_plasma(f, area, s, pal),
+        VizMode::Warp => viz::draw_warp(f, area, s, pal),
+        VizMode::Scope => viz::draw_scope(f, area, s, pal, false),
     }
 }
 
@@ -127,27 +132,35 @@ fn render_viz(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_record(f: &mut Frame, app: &App, hits: &mut Hits) {
     let area = f.area();
+    draw_record_in(f, area, app, Some(hits));
+}
+
+/// The record screen, in any rectangle: the real one fills the window, the look
+/// screen draws the very same thing as its preview (and passes no hits, since a
+/// preview isn't clickable). Everything optional follows `cfg.look`.
+pub(crate) fn draw_record_in(f: &mut Frame, area: Rect, app: &App, mut hits: Option<&mut Hits>) {
+    let look = &app.cfg.look;
     let banner =
         app.engine_missing.is_some() || app.capture_error.is_some() || app.accessibility_hint;
-    // The pixel clock wants three rows; a small window keeps the one-line
-    // header so the visualizer isn't squeezed out.
-    let header_rows = if area.height >= 18 && area.width >= 64 {
-        pixel::BIG_H
-    } else {
-        1
+    let two = app.two_panes();
+    // The pixel clock wants three rows; a small area keeps one line so the
+    // visualizer isn't squeezed out.
+    let header_rows = match (look.clock.as_str(), look.info) {
+        ("big", _) if area.height >= 16 && area.width >= 40 => pixel::BIG_H,
+        ("off", false) => 0,
+        _ => 1,
     };
-    let mut constraints = vec![Constraint::Length(header_rows)];
-    if banner {
-        constraints.push(Constraint::Length(1));
-    }
-    constraints.push(Constraint::Length(1)); // meter
-    constraints.push(Constraint::Min(6)); // viz
-    constraints.push(Constraint::Length(1)); // keybar
-    let chunks = Layout::vertical(constraints).split(area);
-    let mut i = 0;
+    let keybar = look.keys && (hits.is_some() || area.height >= 10);
+    let chunks = Layout::vertical([
+        Constraint::Length(header_rows),
+        Constraint::Length(banner as u16),
+        Constraint::Length((look.meter && !two) as u16),
+        Constraint::Min(3),
+        Constraint::Length(keybar as u16),
+    ])
+    .split(area);
 
-    draw_header(f, chunks[i], app);
-    i += 1;
+    draw_header(f, chunks[0], app);
 
     if banner {
         let msg = if let Some(e) = app.capture_error.as_deref() {
@@ -163,77 +176,123 @@ fn draw_record(f: &mut Frame, app: &App, hits: &mut Hits) {
         };
         f.render_widget(
             Paragraph::new(msg).style(Style::default().fg(theme::WARN)),
-            chunks[i],
+            chunks[1],
         );
-        i += 1;
     }
 
-    draw_meter(f, chunks[i], app.level, app.peak_hold);
-    i += 1;
-
-    render_viz(f, chunks[i], app);
-    hits.push((chunks[i], Hit::Viz));
-    i += 1;
-
-    let keys: &[(&str, &str, KeyHit)] = if app.capture.is_some() {
-        &[
-            ("enter", "transcribe", KeyHit::Code('\r')),
-            ("v", "view", KeyHit::Code('v')),
-            ("t", "theme", KeyHit::Code('t')),
-            ("h", "history", KeyHit::Code('h')),
-            ("s", "settings", KeyHit::Code('s')),
-            ("q", "quit", KeyHit::Code('q')),
-        ]
+    if two {
+        draw_two_panes(f, chunks[3], app, hits.as_deref_mut());
     } else {
-        &[
-            ("r", "retry mic", KeyHit::Code('r')),
-            ("h", "history", KeyHit::Code('h')),
-            ("s", "settings", KeyHit::Code('s')),
-            ("q", "quit", KeyHit::Code('q')),
-        ]
+        if look.meter {
+            draw_meter(f, chunks[2], app.scenes[0].level, app.scenes[0].peak_hold);
+        }
+        render_viz(f, chunks[3], app, 0);
+        if let Some(hits) = hits.as_deref_mut() {
+            hits.push((chunks[3], Hit::Viz(0)));
+        }
+    }
+
+    if keybar {
+        let keys: &[(&str, &str, KeyHit)] = if app.capture.is_some() && two {
+            &[
+                ("enter", "transcribe", KeyHit::Code('\r')),
+                ("tab", "pick graph", KeyHit::Tab),
+                ("v", "its view", KeyHit::Code('v')),
+                ("l", "look", KeyHit::Code('l')),
+                ("h", "history", KeyHit::Code('h')),
+                ("s", "settings", KeyHit::Code('s')),
+                ("q", "quit", KeyHit::Code('q')),
+            ]
+        } else if app.capture.is_some() {
+            &[
+                ("enter", "transcribe", KeyHit::Code('\r')),
+                ("v", "view", KeyHit::Code('v')),
+                ("l", "look", KeyHit::Code('l')),
+                ("h", "history", KeyHit::Code('h')),
+                ("s", "settings", KeyHit::Code('s')),
+                ("q", "quit", KeyHit::Code('q')),
+            ]
+        } else {
+            &[
+                ("r", "retry", KeyHit::Code('r')),
+                ("l", "look", KeyHit::Code('l')),
+                ("h", "history", KeyHit::Code('h')),
+                ("s", "settings", KeyHit::Code('s')),
+                ("q", "quit", KeyHit::Code('q')),
+            ]
+        };
+        draw_keybar(f, chunks[4], keys, hits);
+    }
+}
+
+/// Mic and system as two labelled graphs, each with its own level strip and
+/// its own view. The focused one (tab, or a click) is what `v` changes.
+fn draw_two_panes(f: &mut Frame, area: Rect, app: &App, mut hits: Option<&mut Hits>) {
+    let side = match app.cfg.look.split.as_str() {
+        "side" => true,
+        "stacked" => false,
+        _ => area.width >= 90 && area.width as f32 / area.height.max(1) as f32 > 2.2,
     };
-    draw_keybar(f, chunks[i], keys, Some(hits));
+    let split = if side {
+        Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).split(area)
+    } else {
+        Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).split(area)
+    };
+    for pane in 0..2 {
+        let rect = split[pane];
+        let label = app.pane_label(pane);
+        let tint = if label == "system" { theme::SYSTEM } else { theme::ACCENT };
+        let focused = app.pane == pane;
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_set(pixel::FRAME)
+            .border_style(Style::default().fg(if focused { tint } else { theme::PANEL }))
+            .title(pixel::chip(
+                &format!("{label} · {}", app.viz_modes[pane].name()),
+                tint,
+            ));
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        let scene = &app.scenes[pane];
+        let viz_area = if app.cfg.look.meter && inner.height > 3 {
+            let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(inner);
+            draw_meter(f, rows[0], scene.level, scene.peak_hold);
+            rows[1]
+        } else {
+            inner
+        };
+        render_viz(f, viz_area, app, pane);
+        if let Some(hits) = hits.as_deref_mut() {
+            hits.push((rect, Hit::Viz(pane)));
+        }
+    }
 }
 
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
+    if area.height == 0 {
+        return;
+    }
+    let look = &app.cfg.look;
     let secs = app.rec_seconds as u32;
     let blink = app.rec_seconds.fract() < 0.5;
-    let (dot_style, label) = if app.capture.is_some() {
-        (
-            Style::default().fg(if blink { theme::REC_RED } else { theme::DIM }),
-            "REC",
-        )
+    let (rec_color, label) = if app.capture.is_some() {
+        (if blink { theme::REC_RED } else { theme::DIM }, "REC")
     } else {
-        (Style::default().fg(theme::DIM), "OFF")
+        (theme::DIM, "OFF")
     };
-    let left = Line::from(vec![
-        Span::styled(" ● ", dot_style),
-        Span::styled(
-            format!("{label} {:02}:{:02}", secs / 60, secs % 60),
-            Style::default()
-                .fg(theme::TEXT)
-                .add_modifier(Modifier::BOLD),
-        ),
-        // What is being recorded, so a system-audio take started from its own
-        // hotkey is never mistaken for a mic one.
-        Span::styled(
-            format!(" {}", app.source_label()),
-            Style::default().fg(if app.source_label() == "mic" {
-                theme::DIM
-            } else {
-                theme::WARN
-            }),
-        ),
-        Span::styled(
-            format!("   {} · {}", app.viz_mode.name(), app.palette().name),
-            Style::default().fg(theme::DIM),
-        ),
-    ]);
+    let source = Span::styled(
+        format!(" {}", app.source_label()),
+        Style::default().fg(if app.source_label() == "mic" {
+            theme::DIM
+        } else {
+            theme::WARN
+        }),
+    );
     let device = app
         .capture
         .as_ref()
         .map(|c| c.device_name.clone())
-        .unwrap_or_else(|| "no microphone".into());
+        .unwrap_or_else(|| "no input".into());
     let mut engine_spans = engine_sprite(&app.cfg.engine);
     engine_spans.push(Span::styled(
         format!(
@@ -244,22 +303,36 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         Style::default().fg(theme::ACCENT),
     ));
     engine_spans.push(Span::raw(" "));
-    let mut right_spans = vec![
-        Span::styled(device.clone(), Style::default().fg(theme::DIM)),
-        Span::raw("  "),
-    ];
-    right_spans.extend(engine_spans.clone());
-    let right = Line::from(right_spans);
+
     if area.height < pixel::BIG_H {
-        f.render_widget(Paragraph::new(left), area);
-        f.render_widget(Paragraph::new(right).alignment(Alignment::Right), area);
+        if look.clock != "off" {
+            let left = Line::from(vec![
+                Span::styled(" ● ", Style::default().fg(rec_color)),
+                Span::styled(
+                    format!("{label} {:02}:{:02}", secs / 60, secs % 60),
+                    Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD),
+                ),
+                source,
+            ]);
+            f.render_widget(Paragraph::new(left), area);
+        }
+        if look.info {
+            let mut spans = vec![
+                Span::styled(device, Style::default().fg(theme::DIM)),
+                Span::raw("  "),
+            ];
+            spans.extend(engine_spans);
+            f.render_widget(
+                Paragraph::new(Line::from(spans)).alignment(Alignment::Right),
+                area,
+            );
+        }
         return;
     }
 
     // Pixel header: the clock in the pixel font on the left, the three facts
     // (what, with what, how it looks) stacked on the right.
     let clock = format!("{label} {:02}:{:02}", secs / 60, secs % 60);
-    let rec_color = dot_style.fg.unwrap_or(theme::DIM);
     pixel::draw_big(f.buffer_mut(), area.x + 1, area.y, &clock, |i| {
         if i < label.len() {
             rec_color
@@ -267,6 +340,14 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
             theme::TEXT
         }
     });
+    if !look.info {
+        return;
+    }
+    let views = if app.two_panes() {
+        format!("{} + {}", app.viz_modes[0].name(), app.viz_modes[1].name())
+    } else {
+        app.viz_modes[0].name().to_string()
+    };
     let facts = vec![
         Line::from(vec![
             Span::styled(
@@ -282,7 +363,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         ]),
         Line::from(engine_spans),
         Line::from(Span::styled(
-            format!("{} · {} ", app.viz_mode.name(), app.palette().name),
+            format!("{views} · {} ", app.palette().name),
             Style::default().fg(theme::DIM),
         )),
     ];
@@ -296,7 +377,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
 }
 
 /// Rows a screen title gets: the pixel font when the window has room.
-fn title_rows(area: Rect) -> u16 {
+pub(crate) fn title_rows(area: Rect) -> u16 {
     if area.height >= 22 && area.width >= 50 {
         pixel::BIG_H + 1
     } else {
@@ -306,7 +387,7 @@ fn title_rows(area: Rect) -> u16 {
 
 /// Screen heading. In the pixel font, with the palette running across it,
 /// when `area` is tall enough; plain bold text otherwise.
-fn draw_title(f: &mut Frame, area: Rect, app: &App, text: &str, aside: &str) {
+pub(crate) fn draw_title(f: &mut Frame, area: Rect, app: &App, text: &str, aside: &str) {
     if area.height < pixel::BIG_H {
         f.render_widget(
             Paragraph::new(Line::from(vec![
@@ -373,7 +454,7 @@ fn draw_transcribing(f: &mut Frame, app: &App) {
     let area = f.area();
     f.render_widget(
         SpectrogramWidget {
-            spectro: &app.spectro,
+            spectro: &app.scenes[0].spectro,
             palette: app.palette(),
             dim: true,
         },
@@ -395,6 +476,9 @@ fn draw_transcribing(f: &mut Frame, app: &App) {
     let title = match &app.current_file {
         Some((name, i, total)) if *total > 1 => format!(" {name} ({i}/{total})…"),
         Some((name, ..)) => format!(" {name}…"),
+        None if app.job_stage.load(std::sync::atomic::Ordering::Relaxed) == crate::app::STAGE_POLISHING => {
+            " cleaning it up…".to_string()
+        }
         None => " transcribing…".to_string(),
     };
     let lines = vec![
@@ -456,6 +540,13 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
                 "copied to clipboard",
                 Style::default().fg(flash).add_modifier(Modifier::BOLD),
             ),
+            Span::styled(
+                app.soft_warning
+                    .as_deref()
+                    .map(|w| format!("   ⚠ {w}"))
+                    .unwrap_or_default(),
+                Style::default().fg(theme::WARN),
+            ),
         ])
     };
     f.render_widget(Paragraph::new(headline), chunks[0]);
@@ -489,6 +580,13 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
     );
     if let Some(took) = app.transcribe_took {
         stats.push_str(&format!(" · transcribed in {:.1}s", took.as_secs_f32()));
+    }
+    if let (Some(text), true) = (&app.transcript, app.rec_seconds > 1.0) {
+        let words = text.split_whitespace().count() as f32;
+        stats.push_str(&format!(" · {:.0} wpm", words * 60.0 / app.rec_seconds));
+    }
+    if app.raw_transcript.is_some() {
+        stats.push_str(" · cleaned up, u shows the original");
     }
     f.render_widget(
         Paragraph::new(stats).style(Style::default().fg(theme::DIM)),
@@ -940,7 +1038,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
             "keep recordings:",
             if app.cfg.keep_recordings { "on" } else { "off" }.into(),
         ),
-        opt("visualizer:", app.viz_mode.name().into()),
+        opt("visualizer:", app.viz_modes[0].name().into()),
         opt("theme:", app.palette().name.into()),
         opt(
             "surprise me:",
@@ -969,6 +1067,23 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
             "push to talk:",
             if app.cfg.push_to_talk() { "hold" } else { "off" }.into(),
         ),
+        opt(
+            "cmd hotkey:",
+            app.cfg
+                .hotkey_command
+                .clone()
+                .unwrap_or_else(|| "not set".into()),
+        ),
+        opt("auto paste:", if app.cfg.auto_paste { "on" } else { "off" }.into()),
+        opt("your look:", "open →".into()),
+        opt(
+            "clean-up:",
+            if app.cfg.polish.backend.is_empty() && !app.cfg.polish.fillers {
+                "off →".into()
+            } else {
+                "on →".into()
+            },
+        ),
     ];
     debug_assert_eq!(option_rows.len(), OPTION_COUNT);
     draw_list(
@@ -985,7 +1100,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
 
     // status line
     let status = if app.hotkey_capture {
-        " press the new combo now (needs ctrl/alt) · t to type one (e.g. ctrl+shift) · esc cancels"
+        " press a combo, or hold modifiers together and let go · t types one · x removes it · esc cancels"
             .to_string()
     } else if app.hotkey_typing {
         " type the combo and press enter · esc cancels".to_string()

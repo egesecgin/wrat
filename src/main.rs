@@ -4,14 +4,22 @@ mod branding;
 mod clipboard;
 mod config;
 mod daemon;
+#[cfg(not(target_os = "macos"))]
+mod desktop_entry;
 mod dsp;
 mod engine;
 mod history;
+mod icon;
 #[cfg(target_os = "macos")]
 mod macapp;
 mod media;
 mod onboard;
+mod paste;
+mod polish;
+mod scene;
 mod service;
+#[cfg(target_os = "macos")]
+mod systap;
 mod ui;
 
 use std::process::exit;
@@ -34,16 +42,17 @@ COMMANDS:
   setup                guided onboarding: engine, model, mic, global hotkey
   daemon               run the global-hotkey listener (setup installs it
                        as a login service; you rarely run this by hand)
+  audio-check [SECS]   listen to system audio and say what came through
   service install      start the daemon at every login
   service uninstall    remove the login service
   service restart      restart the daemon (after changing the hotkey)
-  app install          macOS only: add Wrat.app so Spotlight/Finder can
-                       launch it directly (separate from the hotkey)
-  app uninstall        macOS only: remove it
+  app install          add wrat to Spotlight / your app menu / the Start menu,
+                       with its icon (separate from the hotkey)
+  app uninstall        remove it
 
 OPTIONS:
   -q, --quick          exit automatically right after the transcript is copied
-      --engine <ID>    transcription engine: mlx | whispercpp | groq
+      --engine <ID>    transcription engine: parakeet | mlx | whispercpp | groq | …
       --model <ID>     model for the chosen engine (see settings screen)
       --device <NAME>  input device name (see --list-devices)
       --lang <CODE>    language code (e.g. en) or 'auto'
@@ -53,7 +62,8 @@ OPTIONS:
 
 KEYS (in the app):
   Enter / Space  stop recording and transcribe
-  v              cycle visualizations (both / spectrogram / scope)
+  v              change the view (tab picks which graph when there are two)
+  l              your look: pick what the screen shows, with a live preview
   s              settings (engine, model, microphone, options)
   r              record again (from the result screen)
   q / Esc        quit
@@ -94,6 +104,25 @@ fn main() {
                 }
                 return;
             }
+            #[cfg(target_os = "macos")]
+            // The macOS helper app's entry point (see systap.rs).
+            "audio-helper" => {
+                let fifo = args.next().unwrap_or_default();
+                let parent = args.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+                if let Err(e) = systap::run_helper(&fifo, parent) {
+                    eprintln!("wrat-audio: {e}");
+                    exit(1);
+                }
+                return;
+            }
+            "audio-check" => {
+                let seconds = args.next().and_then(|s| s.parse().ok()).unwrap_or(8);
+                if let Err(e) = audio::check_system(seconds) {
+                    eprintln!("{e}");
+                    exit(1);
+                }
+                return;
+            }
             "setup" | "--setup" => setup = true,
             // Undocumented: print what the daemon would run on a hotkey press
             // (also regenerates the Terminal launch script). Debugging aid.
@@ -128,14 +157,14 @@ fn main() {
             "app" => {
                 let action = args.next().unwrap_or_default();
                 #[cfg(target_os = "macos")]
+                use macapp as target;
+                #[cfg(not(target_os = "macos"))]
+                use desktop_entry as target;
                 let result = match action.as_str() {
-                    "install" => macapp::install(),
-                    "uninstall" => macapp::uninstall(),
+                    "install" => target::install(),
+                    "uninstall" => target::uninstall(),
                     other => Err(format!("unknown app action '{other}' (install|uninstall)")),
                 };
-                #[cfg(not(target_os = "macos"))]
-                let result: Result<String, String> =
-                    Err(format!("wrat app {action}, only supported on macOS right now"));
                 match result {
                     Ok(msg) => println!("{msg}"),
                     Err(e) => {

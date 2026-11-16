@@ -11,6 +11,8 @@ pub enum Step {
     Engine,
     Model,
     Mic,
+    /// Pick how the record screen looks.
+    Look,
     Hotkey,
     Done,
 }
@@ -285,6 +287,7 @@ pub fn spawn_warm(engine: String, model: String) -> InstallJob {
                     model,
                     language: Some("en".into()),
                     api_key: None,
+                    hint: None,
                 },
             );
             let _ = std::fs::remove_file(&wav);
@@ -379,6 +382,7 @@ pub fn launch_command() -> String {
 /// but a plain `wrat` invocation, no `--hotkey`, no daemon toggle handshake.
 /// Used by the macOS app bundle (Spotlight/Finder launches don't go through
 /// the daemon at all, so there is no second press to toggle).
+#[cfg(target_os = "macos")]
 pub fn launch_command_plain() -> String {
     launch_command_for(false)
 }

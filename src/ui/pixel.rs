@@ -30,12 +30,21 @@ pub fn chip(text: &str, color: Color) -> Line<'static> {
         Span::styled(
             format!(" {text} "),
             Style::default()
-                .fg(INK)
+                .fg(chip_ink(color))
                 .bg(color)
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled("▌", Style::default().fg(color)),
     ])
+}
+
+/// Text colour for a chip: dark ink on bright chips, light on dark ones.
+pub fn chip_ink(color: Color) -> Color {
+    if super::theme::luminance(color) > 0.2 {
+        INK
+    } else {
+        super::theme::TEXT
+    }
 }
 
 /// 3×5 glyphs, one row per byte, bit 2 = left pixel. Lowercase draws as

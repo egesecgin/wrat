@@ -29,10 +29,7 @@ impl LogoColors {
     /// Random-but-tasteful: pick two hues at a pleasant distance, high
     /// saturation, terminal-friendly lightness. Seeded once per launch.
     pub fn random() -> LogoColors {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
-            .unwrap_or(42);
+        let seed = crate::ui::viz::fresh_seed() as u64;
         let h1 = (seed % 360) as f32;
         let h2 = (h1 + 80.0 + ((seed >> 8) % 140) as f32) % 360.0;
         LogoColors {

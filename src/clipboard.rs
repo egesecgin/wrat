@@ -25,6 +25,11 @@ pub fn copy(text: &str) -> Result<(), String> {
         .map_err(|e| format!("clipboard error: {e}"))
 }
 
+/// What's on the clipboard now, if it is text.
+pub fn read() -> Option<String> {
+    arboard::Clipboard::new().ok()?.get_text().ok()
+}
+
 #[cfg(target_os = "linux")]
 fn pipe_to(bin: &str, args: &[&str], text: &str) -> bool {
     let Ok(mut child) = std::process::Command::new(bin)

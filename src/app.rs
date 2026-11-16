@@ -1,6 +1,10 @@
+mod look;
+mod polish_ui;
+pub use polish_ui::{polish_trial_text, PolishUi};
+
 use crate::audio::{self, Capture};
 use crate::config::Config;
-use crate::dsp::Spectro;
+use crate::scene::Scene;
 use crate::engine::{self, Job, ModelStatus};
 use crate::onboard::{self, Combo, HotkeyPhase, InputKind, Onboard, Step};
 use crate::{clipboard, history, service, ui};
@@ -16,8 +20,61 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(33);
-const SILENT_SYSTEM_AUDIO: &str = "system audio is pure silence: nothing playing, or the terminal \
-     needs System Settings → Privacy & Security → Screen & System Audio Recording";
+const SYSTEM_WAITING: &str = "waiting for system audio: if macOS is asking, click Allow for Wrat Audio";
+const SYSTEM_SILENT: &str = if cfg!(target_os = "macos") {
+    "system audio is pure silence: nothing playing, or Wrat Audio isn't allowed yet (press g for the setting)"
+} else {
+    "system audio is pure silence: is anything playing?"
+};
+
+fn is_system_notice(e: &Option<String>) -> bool {
+    matches!(e.as_deref(), Some(SYSTEM_WAITING) | Some(SYSTEM_SILENT))
+}
+
+/// Roll a new look for surprise mode, never the view or colours already showing.
+fn surprise(cfg: &mut Config) {
+    let seed = ui::viz::fresh_seed();
+    let views = VizMode::ALL.len();
+    let pos = |name: &str| VizMode::ALL.iter().position(|m| m.name() == name).unwrap_or(0);
+    let pick = |salt: u32, last: usize| ui::viz::pick_new(ui::viz::fresh_seed() ^ salt, views, last);
+    cfg.viz = VizMode::ALL[pick(seed, pos(&cfg.viz))].name().to_string();
+    cfg.viz2 = VizMode::ALL[pick(seed.rotate_left(11), pos(&cfg.viz2))].name().to_string();
+    let themes = ui::theme::PALETTES.len();
+    let t = ui::viz::pick_new(seed >> 7, themes, ui::theme::palette_index(&cfg.theme));
+    cfg.theme = ui::theme::PALETTES[t].name.to_string();
+}
+
+/// A little synthetic signal for previews: voiced syllables for the first
+/// graph, something busier and steadier (music-ish) for the second.
+fn demo_voice(buf: &mut VecDeque<f32>, tick: u32, pane: usize) -> f32 {
+    let t0 = tick as f32 * TICK.as_secs_f32();
+    const N: usize = 533; // one tick at 16 kHz
+    let mut peak = 0.0f32;
+    for i in 0..N {
+        let t = t0 + i as f32 / 16_000.0;
+        let s = if pane == 0 {
+            let syllable = ((t * 5.1).sin() * 0.5 + 0.5).powi(2);
+            let phrase = if (t % 5.0) < 3.6 { 1.0 } else { 0.03 };
+            let pitch = 140.0 + 30.0 * (t * 0.7).sin();
+            let voice: f32 = (1..7)
+                .map(|h| (std::f32::consts::TAU * pitch * h as f32 * t).sin() / h as f32)
+                .sum();
+            voice * syllable * phrase * 0.42
+        } else {
+            let beat = (1.0 - (t * 2.0).fract()).powi(3);
+            let bass = (std::f32::consts::TAU * 70.0 * t).sin() * beat;
+            let pad = (std::f32::consts::TAU * 330.0 * t).sin() * 0.18
+                + (std::f32::consts::TAU * 880.0 * t).sin() * 0.1 * (t * 0.9).sin().abs();
+            (bass + pad) * 0.55
+        };
+        peak = peak.max(s.abs());
+        if buf.len() >= audio::VIZ_SAMPLES {
+            buf.pop_front();
+        }
+        buf.push_back(s);
+    }
+    peak.min(1.0)
+}
 const MIN_RECORDING_SECS: f32 = 0.4;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,6 +88,10 @@ pub enum Screen {
     Settings,
     History,
     Onboard,
+    /// Pick how the record screen looks, with a live preview.
+    Look,
+    /// Transcript clean-up: AI backend, style, instructions, dictionary.
+    Polish,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -89,6 +150,15 @@ impl VizMode {
             .unwrap_or(VizMode::Waterfall)
     }
 
+    /// View for the second graph: bars unless one was chosen, so a fresh
+    /// mic + system take shows two different things side by side.
+    pub fn from_second(name: &str) -> VizMode {
+        Self::ALL
+            .into_iter()
+            .find(|m| m.name() == name)
+            .unwrap_or(VizMode::Bars)
+    }
+
     pub fn next(self) -> Self {
         let i = Self::ALL.iter().position(|m| *m == self).unwrap_or(0);
         Self::ALL[(i + 1) % Self::ALL.len()]
@@ -104,13 +174,28 @@ pub enum Hit {
     SettingsRow { panel: usize, row: usize },
     /// Hover/click a row in the current onboarding list.
     OnboardRow(usize),
-    /// The visualizer area on the record screen.
-    Viz,
+    /// A graph on the record screen.
+    Viz(usize),
+    /// A row on the look screen.
+    LookRow(usize),
+    /// A row on the clean-up screen.
+    PolishRow(usize),
     /// An entry in the open right-click dropdown.
     DropdownItem(usize),
     /// A row in the history list.
     HistoryRow(usize),
 }
+
+/// What a transcription job learned besides its result.
+#[derive(Default)]
+struct JobNote {
+    raw: Option<String>,
+    warning: Option<String>,
+}
+
+/// Progress of the job in flight, for the transcribing screen.
+pub const STAGE_TRANSCRIBING: u8 = 0;
+pub const STAGE_POLISHING: u8 = 1;
 
 /// A randomly-chosen exit animation in flight.
 pub struct ExitAnim {
@@ -175,8 +260,9 @@ pub struct SettingsState {
 }
 
 // source, language, quit-after-copy, keep, viz, theme, surprise, done-anim,
-// hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk
-pub const OPTION_COUNT: usize = 12;
+// hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk,
+// hotkey (voice command), auto-paste, look, clean-up
+pub const OPTION_COUNT: usize = 16;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -228,15 +314,10 @@ pub struct App {
     pub cfg: Config,
     pub capture: Option<Capture>,
     pub capture_error: Option<String>,
-    pub spectro: Spectro,
-    pub scope_buf: Vec<f32>,
-    /// Smoothed log-frequency bands + falling peak caps (bars/ridge food).
-    pub bands: Vec<f32>,
-    pub band_peaks: Vec<f32>,
-    /// Recent band snapshots, oldest first (ridge visualizer).
-    pub ridge: VecDeque<Vec<f32>>,
-    /// Older waveform snapshots for the rings ghost trails.
-    pub ring_ghosts: VecDeque<Vec<f32>>,
+    /// One set of graphs per track: mic and system get their own.
+    pub scenes: [Scene; 2],
+    /// Which graph `v` and clicks act on when two are showing.
+    pub pane: usize,
     /// Clickable regions from the last draw.
     pub hits: Vec<(Rect, Hit)>,
     /// Settings: which cloud provider a key is being typed for, plus buffer.
@@ -251,9 +332,7 @@ pub struct App {
     pub hotkey_typing: bool,
     pub screen: Screen,
     pub return_to: Screen,
-    pub viz_mode: VizMode,
-    pub level: f32,
-    pub peak_hold: f32,
+    pub viz_modes: [VizMode; 2],
     pub rec_seconds: f32,
     pub transcript: Option<String>,
     pub error: Option<String>,
@@ -274,7 +353,8 @@ pub struct App {
     /// Playing the "done" animation before settling into the idle badge.
     pub finishing: Option<FinishAnim>,
     should_quit: bool,
-    ridge_tick: u32,
+    ticks: u32,
+    take_started_tick: u32,
     /// Launched by the global hotkey: watch for toggle presses, sparkle out.
     hotkey_mode: bool,
     /// When set, an exit animation is playing; quit when it finishes.
@@ -291,15 +371,26 @@ pub struct App {
     batch: Vec<String>,
     /// Last time the selection moved anywhere, drives the flash animation.
     pulse: Option<Instant>,
-    /// Screen-space smoothed duo traces (256 columns each), kills flicker.
-    pub duo_a: Vec<f32>,
-    pub duo_b: Vec<f32>,
-    /// Unsmoothed bands from the latest FFT column (ridge front line).
-    pub bands_raw: Vec<f32>,
-    /// Matrix-rain columns: (head position 0..1+, speed).
-    pub rain: Vec<(f32, f32)>,
-    /// Particle swarm: (x, y, vx, vy, hue) in 0..1 space.
-    pub swarm: Vec<(f32, f32, f32, f32, f32)>,
+    /// Fake voices for previews when there's no live signal to show.
+    demo: [VecDeque<f32>; 2],
+    /// Look screen: selected row, and the preview's "two sources" toggle.
+    pub look_sel: usize,
+    pub look_both: bool,
+    /// Look screen: a done animation playing inside the preview.
+    pub look_finish: Option<FinishAnim>,
+    /// The finish effect that played last, so "random" never repeats it.
+    last_finish: Option<ui::viz::FinishFx>,
+    /// Clean-up screen state.
+    pub polish_ui: PolishUi,
+    /// Raw transcript and progress of the job in flight.
+    job_note: Arc<Mutex<JobNote>>,
+    pub job_stage: Arc<std::sync::atomic::AtomicU8>,
+    /// Raw (uncleaned) version of the current transcript, `u` brings it back.
+    pub raw_transcript: Option<String>,
+    /// A problem with clean-up or pasting that didn't cost the transcript.
+    pub soft_warning: Option<String>,
+    /// Modifier keys seen while capturing a hotkey.
+    capture_mods: u64,
     /// The launch script could not place the window on the secondary display
     /// (Terminal lacks the Accessibility grant), show how to fix it.
     pub accessibility_hint: bool,
@@ -315,23 +406,16 @@ pub struct App {
     /// Recording source pinned by the hotkey that started this take, which
     /// overrides the `source` setting until a plain hotkey tap clears it.
     source_override: Option<String>,
+    /// This take is a spoken instruction for the selected text, not dictation.
+    command_take: bool,
 }
 
 impl App {
     pub fn new(mut cfg: Config, quick: bool, setup: bool) -> App {
-        // Surprise mode: a fresh look every launch (in-memory only, the
-        // next launch rolls again).
         if cfg.randomize {
-            let seed = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos())
-                .unwrap_or(1);
-            cfg.viz = VizMode::ALL[seed as usize % VizMode::ALL.len()]
-                .name()
-                .to_string();
-            cfg.theme = ui::theme::PALETTES[(seed >> 8) as usize % ui::theme::PALETTES.len()]
-                .name
-                .to_string();
+            surprise(&mut cfg);
+            // Saved so the next launch can avoid repeating this one.
+            cfg.save();
         }
         if cfg.engine.is_empty() || !engine::ENGINES.contains(&cfg.engine.as_str()) {
             cfg.engine = pick_default_engine(&cfg);
@@ -339,8 +423,9 @@ impl App {
 
         // A source-pinning hotkey leaves its choice here before launching us,
         // and it has to be read before the mic opens.
-        let source_override = crate::daemon::take_pending_source()
-            .filter(|s| crate::config::SOURCES.contains(&s.as_str()));
+        let pending = crate::daemon::take_pending_source();
+        let command_take = pending.as_deref() == Some("command");
+        let source_override = pending.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
 
         // Claim the instance pidfile for *any* window, however it was started.
         // Only the --hotkey path used to, so a window opened from Wrat.app or
@@ -367,24 +452,20 @@ impl App {
                 Err(e) => (None, Some(e)),
             }
         };
-        let sample_rate = capture.as_ref().map(|c| c.sample_rate).unwrap_or(16_000);
+        let rates = capture.as_ref().map(|c| c.rates).unwrap_or([16_000; 2]);
 
         let mut settings = SettingsState::empty();
         settings.refresh(&cfg);
         let engine_missing = engine::available(&cfg.engine, cfg.api_key_for(&cfg.engine).as_deref()).err();
 
-        let viz_mode = VizMode::from_name(&cfg.viz);
+        let viz_modes = [VizMode::from_name(&cfg.viz), VizMode::from_second(&cfg.viz2)];
         let accessibility_hint = needs_accessibility();
         App {
             cfg,
             capture,
             capture_error,
-            spectro: Spectro::new(sample_rate),
-            scope_buf: Vec::new(),
-            bands: vec![0.0; 64],
-            band_peaks: vec![0.0; 64],
-            ridge: VecDeque::new(),
-            ring_ghosts: VecDeque::new(),
+            scenes: [Scene::new(rates[0]), Scene::new(rates[1])],
+            pane: 0,
             hits: Vec::new(),
             key_input_engine: None,
             key_input: String::new(),
@@ -393,9 +474,7 @@ impl App {
             hotkey_typing: false,
             screen: if setup { Screen::Onboard } else { Screen::Record },
             return_to: Screen::Record,
-            viz_mode,
-            level: 0.0,
-            peak_hold: 0.0,
+            viz_modes,
             rec_seconds: 0.0,
             transcript: None,
             error: None,
@@ -413,7 +492,8 @@ impl App {
             finish_at: None,
             finishing: None,
             should_quit: false,
-            ridge_tick: 0,
+            ticks: 0,
+            take_started_tick: 0,
             hotkey_mode: false,
             exiting: None,
             logo: ui::logo::LogoColors::random(),
@@ -422,16 +502,23 @@ impl App {
             current_file: None,
             batch: Vec::new(),
             pulse: None,
-            duo_a: vec![0.0; 256],
-            duo_b: vec![0.0; 256],
-            bands_raw: vec![0.0; 64],
-            rain: Vec::new(),
-            swarm: Vec::new(),
+            demo: [VecDeque::new(), VecDeque::new()],
+            look_sel: 0,
+            look_both: false,
+            look_finish: None,
+            last_finish: None,
+            polish_ui: PolishUi::default(),
+            job_note: Arc::new(Mutex::new(JobNote::default())),
+            job_stage: Arc::new(std::sync::atomic::AtomicU8::new(0)),
+            raw_transcript: None,
+            soft_warning: None,
+            capture_mods: 0,
             accessibility_hint,
             history: Vec::new(),
             history_sel: 0,
             history_return: Screen::Record,
             source_override,
+            command_take,
             quick,
         }
     }
@@ -476,7 +563,7 @@ impl App {
     /// Direct `q` presses stay instant.
     fn begin_exit(&mut self) {
         if self.exiting.is_none() {
-            let seed = fresh_seed(7);
+            let seed = ui::viz::fresh_seed();
             self.exiting = Some(ExitAnim {
                 started: Instant::now(),
                 fx: ui::viz::ExitFx::random(seed),
@@ -497,6 +584,20 @@ impl App {
         }
     }
 
+    /// Hand the text to the app the take started from, off the UI thread (it
+    /// waits for the focus switch).
+    fn paste_back(&mut self) {
+        let Some(app) = crate::paste::front_app() else { return };
+        let note = self.job_note.clone();
+        std::thread::spawn(move || {
+            if let Err(e) = crate::paste::paste_into(&app) {
+                if let Ok(mut n) = note.lock() {
+                    n.warning = Some(e);
+                }
+            }
+        });
+    }
+
     /// The recording kept for this take, if keep-recordings is on and one was
     /// actually written: the m4a, or the wav when there was no encoder.
     fn kept_recording(&self) -> Option<PathBuf> {
@@ -509,14 +610,60 @@ impl App {
     /// Start the "copied" animation. `finish_anim` in the config names one
     /// effect, or (the default, and anything unknown) rolls a random one.
     fn begin_finish(&mut self) {
-        let seed = fresh_seed(3);
+        self.finishing = Some(self.roll_finish());
+    }
+
+    fn roll_finish(&mut self) -> FinishAnim {
+        let seed = ui::viz::fresh_seed();
         let fx = ui::viz::FinishFx::from_name(&self.cfg.finish_anim)
-            .unwrap_or_else(|| ui::viz::FinishFx::random(seed));
-        self.finishing = Some(FinishAnim {
+            .unwrap_or_else(|| ui::viz::FinishFx::random(seed, self.last_finish));
+        self.last_finish = Some(fx);
+        FinishAnim {
             started: Instant::now(),
             fx,
             seed,
-        });
+        }
+    }
+
+    /// True when two graphs are on screen.
+    pub fn two_panes(&self) -> bool {
+        self.capture.as_ref().map(|c| c.labels.len() == 2).unwrap_or(false)
+            || (self.look_both && self.previewing())
+    }
+
+    /// Display label of a graph.
+    pub fn pane_label(&self, pane: usize) -> &'static str {
+        self.capture
+            .as_ref()
+            .and_then(|c| c.labels.get(pane).copied())
+            .unwrap_or(if pane == 0 { "mic" } else { "system" })
+    }
+
+    /// The look screen (in settings or the intro) is showing.
+    pub fn previewing(&self) -> bool {
+        self.screen == Screen::Look
+            || self.onboard.as_ref().map(|o| o.step == Step::Look).unwrap_or(false)
+    }
+
+    /// Show a new view on one graph.
+    fn set_view(&mut self, pane: usize, mode: VizMode) {
+        self.viz_modes[pane] = mode;
+        if pane == 0 {
+            self.cfg.viz = mode.name().to_string();
+        } else {
+            self.cfg.viz2 = mode.name().to_string();
+        }
+    }
+
+    /// Surprise mode: every new take gets a new view and colours. wrat stays
+    /// resident behind the hotkey, so "every launch" alone would almost never
+    /// change anything.
+    fn reroll_surprise(&mut self) {
+        if self.cfg.randomize {
+            surprise(&mut self.cfg);
+            self.viz_modes = [VizMode::from_name(&self.cfg.viz), VizMode::from_second(&self.cfg.viz2)];
+            self.cfg.save();
+        }
     }
 
     /// Queue media files (CLI args or drag-and-drop) and start the batch.
@@ -560,6 +707,7 @@ impl App {
                         model,
                         language,
                         api_key,
+                        hint: None,
                     },
                 );
                 if crate::media::is_temp_conversion(&path, &prepared) {
@@ -576,13 +724,30 @@ impl App {
 
     pub fn run(&mut self, terminal: &mut DefaultTerminal) -> std::io::Result<Option<String>> {
         let mut last_tick = Instant::now();
+        let mut last_draw: Option<Instant> = None;
+        let mut dirty = true;
         loop {
-            terminal.draw(|f| ui::draw(f, self))?;
+            // Drawing is what costs: every changed cell is terminal output the
+            // GPU has to render. Physics stay at 30 Hz, drawing follows the
+            // chosen rate (full speed during one-shot animations), and input
+            // always redraws so it never feels laggy.
+            let animating = self.finishing.is_some() || self.exiting.is_some() || self.look_finish.is_some();
+            let budget = if animating {
+                TICK
+            } else {
+                Duration::from_millis(1000 / self.cfg.look.fps.clamp(10, 60) as u64)
+            };
+            if dirty || last_draw.map(|t| t.elapsed() >= budget).unwrap_or(true) {
+                terminal.draw(|f| ui::draw(f, self))?;
+                last_draw = Some(Instant::now());
+                dirty = false;
+            }
 
             self.poll_background();
 
             let timeout = TICK.saturating_sub(last_tick.elapsed());
             if event::poll(timeout)? {
+                dirty = true;
                 match event::read()? {
                     Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),
                     Event::Mouse(m) => self.on_mouse(m),
@@ -609,6 +774,7 @@ impl App {
                     crate::daemon::Signal::Toggle(source) => {
                         // A source-pinning hotkey wins over the setting for as
                         // long as you keep using it; a plain tap clears it.
+                        self.command_take = source.as_deref() == Some("command");
                         self.source_override =
                             source.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
                         // Every tap also pulls the window back to the front, it
@@ -680,188 +846,69 @@ impl App {
     }
 
     fn tick(&mut self) {
+        self.ticks = self.ticks.wrapping_add(1);
+        self.poll_hotkey_capture();
+        let mut live = 0;
         if let Some(cap) = &self.capture {
+            live = cap.labels.len();
             if let Some(e) = cap.error() {
                 self.capture_error = Some(e);
             }
-            // Pure digital silence from the system side for a few seconds:
-            // say so, because the alternative is a transcript of nothing and
-            // no idea why. Cleared as soon as a single real sample arrives.
-            let silent = cap.desktop_silent() && cap.seconds() > 4.0;
-            if silent && self.capture_error.is_none() {
-                self.capture_error = Some(SILENT_SYSTEM_AUDIO.into());
-            } else if !silent && self.capture_error.as_deref() == Some(SILENT_SYSTEM_AUDIO) {
-                self.capture_error = None;
+            let seconds = cap.seconds();
+            // The system side has its own failure modes, none of which raise
+            // an error. Say what is going on; each clears itself.
+            let notice = match cap.system_state() {
+                audio::SystemState::Waiting if self.ticks_since_take() > 45 => Some(SYSTEM_WAITING),
+                audio::SystemState::Silent if self.ticks_since_take() > 120 => Some(SYSTEM_SILENT),
+                _ => None,
+            };
+            match notice {
+                Some(n) if self.capture_error.is_none() || is_system_notice(&self.capture_error) => {
+                    self.capture_error = Some(n.into());
+                }
+                None if is_system_notice(&self.capture_error) => self.capture_error = None,
+                _ => {}
             }
-            self.rec_seconds = cap.seconds();
+            self.rec_seconds = seconds;
             let raw = cap.level();
-            self.level = raw.max(self.level * 0.82);
-            self.peak_hold = raw.max(self.peak_hold * 0.985);
-            if let Ok(viz) = cap.shared.viz.lock() {
-                self.spectro.push(&viz);
-                self.scope_buf.clear();
-                self.scope_buf.extend(viz.iter().copied());
-            }
-
-            // Band smoothing: fast attack, slow decay; peak caps fall with
-            // "gravity", this is what makes bars/ridge feel alive.
-            if let Some(col) = self.spectro.cols.back() {
-                let fresh = crate::dsp::bands(col, self.bands.len(), self.spectro.sample_rate);
-                for (i, v) in fresh.iter().enumerate() {
-                    let cur = self.bands[i];
-                    self.bands[i] = if *v > cur {
-                        cur + (v - cur) * 0.55
-                    } else {
-                        cur * 0.86
-                    };
-                    self.band_peaks[i] = (self.band_peaks[i] - 0.015).max(self.bands[i]);
-                }
-                self.bands_raw = fresh;
-            }
-            // Ridge history: a fresh (unsmoothed) line every tick, snappy.
-            self.ridge_tick = self.ridge_tick.wrapping_add(1);
-            self.ridge.push_back(self.bands_raw.clone());
-            while self.ridge.len() > 26 {
-                self.ridge.pop_front();
-            }
-            // Ring ghosts: snapshot every ~5 ticks, keep 4 for the spin trail.
-            if self.ridge_tick.is_multiple_of(5) && !self.scope_buf.is_empty() {
-                // Only keep what paint_ring actually draws (it takes the last
-                // 1024 samples): cloning the whole 8192-sample viz buffer here
-                // was ~200 KB/s of pointless allocation churn.
-                let take = 1024.min(self.scope_buf.len());
-                self.ring_ghosts
-                    .push_back(self.scope_buf[self.scope_buf.len() - take..].to_vec());
-                while self.ring_ghosts.len() > 4 {
-                    self.ring_ghosts.pop_front();
+            for (i, scene) in self.scenes.iter_mut().enumerate().take(live) {
+                let track = &cap.shared.tracks[i];
+                if let Ok(viz) = track.viz.lock() {
+                    scene.feed(&viz, track.level());
                 }
             }
-
-            // Duo traces: resample the triggered window into fixed screen
-            // columns and exponentially smooth, solid lines, no flicker.
-            if !self.scope_buf.is_empty() {
-                let take = 2400.min(self.scope_buf.len());
-                let region = &self.scope_buf[self.scope_buf.len() - take..];
-                let offset = crate::dsp::trigger_offset(region);
-                let slice = &region[offset..];
-                let n = slice.len().max(1);
-                let quarter = n / 4;
-                let cols = self.duo_a.len();
-                for c in 0..cols {
-                    let i = c * n / cols;
-                    let a = slice[i.min(n - 1)];
-                    let b = -slice[(i + quarter) % n] * 0.9;
-                    self.duo_a[c] = self.duo_a[c] * 0.55 + a * 0.45;
-                    self.duo_b[c] = self.duo_b[c] * 0.55 + b * 0.45;
-                }
-            }
-
-            // Matrix rain: 128 virtual columns; band energy feeds drop speed,
-            // loudness spawns new drops.
-            if self.rain.is_empty() {
-                self.rain = (0..128)
-                    .map(|i| {
-                        (
-                            crate::ui::viz_noise(i as u16, 71, 1) * 1.5,
-                            0.004 + crate::ui::viz_noise(i as u16, 73, 1) * 0.02,
-                        )
-                    })
-                    .collect();
-            }
-            let nb = self.bands.len();
-            for (i, (pos, speed)) in self.rain.iter_mut().enumerate() {
-                let band = self.bands[i * nb / 128];
-                *pos += *speed + band * 0.06 + raw * 0.01;
-                if *pos > 1.3 {
-                    *pos = -0.1 - crate::ui::viz_noise(i as u16, 79, self.ridge_tick) * 0.3;
-                    *speed = 0.004 + crate::ui::viz_noise(i as u16, 83, self.ridge_tick) * 0.02;
-                }
-            }
-
-            // Particle swarm. The first version pulled everything toward the
-            // centre, so it always settled into one tight ring and stayed
-            // there. Now each particle keeps its own orbit radius and angular
-            // speed, drifts through a slow curl-noise field, and gets thrown
-            // outward by your voice, it never reaches equilibrium.
-            if self.swarm.is_empty() {
-                self.swarm = (0..200)
-                    .map(|i| {
-                        let a = crate::ui::viz_noise(i as u16, 91, 1) * std::f32::consts::TAU;
-                        let r = 0.04 + crate::ui::viz_noise(i as u16, 93, 1) * 0.10;
-                        (
-                            0.5 + a.cos() * r * 0.5,
-                            0.5 + a.sin() * r,
-                            0.0,
-                            0.0,
-                            crate::ui::viz_noise(i as u16, 97, 1),
-                        )
-                    })
-                    .collect();
-            }
-            let t = self.ridge_tick as f32 * 0.033;
-            // Everything the cloud does is scaled by how loud you are: in
-            // silence it holds a small calm knot near the middle, and voice is
-            // what throws it open. `raw` is the instantaneous level (the kick),
-            // `self.level` the smoothed one (the sustained swell).
-            let burst = raw * raw * 0.012;
-            let breathe = 1.0 + (t * 0.37).sin() * 0.05 + self.level * 1.2;
-            for (i, p) in self.swarm.iter_mut().enumerate() {
-                let seed = i as u16;
-                // Per-particle orbit: its own home radius and spin direction,
-                // so the cloud has depth instead of collapsing to one circle.
-                // Radii stay small, the swarm sits in the middle of the panel
-                // instead of sprawling into the corners.
-                let home = 0.045 + crate::ui::viz_noise(seed, 111, 1) * 0.105;
-                let spin = if crate::ui::viz_noise(seed, 113, 1) > 0.5 { 1.0 } else { -1.0 };
-                let speed = 0.6 + crate::ui::viz_noise(seed, 117, 1) * 1.8;
-
-                let (dx, dy) = (p.0 - 0.5, p.1 - 0.5);
-                let dist = (dx * dx + dy * dy).sqrt().max(0.001);
-                // Radial spring toward this particle's own orbit (not a point),
-                // so particles hover at different distances. The pull stiffens
-                // as they stray, which is what keeps the cloud centered.
-                let want = home * breathe;
-                let radial = (want - dist) * (0.014 + (dist - want).max(0.0) * 0.09);
-                // Tangential motion keeps them circling instead of falling in.
-                // This term is undamped in aggregate, so it dominates how fast
-                // the cloud looks, which is why it is almost all level: barely
-                // a drift in silence, a real swirl when you speak.
-                let tangential = (0.0001 + self.level * 0.0014) * speed * spin;
-                // Slow swirling noise field: the "playful" wander, also mostly
-                // voice-driven so silence stays still.
-                let wander = 0.00006 + self.level * 0.0020;
-                let n1 = crate::ui::viz_noise(seed, 121, (t * 1.7) as u32) - 0.5;
-                let n2 = crate::ui::viz_noise(seed, 127, (t * 1.9) as u32 + 7) - 0.5;
-
-                p.2 += dx / dist * (radial + burst) - dy / dist * tangential + n1 * wander;
-                p.3 += dy / dist * (radial + burst) + dx / dist * tangential + n2 * wander;
-                // Light damping, enough to stay smooth, not enough to settle.
-                p.2 *= 0.972;
-                p.3 *= 0.972;
-                p.0 += p.2;
-                p.1 += p.3;
-                // Soft walls: bounce instead of respawning, so the cloud keeps
-                // its history and never blinks out all at once.
-                if p.0 < 0.08 || p.0 > 0.92 {
-                    p.0 = p.0.clamp(0.08, 0.92);
-                    p.2 = -p.2 * 0.7;
-                }
-                if p.1 < 0.06 || p.1 > 0.94 {
-                    p.1 = p.1.clamp(0.06, 0.94);
-                    p.3 = -p.3 * 0.7;
-                }
-                // Hue drifts with speed so fast particles read hotter.
-                p.4 = (p.4 * 0.96 + (p.2 * p.2 + p.3 * p.3).sqrt() * 6.0).min(1.0);
-            }
-
             if let Some(ob) = &mut self.onboard {
                 if ob.step == Step::Mic && raw > 0.15 {
                     ob.mic_ok = true;
                 }
             }
         }
+        // Previews always move, even with no mic and nothing to hear.
+        if self.previewing() {
+            let wanted = if self.look_both { 2 } else { 1 };
+            for pane in live..wanted {
+                let level = demo_voice(&mut self.demo[pane], self.ticks, pane);
+                self.scenes[pane].feed(&self.demo[pane], level);
+            }
+        }
+        self.polish_default_model();
+        // A paste that failed after the fact reports back through the job note.
+        if let Ok(mut n) = self.job_note.lock() {
+            if self.job_rx.is_none() && n.warning.is_some() {
+                self.soft_warning = n.warning.take();
+            }
+        }
+        if let Some(anim) = &self.look_finish {
+            if anim.started.elapsed() >= Duration::from_millis(ui::viz::FINISH_MS) {
+                self.look_finish = None;
+            }
+        }
         #[cfg(target_os = "macos")]
         self.keep_visible();
+    }
+
+    fn ticks_since_take(&self) -> u32 {
+        self.ticks.wrapping_sub(self.take_started_tick)
     }
 
     fn poll_background(&mut self) {
@@ -916,12 +963,11 @@ impl App {
                             // macOS system-audio permission rather than actual
                             // silence: Apple's tap yields zeroes when it isn't
                             // granted, with no error anywhere.
-                            self.error = Some(if self.cfg.source() != "mic"
+                            self.error = Some(if self.source_name() != "mic"
                                 && cfg!(target_os = "macos")
                             {
-                                "nothing was captured. Enable System Settings > Privacy & \
-                                 Security > Screen & System Audio Recording for your terminal, \
-                                 then record again"
+                                "nothing was captured. Allow Wrat Audio under System Settings > \
+                                 Privacy & Security > System Audio Recording, then record again"
                                     .to_string()
                             } else {
                                 "no speech detected".to_string()
@@ -929,10 +975,20 @@ impl App {
                         }
                         Ok(text) => {
                             self.error = None;
+                            if let Ok(mut n) = self.job_note.lock() {
+                                self.raw_transcript = n.raw.take();
+                                self.soft_warning = n.warning.take();
+                            }
                             match clipboard::copy(&text) {
-                                Ok(()) => self.copied_at = Some(Instant::now()),
+                                Ok(()) => {
+                                    self.copied_at = Some(Instant::now());
+                                    if self.cfg.auto_paste || self.command_take {
+                                        self.paste_back();
+                                    }
+                                }
                                 Err(e) => self.error = Some(e),
                             }
+                            self.command_take = false;
                             // Log to history; keep the audio path only when the
                             // recording is being kept (otherwise it's deleted).
                             let audio = self
@@ -1034,6 +1090,14 @@ impl App {
             Screen::Tucked => self.key_tucked(key.code),
             Screen::History => self.key_history(key.code),
             Screen::Onboard => self.key_onboard(key),
+            Screen::Look => {
+                if !self.key_look(key.code) {
+                    self.look_finish = None;
+                    self.look_both = false;
+                    self.screen = self.return_to;
+                }
+            }
+            Screen::Polish => self.key_polish(key.code),
         }
     }
 
@@ -1160,7 +1224,18 @@ impl App {
                     self.history_sel = row;
                     self.key_history(KeyCode::Enter);
                 }
-                Some(Hit::Viz) => self.key_record(KeyCode::Char('v')),
+                Some(Hit::Viz(pane)) => {
+                    self.pane = pane;
+                    self.key_record(KeyCode::Char('v'));
+                }
+                Some(Hit::LookRow(row)) => {
+                    self.look_sel = row;
+                    self.look_adjust(1);
+                }
+                Some(Hit::PolishRow(row)) => {
+                    self.polish_ui.sel = row;
+                    self.polish_apply();
+                }
                 None => {}
             },
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -1200,10 +1275,14 @@ impl App {
             KeyCode::Enter | KeyCode::Char(' ') => self.stop_and_transcribe(),
             KeyCode::Esc | KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('v') => {
-                self.viz_mode = self.viz_mode.next();
-                self.cfg.viz = self.viz_mode.name().to_string();
+                let pane = if self.two_panes() { self.pane } else { 0 };
+                self.set_view(pane, self.viz_modes[pane].next());
                 self.cfg.save();
             }
+            // Two graphs: tab picks which one `v` changes.
+            KeyCode::Tab if self.two_panes() => self.pane = 1 - self.pane,
+            KeyCode::Char('l') => self.open_look(Screen::Record),
+            KeyCode::Char('g') => crate::paste::open_audio_permission(),
             KeyCode::Char('t') => {
                 let n = ui::theme::PALETTES.len();
                 let i = ui::theme::palette_index(&self.cfg.theme);
@@ -1236,6 +1315,17 @@ impl App {
                     if clipboard::copy(text).is_ok() {
                         self.copied_at = Some(Instant::now());
                     }
+                }
+            }
+            // Swap between the cleaned-up text and exactly what was said.
+            KeyCode::Char('u') => {
+                if let Some(raw) = self.raw_transcript.take() {
+                    self.raw_transcript = self.transcript.take();
+                    if clipboard::copy(&raw).is_ok() {
+                        self.copied_at = Some(Instant::now());
+                    }
+                    self.transcript = Some(raw);
+                    self.finish_at = None;
                 }
             }
             _ => {}
@@ -1353,7 +1443,7 @@ impl App {
         if self.screen != Screen::Record || self.capture.is_none() {
             return;
         }
-        if !self.ridge_tick.is_multiple_of(60) {
+        if !self.ticks.is_multiple_of(60) {
             return;
         }
         let _ = std::process::Command::new("osascript")
@@ -1559,11 +1649,53 @@ impl App {
         }
     }
 
+    /// While capturing a hotkey, also watch the keyboard directly. Terminals
+    /// can't report modifier-only combos like ctrl+shift (or anything with cmd),
+    /// the OS can: press them together, let go, and that's the hotkey.
+    fn poll_hotkey_capture(&mut self) {
+        const DIRTY: u64 = 1 << 63;
+        let intro = self.onboard.as_ref().is_some_and(|ob| {
+            ob.step == Step::Hotkey && ob.hotkey_phase == HotkeyPhase::Capture
+        });
+        if !self.hotkey_capture && !intro {
+            self.capture_mods = 0;
+            return;
+        }
+        let Some(now) = crate::daemon::held_modifiers() else { return };
+        if now != 0 {
+            self.capture_mods |= now;
+            // A real key in the mix means a normal shortcut: the terminal may
+            // have swallowed it (cmd+k), but it isn't a modifier-only combo.
+            if crate::daemon::other_key_held() {
+                self.capture_mods |= DIRTY;
+            }
+            return;
+        }
+        let seen = std::mem::take(&mut self.capture_mods);
+        if seen & DIRTY != 0 || seen.count_ones() < 2 {
+            return;
+        }
+        let combo = crate::daemon::combo_from_mask(seen);
+        if intro {
+            if let Some(ob) = &mut self.onboard {
+                ob.status = format!("captured {}", combo.human());
+                ob.targets = onboard::detect_targets(&combo);
+                ob.combo = Some(combo);
+                ob.sel = 0;
+                ob.hotkey_phase = HotkeyPhase::Target;
+            }
+        } else {
+            self.hotkey_capture = false;
+            self.set_hotkey(combo);
+        }
+    }
+
     /// Name of the hotkey slot being edited, for status lines.
     fn hotkey_slot_label(&self) -> &'static str {
         match self.hotkey_slot {
             1 => "system-audio hotkey",
             2 => "mic+system hotkey",
+            3 => "voice-command hotkey",
             _ => "hotkey",
         }
     }
@@ -1579,6 +1711,7 @@ impl App {
             &mut self.cfg.hotkey,
             &mut self.cfg.hotkey_desktop,
             &mut self.cfg.hotkey_both,
+            &mut self.cfg.hotkey_command,
         ] {
             if slot.as_deref() == Some(text.as_str()) {
                 *slot = None;
@@ -1587,6 +1720,7 @@ impl App {
         match self.hotkey_slot {
             1 => self.cfg.hotkey_desktop = Some(text),
             2 => self.cfg.hotkey_both = Some(text),
+            3 => self.cfg.hotkey_command = Some(text),
             _ => self.cfg.hotkey = Some(text),
         }
         let what = self.hotkey_slot_label();
@@ -1611,6 +1745,7 @@ impl App {
         match self.hotkey_slot {
             1 => self.cfg.hotkey_desktop = None,
             2 => self.cfg.hotkey_both = None,
+            3 => self.cfg.hotkey_command = None,
             _ => {
                 self.settings.status =
                     "the main hotkey can be changed but not removed".into();
@@ -1643,8 +1778,7 @@ impl App {
                 };
             }
             4 => {
-                self.viz_mode = VizMode::from_name(value);
-                self.cfg.viz = value.to_string();
+                self.set_view(0, VizMode::from_name(value));
             }
             5 => self.cfg.theme = value.to_string(),
             7 => self.cfg.finish_anim = value.to_string(),
@@ -1721,15 +1855,9 @@ impl App {
                         // record a silent BlackHole forever.
                         self.settings.status = match self.cfg.source() {
                             "mic" => "recording your microphone".into(),
-                            s => match audio::desktop_source_label(self.cfg.desktop_device.as_deref()) {
-                                (label, Some(audio::DesktopVia::Tap)) if cfg!(target_os = "macos") => {
-                                    format!("{s}: {label}, macOS asks once for system audio recording")
-                                }
-                                (label, Some(audio::DesktopVia::Loopback)) => {
-                                    format!("{s}: {label}, hears only what you route into it")
-                                }
-                                (label, Some(_)) => format!("{s}: {label}"),
-                                (why, None) => format!("{s}: {why}"),
+                            s => match audio::system_label(self.cfg.desktop_device.as_deref()) {
+                                Ok(label) => format!("{s}: {label}"),
+                                Err(why) => format!("{s}: {why}"),
                             },
                         };
                         self.restart_capture_in_place();
@@ -1738,8 +1866,7 @@ impl App {
                     2 => self.cfg.quit_after_copy = !self.cfg.quit_after_copy,
                     3 => self.cfg.keep_recordings = !self.cfg.keep_recordings,
                     4 => {
-                        self.viz_mode = self.viz_mode.next();
-                        self.cfg.viz = self.viz_mode.name().to_string();
+                        self.set_view(0, self.viz_modes[0].next());
                     }
                     5 => {
                         let n = ui::theme::PALETTES.len();
@@ -1757,9 +1884,25 @@ impl App {
                         self.settings.status = format!("done animation: {}", self.cfg.finish_anim);
                     }
                     11 => self.cfg.push_to_talk = Some(!self.cfg.push_to_talk()),
-                    // 8 main, 9 system audio, 10 mic+system
+                    13 => {
+                        self.cfg.auto_paste = !self.cfg.auto_paste;
+                        self.settings.status = if self.cfg.auto_paste {
+                            crate::paste::setup_hint().to_string()
+                        } else {
+                            "transcripts wait in the clipboard".to_string()
+                        };
+                    }
+                    14 => {
+                        self.open_look(Screen::Settings);
+                        return;
+                    }
+                    15 => {
+                        self.open_polish();
+                        return;
+                    }
+                    // 8 main, 9 system audio, 10 mic+system, 12 voice command
                     slot => {
-                        self.hotkey_slot = slot.saturating_sub(8);
+                        self.hotkey_slot = if slot == 12 { 3 } else { slot.saturating_sub(8) };
                         self.hotkey_capture = true;
                         self.settings.status = format!(
                             "press the new {} now (needs ctrl/alt) · t types one · x removes it · esc cancels",
@@ -1948,13 +2091,27 @@ impl App {
                 }
                 KeyCode::Char('q') => self.should_quit = true,
                 KeyCode::Enter => {
-                    ob.step = Step::Hotkey;
-                    ob.hotkey_phase = HotkeyPhase::Capture;
+                    ob.step = Step::Look;
                     ob.sel = 0;
                     ob.status.clear();
+                    self.look_sel = 0;
                 }
                 _ => {}
             },
+            Step::Look => {
+                if !self.key_look(key.code) {
+                    self.look_both = false;
+                    self.look_finish = None;
+                    let ob = self.onboard.as_mut().unwrap();
+                    if key.code == KeyCode::Esc {
+                        ob.step = Step::Mic;
+                    } else {
+                        ob.step = Step::Hotkey;
+                        ob.hotkey_phase = HotkeyPhase::Capture;
+                    }
+                    ob.sel = 0;
+                }
+            }
             Step::Hotkey => self.key_onboard_hotkey(key),
             Step::Done => {
                 if key.code == KeyCode::Enter {
@@ -2117,8 +2274,10 @@ impl App {
             self.cfg.desktop_device.as_deref(),
         ) {
             Ok(cap) => {
-                self.spectro.reset(cap.sample_rate);
+                self.scenes[0].reset(cap.rates[0]);
+                self.scenes[1].reset(cap.rates[1]);
                 self.capture = Some(cap);
+                self.take_started_tick = self.ticks;
                 self.capture_error = self.capture.as_ref().and_then(|c| c.warning.clone());
             }
             Err(e) => self.capture_error = Some(e),
@@ -2175,6 +2334,10 @@ impl App {
     }
 
     fn restart_recording(&mut self) {
+        // Coming back from a finished take: a new one, a new surprise.
+        if self.capture.is_none() {
+            self.reroll_surprise();
+        }
         #[cfg(target_os = "macos")]
         self.raise_window();
         self.finish_at = None;
@@ -2195,9 +2358,10 @@ impl App {
             self.cfg.desktop_device.as_deref(),
         ) {
             Ok(cap) => {
-                self.spectro.reset(cap.sample_rate);
-                self.scope_buf.clear();
+                self.scenes[0].reset(cap.rates[0]);
+                self.scenes[1].reset(cap.rates[1]);
                 self.capture = Some(cap);
+                self.take_started_tick = self.ticks;
                 self.capture_error = self.capture.as_ref().and_then(|c| c.warning.clone());
             }
             Err(e) => self.capture_error = Some(e),
@@ -2226,6 +2390,8 @@ impl App {
             return;
         }
         self.rec_seconds = seconds;
+        // Whispered takes are quiet takes: lift them before the model hears them.
+        audio::lift_quiet_take(&wav);
 
         // Kept recordings are archived as m4a, roughly a fifth the size of
         // the WAV for speech, and a format every cloud engine accepts as-is.
@@ -2245,6 +2411,16 @@ impl App {
         let language = self.cfg.language.clone();
         let api_key = self.cfg.api_key_for(&self.cfg.engine);
         let engine_id = self.cfg.engine.clone();
+        let front = crate::paste::front_app();
+        let setup = crate::polish::Setup::from_cfg(&self.cfg, front.as_deref());
+        let command = self.command_take;
+        let hint = crate::polish::vocabulary();
+        let note = self.job_note.clone();
+        let stage = self.job_stage.clone();
+        stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
+        if let Ok(mut n) = note.lock() {
+            *n = JobNote::default();
+        }
         let (tx, rx): (Sender<Result<String, String>>, _) = mpsc::channel();
         std::thread::spawn(move || {
             // Archive first: transcoding to m4a shrinks speech ~5x, and the
@@ -2276,6 +2452,7 @@ impl App {
                         model,
                         language,
                         api_key,
+                        hint,
                     };
                     let out = engine::transcribe(&engine_id, &job);
                     if crate::media::is_temp_conversion(&source, &prepared) {
@@ -2285,6 +2462,25 @@ impl App {
                 }
                 Err(e) => Err(e),
             };
+            // A failed clean-up keeps the plain transcript: it's what you said,
+            // and the note says why it wasn't polished.
+            let result = result.and_then(|raw| {
+                if raw.trim().is_empty() {
+                    return Ok(raw);
+                }
+                stage.store(STAGE_POLISHING, Ordering::Relaxed);
+                if command {
+                    let app = front.as_deref().ok_or("voice commands start from the app you're editing in")?;
+                    let selection = crate::paste::copy_selection(app)?;
+                    return crate::polish::command(&raw, &selection, &setup);
+                }
+                let (text, warning) = crate::polish::run(&raw, &setup);
+                if let Ok(mut n) = note.lock() {
+                    n.warning = warning;
+                    n.raw = (text != raw).then_some(raw);
+                }
+                Ok(text)
+            });
             let _ = tx.send(result);
         });
         self.job_rx = Some(rx);
@@ -2351,15 +2547,6 @@ fn accessibility_granted() -> bool {
 #[cfg(not(target_os = "macos"))]
 fn accessibility_granted() -> bool {
     true // no such permission elsewhere; the marker is macOS-only anyway
-}
-
-/// Clock-derived seed for the one-shot animations. Nanoseconds are plenty of
-/// entropy for "look different every time" and cost no dependency.
-fn fresh_seed(fallback: u32) -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(fallback)
 }
 
 /// Fresh working file for a new recording. Audio streams here live; on stop

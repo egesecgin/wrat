@@ -1,6 +1,5 @@
-//! Shared pixel-art source for the WRAT monogram. `ui::logo` renders this in
-//! the terminal (random gradient every launch); `macapp` rasterizes the same
-//! grid to a fixed-color PNG for the macOS app icon. One shape, two outputs.
+//! Pixel-art source for the interlocked WRAT monogram that `ui::logo` renders
+//! in the terminal, with a random gradient every launch.
 
 pub const LOGO_GRID: [&str; 15] = [
     "www.........rrrrrrrrraaaaaattttttttt",
@@ -20,4 +19,3 @@ pub const LOGO_GRID: [&str; 15] = [
     "wwwwwwwwwwwwrrr...rrraaa......ttt...",
 ];
 
-pub const LOGO_COLS: usize = 36;

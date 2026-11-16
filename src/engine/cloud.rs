@@ -142,6 +142,10 @@ pub fn transcribe(id: &str, job: &Job) -> Result<String, String> {
             if let Some(lang) = &job.language {
                 fields.push(("language", lang.clone()));
             }
+            // Mistral rejects fields it doesn't know.
+            if let (Some(hint), true) = (&job.hint, p.id != "mistral") {
+                fields.push(("prompt", hint.clone()));
+            }
             let (body, content_type) = multipart(&fields, "file", &filename, mime, &audio);
             let resp = ureq::post(p.url)
                 .set("Authorization", &format!("Bearer {key}"))

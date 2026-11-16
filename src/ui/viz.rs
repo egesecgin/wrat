@@ -12,7 +12,7 @@
 //!   warp, starfield accelerating with your voice
 //!   scope, classic triggered oscilloscope
 
-use crate::app::App;
+use crate::scene::Scene;
 use crate::dsp::trigger_offset;
 use crate::ui::theme::{self, Palette};
 
@@ -22,7 +22,6 @@ use ratatui::symbols;
 use ratatui::widgets::canvas::{Canvas, Context, Line as CLine, Points};
 use ratatui::widgets::{Axis, Block, Chart, Dataset, GraphType};
 use ratatui::Frame;
-use std::cell::{Cell, RefCell};
 
 pub const PARTIALS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 /// Density ramp, empty → solid. Used by the cell-grid visualizers.
@@ -30,18 +29,17 @@ const SHADE: [char; 5] = [' ', '░', '▒', '▓', '█'];
 
 // ── bars ────────────────────────────────────────────────────────────────────
 
-pub fn draw_bars(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
+pub fn draw_bars(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
     let buf = f.buffer_mut();
     let w = area.width as usize;
     let h = area.height as usize;
-    if w == 0 || h == 0 || app.bands.is_empty() {
+    if w == 0 || h == 0 || s.bands.is_empty() {
         return;
     }
-    let n = app.bands.len();
+    let n = s.bands.len();
     for x in 0..w {
-        let band = app.bands[(x * n) / w];
-        let peak = app.band_peaks[(x * n) / w];
+        let band = s.bands[(x * n) / w];
+        let peak = s.band_peaks[(x * n) / w];
         let height = band * h as f32;
         let peak_row = ((peak * h as f32) as usize).min(h.saturating_sub(1));
         for y in 0..h {
@@ -69,12 +67,11 @@ pub fn draw_bars(f: &mut Frame, area: Rect, app: &App) {
 
 // ── ridge (pseudo-3D) ───────────────────────────────────────────────────────
 
-pub fn draw_ridge(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
+pub fn draw_ridge(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
     if area.width < 4 || area.height < 4 {
         return;
     }
-    let depth = app.ridge.len();
+    let depth = s.ridge.len();
     let canvas = Canvas::default()
         .marker(symbols::Marker::Braille)
         .x_bounds([0.0, 100.0])
@@ -83,13 +80,13 @@ pub fn draw_ridge(f: &mut Frame, area: Rect, app: &App) {
             // Back-to-front: older lines sit higher and dimmer, new line hot.
             // Loudness pushes the whole terrain up, the ridge jumps with
             // your voice instead of politely rippling.
-            let boost = 1.0 + app.level as f64 * 2.2;
-            for (i, line) in app.ridge.iter().enumerate() {
+            let boost = 1.0 + s.level as f64 * 2.2;
+            for (i, line) in s.ridge.iter().enumerate() {
                 let age = (depth - 1 - i) as f64; // 0 = newest
                 let base = 8.0 + age * (80.0 / depth.max(1) as f64);
                 let amp = 46.0 * boost * (1.0 - age / (depth as f64 * 1.6));
                 let freshness = 1.0 - age as f32 / depth.max(1) as f32;
-                let color = pal.heat((freshness * (0.75 + app.level * 0.5)).min(1.0));
+                let color = pal.heat((freshness * (0.75 + s.level * 0.5)).min(1.0));
                 // Perspective pinch: older rows are slightly narrower.
                 let inset = age * (14.0 / depth.max(1) as f64);
                 let n = line.len();
@@ -115,18 +112,17 @@ pub fn draw_ridge(f: &mut Frame, area: Rect, app: &App) {
 
 // ── rings (polar scope) ─────────────────────────────────────────────────────
 
-pub fn draw_rings(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
+pub fn draw_rings(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
     if area.width < 8 || area.height < 4 {
         return;
     }
     // Terminal cells are ~2:1, widen x bounds so circles look round.
     let aspect = 2.0;
-    let level = app.level as f64;
+    let level = s.level as f64;
     // The disc spins (faster when loud) and wobbles its tilt like a coin
     // settling on a table, flat 2D primitives, honest 3D feel.
     let t = crate::ui::anim_t() as f64;
-    let spin = t * (0.6 + level * 5.0);
+    let spin = s.spin as f64;
     let tilt = 0.62 + 0.3 * (t * 0.55).sin();
     let canvas = Canvas::default()
         .marker(symbols::Marker::Braille)
@@ -135,8 +131,8 @@ pub fn draw_rings(f: &mut Frame, area: Rect, app: &App) {
         .paint(move |ctx: &mut Context| {
             // Ghost rings: older snapshots lag behind in the spin, a trail
             // of the disc's recent past.
-            for (gi, snap) in app.ring_ghosts.iter().enumerate() {
-                let lag = (app.ring_ghosts.len() - gi) as f64;
+            for (gi, snap) in s.ring_ghosts.iter().enumerate() {
+                let lag = (s.ring_ghosts.len() - gi) as f64;
                 let fade = 0.22 + 0.16 * gi as f32;
                 paint_ring(
                     ctx,
@@ -153,7 +149,7 @@ pub fn draw_rings(f: &mut Frame, area: Rect, app: &App) {
             // level, so speech visibly swells the whole figure.
             paint_ring(
                 ctx,
-                &app.scope_buf,
+                &s.scope_buf,
                 26.0 + level * 14.0,
                 14.0 + level * 22.0,
                 pal,
@@ -170,7 +166,7 @@ pub fn draw_rings(f: &mut Frame, area: Rect, app: &App) {
             }
             ctx.draw(&Points {
                 coords: &pts,
-                color: pal.heat(0.55 + app.level * 0.4),
+                color: pal.heat(0.55 + s.level * 0.4),
             });
         });
     f.render_widget(canvas, area);
@@ -221,17 +217,16 @@ fn paint_ring(
 /// Two waveform traces braiding around a dotted center axis. The traces are
 /// pre-smoothed in screen space (App::duo_a / duo_b, EMA over frames) and
 /// drawn as connected line segments, steady curves instead of dancing dots.
-pub fn draw_duo(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
+pub fn draw_duo(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
     if area.width < 8 || area.height < 4 {
         return;
     }
-    let n = app.duo_a.len();
+    let n = s.duo_a.len();
     let bound = {
-        let peak = app
+        let peak = s
             .duo_a
             .iter()
-            .chain(app.duo_b.iter())
+            .chain(s.duo_b.iter())
             .fold(0.0f32, |m, v| m.max(v.abs()));
         peak.clamp(0.08, 1.0) as f64 * 1.25
     };
@@ -248,7 +243,7 @@ pub fn draw_duo(f: &mut Frame, area: Rect, app: &App) {
                 coords: &axis,
                 color: theme::PANEL,
             });
-            for (trace, tone) in [(&app.duo_b, 0.5f32), (&app.duo_a, 0.9f32)] {
+            for (trace, tone) in [(&s.duo_b, 0.5f32), (&s.duo_a, 0.9f32)] {
                 let color = pal.heat(tone);
                 for i in 1..n {
                     ctx.draw(&CLine {
@@ -269,19 +264,18 @@ pub fn draw_duo(f: &mut Frame, area: Rect, app: &App) {
 /// X = the signal, Y = the signal a fixed delay later, the scope-tui
 /// vectorscope idea for a mono mic. The whole figure slowly rotates and its
 /// size follows loudness, giving it a spun-in-space feel.
-pub fn draw_lissa(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
+pub fn draw_lissa(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
     if area.width < 8 || area.height < 4 {
         return;
     }
-    let n = app.duo_a.len();
-    let rot = crate::ui::anim_t() * (0.35 + app.level * 2.0);
+    let n = s.duo_a.len();
+    let rot = s.twirl;
     let (sr, cr) = (rot.sin() as f64, rot.cos() as f64);
     let gain = {
-        let peak = app.duo_a.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let peak = s.duo_a.iter().fold(0.0f32, |m, v| m.max(v.abs()));
         1.0 / peak.clamp(0.1, 1.0) as f64
     };
-    let scale = 0.75 + app.level as f64 * 0.5;
+    let scale = 0.75 + s.level as f64 * 0.5;
     let aspect = 2.0;
     let canvas = Canvas::default()
         .marker(symbols::Marker::Braille)
@@ -291,8 +285,8 @@ pub fn draw_lissa(f: &mut Frame, area: Rect, app: &App) {
             let delay = n / 3;
             let mut prev: Option<(f64, f64)> = None;
             for i in 0..n {
-                let x0 = app.duo_a[i] as f64 * gain * scale;
-                let y0 = app.duo_a[(i + delay) % n] as f64 * gain * scale;
+                let x0 = s.duo_a[i] as f64 * gain * scale;
+                let y0 = s.duo_a[(i + delay) % n] as f64 * gain * scale;
                 // rotate the plane
                 let x = (x0 * cr - y0 * sr) * aspect;
                 let y = x0 * sr + y0 * cr;
@@ -319,19 +313,18 @@ const RAIN_GLYPHS: [char; 16] = [
 
 /// Digital rain whose speed and glow follow the spectrum: drops in busy
 /// frequency bands fall faster and burn brighter.
-pub fn draw_matrix(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
+pub fn draw_matrix(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
     let buf = f.buffer_mut();
     let w = area.width as usize;
     let h = area.height as usize;
-    if w == 0 || h == 0 || app.rain.is_empty() {
+    if w == 0 || h == 0 || s.rain.is_empty() {
         return;
     }
     let tick = crate::ui::anim_t();
     for x in 0..w {
-        let (pos, _) = app.rain[x * app.rain.len() / w];
+        let (pos, _) = s.rain[x * s.rain.len() / w];
         let head = pos * h as f32;
-        let band = app.bands[x * app.bands.len() / w];
+        let band = s.bands[x * s.bands.len() / w];
         let tail = 4 + (band * 10.0) as i32;
         for d in 0..tail {
             let y = head as i32 - d;
@@ -359,9 +352,8 @@ pub fn draw_matrix(f: &mut Frame, area: Rect, app: &App) {
 
 /// A cloud of particles orbiting the center; every burst of voice kicks them
 /// outward and they swirl back home. Braille-rendered with size-by-velocity.
-pub fn draw_swarm(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
-    if area.width < 8 || area.height < 4 || app.swarm.is_empty() {
+pub fn draw_swarm(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
+    if area.width < 8 || area.height < 4 || s.swarm.is_empty() {
         return;
     }
     let aspect = 2.0;
@@ -371,7 +363,7 @@ pub fn draw_swarm(f: &mut Frame, area: Rect, app: &App) {
         .y_bounds([0.0, 1.0])
         .paint(move |ctx: &mut Context| {
             // faint center pulse ring
-            let r = 0.03 + app.level as f64 * 0.12;
+            let r = 0.03 + s.level as f64 * 0.12;
             let mut ring = Vec::with_capacity(24);
             for k in 0..24 {
                 let a = k as f64 / 24.0 * std::f64::consts::TAU;
@@ -379,9 +371,9 @@ pub fn draw_swarm(f: &mut Frame, area: Rect, app: &App) {
             }
             ctx.draw(&Points {
                 coords: &ring,
-                color: pal.heat(0.3 + app.level * 0.3),
+                color: pal.heat(0.3 + s.level * 0.3),
             });
-            for p in app.swarm.iter() {
+            for p in s.swarm.iter() {
                 let speed = (p.2 * p.2 + p.3 * p.3).sqrt();
                 let heat = (0.35 + p.4 * 0.25 + speed * 28.0).min(1.0);
                 let pt = [(p.0 as f64 * aspect, 1.0 - p.1 as f64)];
@@ -406,127 +398,156 @@ pub fn draw_swarm(f: &mut Frame, area: Rect, app: &App) {
 
 // ── flame (doom fire fed by the spectrum) ───────────────────────────────────
 
-thread_local! {
-    /// (cols, rows, heat). Rows are twice the cell height, each cell draws two
-    /// vertical pixels with a half block. Lives here rather than in `App`
-    /// because it only ever needs the draw area, which `App` doesn't know.
-    static FIRE: RefCell<(usize, usize, Vec<f32>)> = const { RefCell::new((0, 0, Vec::new())) };
+/// How many colour steps the grid views use. Fewer steps means more cells stay
+/// exactly the same from one frame to the next, and an unchanged cell is one
+/// the terminal doesn't have to redraw.
+const LEVELS: usize = 16;
+
+fn ramp(pal: &Palette, floor: f32) -> [ratatui::style::Color; LEVELS] {
+    std::array::from_fn(|i| pal.heat(floor + (1.0 - floor) * i as f32 / (LEVELS - 1) as f32))
 }
 
 /// The classic Doom fire: the bottom row is seeded with band energy, heat
 /// creeps upward with a random sideways stagger and cools as it goes, so loud
 /// frequencies throw tall tongues of flame where their bars would be.
-pub fn draw_flame(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
+///
+/// The simulation runs at 15 Hz whatever the frame rate is, in a grid the draw
+/// just reads back. A flame looks right at that speed, and it is half the
+/// repainting; dark cells are left blank instead of painted black.
+pub fn draw_flame(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
     let (w, h) = (area.width as usize, area.height as usize);
-    if w == 0 || h == 0 || app.bands.is_empty() {
+    if w == 0 || h == 0 || s.bands.is_empty() {
         return;
     }
-    let salt = (crate::ui::anim_t() * 60.0) as u32;
-    FIRE.with(|state| {
-        let mut state = state.borrow_mut();
-        if state.0 != w || state.1 != h * 2 {
-            *state = (w, h * 2, vec![0.0; w * h * 2]);
-        }
-        let (gw, gh) = (state.0, state.1);
-        let grid = &mut state.2;
-
-        // Seed the hearth from the spectrum, with a floor so it never dies.
-        let nb = app.bands.len();
+    let mut grid = s.fire.borrow_mut();
+    let grid = &mut *grid;
+    if grid.w != w || grid.h != h * 2 {
+        grid.w = w;
+        grid.h = h * 2;
+        grid.heat = vec![0.0; w * h * 2];
+        grid.tick = u32::MAX;
+    }
+    let (gw, gh) = (grid.w, grid.h);
+    let step = s.ridge_tick / 2;
+    if grid.tick != step {
+        grid.tick = step;
+        let nb = s.bands.len();
         for x in 0..gw {
-            let band = app.bands[x * nb / gw];
-            grid[(gh - 1) * gw + x] = (0.34 + band * 1.7 + app.level * 0.5).min(1.7);
+            let band = s.bands[x * nb / gw];
+            grid.heat[(gh - 1) * gw + x] = (0.34 + band * 1.7 + s.level * 0.5).min(1.7);
         }
         // Louder voice = slower cooling = taller flames. Scaled by grid height
-        // so a tall window doesn't just get a taller fire, it gets the same
-        // fire at more resolution.
-        let cool = (0.045 * 40.0 / gh as f32) / (1.0 + app.level * 2.5);
+        // so a tall window gets the same fire at more resolution. Doubled
+        // against the old 30 Hz rate, since it now steps half as often.
+        let cool = (0.09 * 40.0 / gh as f32) / (1.0 + s.level * 2.5);
         for y in 1..gh {
             for x in 0..gw {
-                let src = grid[y * gw + x];
-                let r = cell_noise(x as u16, y as u16, salt);
+                let src = grid.heat[y * gw + x];
+                let r = cell_noise(x as u16, y as u16, step);
                 let dx = (r * 3.0) as i32 - 1;
                 let nx = (x as i32 + dx).clamp(0, gw as i32 - 1) as usize;
-                grid[(y - 1) * gw + nx] = (src - cool * (0.35 + r)).max(0.0);
+                grid.heat[(y - 1) * gw + nx] = (src - cool * (0.35 + r)).max(0.0);
             }
         }
-
-        let buf = f.buffer_mut();
-        for y in 0..h {
-            for x in 0..w {
-                let up = grid[(y * 2) * gw + x].min(1.0);
-                let lo = grid[(y * 2 + 1) * gw + x].min(1.0);
-                let Some(cell) = buf.cell_mut((area.x + x as u16, area.y + y as u16)) else {
-                    continue;
-                };
+    }
+    let colors = ramp(pal, 0.08);
+    let level = |v: f32| ((v.min(1.0) * (LEVELS - 1) as f32) as usize).min(LEVELS - 1);
+    let buf = f.buffer_mut();
+    for y in 0..h {
+        for x in 0..w {
+            let up = level(grid.heat[(y * 2) * gw + x]);
+            let lo = level(grid.heat[(y * 2 + 1) * gw + x]);
+            if up == 0 && lo == 0 {
+                continue;
+            }
+            let Some(cell) = buf.cell_mut((area.x + x as u16, area.y + y as u16)) else {
+                continue;
+            };
+            if up == lo {
+                cell.set_char('█');
+                cell.set_fg(colors[up]);
+            } else {
                 cell.set_char('▀');
-                cell.set_fg(pal.heat(up));
-                cell.set_bg(pal.heat(lo));
+                cell.set_fg(colors[up]);
+                cell.set_bg(colors[lo]);
             }
         }
-    });
+    }
 }
 
 // ── plasma (analytic sine field) ────────────────────────────────────────────
 
-/// Demoscene plasma: four interfering sine fields, one of them radial. The
-/// stirring speed follows loudness and each column's brightness is pushed by
-/// its own frequency band, so the field ripples in time with what you say.
-pub fn draw_plasma(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
+/// Demoscene plasma: four interfering sine fields, one of them radial. Loudness
+/// stirs it and each column glows with its own frequency band, both through
+/// heavily eased values so it swells with your voice instead of strobing.
+///
+/// Recomputed at 15 Hz into a grid of colour steps. Between steps the screen is
+/// identical, and within a step only the cells crossing a step boundary change.
+pub fn draw_plasma(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
     let (cols, rows) = (area.width as usize, area.height as usize);
-    if cols == 0 || rows == 0 || app.bands.is_empty() {
+    if cols == 0 || rows == 0 || s.bands.is_empty() {
         return;
     }
-    let swirl = crate::ui::anim_t() * (0.4 + app.level * 2.2);
-    let nb = app.bands.len();
+    let mut grid = s.plasma.borrow_mut();
+    let grid = &mut *grid;
+    let step = s.ridge_tick / 2;
+    if grid.w != cols || grid.h != rows || grid.data.len() != cols * rows {
+        grid.w = cols;
+        grid.h = rows;
+        grid.data = vec![0; cols * rows];
+        grid.tick = u32::MAX;
+    }
+    if grid.tick != step {
+        grid.tick = step;
+        let swirl = s.swirl;
+        let nb = s.bands_soft.len();
+        let lift = 0.5 + s.level_soft * 0.45;
+        for y in 0..rows {
+            let fy = y as f32 / rows as f32;
+            for x in 0..cols {
+                let fx = x as f32 / cols as f32;
+                let (dx, dy) = (fx - 0.5, (fy - 0.5) * 0.5);
+                let d = (dx * dx + dy * dy).sqrt();
+                let v = (fx * 9.0 + swirl).sin()
+                    + (fy * 7.0 - swirl * 0.8).sin()
+                    + ((fx + fy) * 6.0 + swirl * 1.4).sin()
+                    + (d * 22.0 - swirl * 2.6).sin();
+                let n = (v * 0.125 + 0.5).clamp(0.0, 1.0);
+                let heat = (n * (lift + s.bands_soft[x * nb / cols] * 1.1)).clamp(0.0, 1.0);
+                grid.data[y * cols + x] = (heat * (LEVELS - 1) as f32) as u8;
+            }
+        }
+    }
+    let colors = ramp(pal, 0.2);
     let buf = f.buffer_mut();
     for y in 0..rows {
         for x in 0..cols {
-            let fx = x as f32 / cols as f32;
-            let fy = y as f32 / rows as f32;
-            let (dx, dy) = (fx - 0.5, (fy - 0.5) * 0.5);
-            let d = (dx * dx + dy * dy).sqrt();
-            let v = (fx * 9.0 + swirl).sin()
-                + (fy * 7.0 - swirl * 0.8).sin()
-                + ((fx + fy) * 6.0 + swirl * 1.4).sin()
-                + (d * 22.0 - swirl * 2.6).sin();
-            let n = (v * 0.125 + 0.5).clamp(0.0, 1.0);
-            let band = app.bands[x * nb / cols];
-            let heat = (n * (0.5 + band * 1.2 + app.level * 0.4)).clamp(0.0, 1.0);
-            let Some(cell) = buf.cell_mut((area.x + x as u16, area.y + y as u16)) else {
+            let lvl = grid.data[y * cols + x] as usize;
+            let glyph = SHADE[(lvl * SHADE.len() / LEVELS).min(SHADE.len() - 1)];
+            if glyph == ' ' {
                 continue;
-            };
-            cell.set_char(SHADE[((heat * 4.99) as usize).min(4)]);
-            cell.set_fg(pal.heat(0.2 + heat * 0.8));
+            }
+            if let Some(cell) = buf.cell_mut((area.x + x as u16, area.y + y as u16)) {
+                cell.set_char(glyph);
+                cell.set_fg(colors[lvl]);
+            }
         }
     }
 }
 
 // ── warp (starfield) ────────────────────────────────────────────────────────
 
-thread_local! {
-    /// Distance flown so far; loudness is throttle.
-    static WARP: Cell<f32> = const { Cell::new(0.0) };
-}
-
 const STARS: u32 = 260;
 
 /// Flying into a starfield. Stars stream out of the middle, accelerating as
 /// they near the viewer, and every loud moment shoves the throttle forward so
 /// speech reads as a jump to lightspeed.
-pub fn draw_warp(f: &mut Frame, area: Rect, app: &App) {
-    let pal = app.palette();
+pub fn draw_warp(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
     if area.width < 8 || area.height < 4 {
         return;
     }
-    let level = app.level;
-    // Keep the accumulator small; only its fractional part matters per star.
-    let flown = WARP.with(|c| {
-        let v = (c.get() + 0.004 + level * 0.06) % 1024.0;
-        c.set(v);
-        v
-    });
+    let level = s.level;
+    let flown = s.flown;
     let aspect = 2.0;
     let canvas = Canvas::default()
         .marker(symbols::Marker::Braille)
@@ -546,13 +567,13 @@ pub fn draw_warp(f: &mut Frame, area: Rect, app: &App) {
                 // Streak length grows with speed, that's the warp look.
                 let back = (d - 0.02 - level * 0.09).max(0.0);
                 let r0 = back * back * 1.55;
-                let (c, s) = (ang.cos() as f64, ang.sin() as f64);
+                let (c, sn) = (ang.cos() as f64, ang.sin() as f64);
                 let color = pal.heat(0.15 + d * 0.85);
                 ctx.draw(&CLine {
                     x1: c * r0 as f64 * aspect,
-                    y1: s * r0 as f64,
+                    y1: sn * r0 as f64,
                     x2: c * r as f64 * aspect,
-                    y2: s * r as f64,
+                    y2: sn * r as f64,
                     color,
                 });
             }
@@ -613,8 +634,10 @@ impl FinishFx {
         Self::ALL.into_iter().find(|f| f.name() == name)
     }
 
-    pub fn random(seed: u32) -> FinishFx {
-        Self::ALL[seed as usize % Self::ALL.len()]
+    /// A random effect other than the one that played last.
+    pub fn random(seed: u32, last: Option<FinishFx>) -> FinishFx {
+        let last = last.and_then(|l| Self::ALL.iter().position(|f| *f == l)).unwrap_or(0);
+        Self::ALL[pick_new(seed, Self::ALL.len(), last)]
     }
 }
 
@@ -865,6 +888,34 @@ pub fn cell_noise(x: u16, y: u16, salt: u32) -> f32 {
         ^ salt.wrapping_mul(2_246_822_519);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     ((h >> 8) & 0xffff) as f32 / 65_535.0
+}
+
+/// A well-mixed seed for anything rolled at random. The obvious clock-derived
+/// value is a trap: macOS reports time in whole microseconds, so `subsec_nanos`
+/// is always a multiple of 1000, which makes `seed % 5` always 0 (the same
+/// animation every single time) and `seed % 12` only ever 0, 4 or 8.
+pub fn fresh_seed() -> u32 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    // splitmix64 finalizer over the time, the pid and a call counter.
+    let mut z = nanos
+        ^ ((std::process::id() as u64) << 40)
+        ^ CALLS.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((z ^ (z >> 31)) >> 16) as u32
+}
+
+/// Pick from `0..n`, never `last`: a surprise that repeats doesn't feel like one.
+pub fn pick_new(seed: u32, n: usize, last: usize) -> usize {
+    if n < 2 {
+        return 0;
+    }
+    (last.min(n - 1) + 1 + seed as usize % (n - 1)) % n
 }
 
 /// The exit-animation roster, one is picked at random every time the window
@@ -1124,9 +1175,8 @@ fn draw_wipe(f: &mut Frame, area: Rect, pal: &Palette, progress: f32) {
 
 const SCOPE_WINDOW: usize = 2400;
 
-pub fn draw_scope(f: &mut Frame, area: Rect, app: &App, with_block: bool) {
-    let pal = app.palette();
-    let samples = &app.scope_buf;
+pub fn draw_scope(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette, with_block: bool) {
+    let samples = &s.scope_buf;
     let (pts, y_bound) = if samples.is_empty() {
         (vec![(0.0, 0.0), (SCOPE_WINDOW as f64, 0.0)], 1.0)
     } else {
@@ -1197,6 +1247,69 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Average cells repainted per frame over a talking signal. Every changed
+    /// cell is terminal output the GPU has to render, so this is the number
+    /// that decides whether a view makes the laptop warm.
+    fn repaint(draw: fn(&mut Frame, Rect, &Scene, &Palette)) -> (f32, std::time::Duration) {
+        let mut scene = Scene::new(16_000);
+        let mut samples = std::collections::VecDeque::new();
+        let mut term = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut prev = ratatui::buffer::Buffer::empty(Rect::new(0, 0, 100, 30));
+        let (mut changed, mut time) = (0usize, std::time::Duration::ZERO);
+        const FRAMES: usize = 120;
+        for frame in 0..FRAMES {
+            let t = frame as f32 * 0.033;
+            let env = ((t * 5.1).sin() * 0.5 + 0.5).powi(2);
+            for i in 0..533 {
+                let st = t + i as f32 / 16_000.0;
+                samples.push_back((st * 900.0).sin() * 0.3 * env + (st * 2300.0).sin() * 0.1 * env);
+                if samples.len() > 8192 {
+                    samples.pop_front();
+                }
+            }
+            scene.feed(&samples, env * 0.4);
+            let start = std::time::Instant::now();
+            term.draw(|f| draw(f, f.area(), &scene, &theme::PALETTES[0])).unwrap();
+            time += start.elapsed();
+            let buf = term.backend().buffer().clone();
+            changed += prev.diff(&buf).len();
+            prev = buf;
+        }
+        (changed as f32 / FRAMES as f32, time / FRAMES as u32)
+    }
+
+    #[test]
+    fn heavy_views_stay_cheap() {
+        for (name, draw, budget) in [
+            ("plasma", draw_plasma as fn(&mut Frame, Rect, &Scene, &Palette), 500.0),
+            ("flame", draw_flame, 500.0),
+        ] {
+            let (cells, time) = repaint(draw);
+            println!("{name}: {cells:.0} of 3000 cells per frame, {time:?} per draw");
+            assert!(cells < budget, "{name} repaints {cells:.0} cells per frame");
+        }
+    }
+
+    /// The regression that made "random" always play the same thing: nothing
+    /// about the roll may depend on the clock's low digits.
+    #[test]
+    fn rolls_cover_every_choice_and_never_repeat() {
+        let mut seen = [false; 5];
+        let mut last = None;
+        for _ in 0..200 {
+            let fx = FinishFx::random(fresh_seed(), last);
+            assert!(Some(fx) != last);
+            seen[FinishFx::ALL.iter().position(|f| *f == fx).unwrap()] = true;
+            last = Some(fx);
+        }
+        assert!(seen.iter().all(|s| *s), "some finish effects never came up: {seen:?}");
+        let mut views = [0; 12];
+        for _ in 0..1200 {
+            views[fresh_seed() as usize % 12] += 1;
+        }
+        assert!(views.iter().all(|n| *n > 40), "views are skewed: {views:?}");
     }
 
     #[test]

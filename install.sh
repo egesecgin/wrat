@@ -3,10 +3,10 @@
 # on PATH, and runs the guided setup. Falls back to building from source with
 # cargo when no prebuilt binary matches.
 #
-#   curl -fsSL https://raw.githubusercontent.com/OWNER/wrat/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/ekmekswiss/wrat/main/install.sh | sh
 set -eu
 
-REPO="${WRAT_REPO:-OWNER/wrat}"   # set WRAT_REPO=you/wrat to override
+REPO="${WRAT_REPO:-ekmekswiss/wrat}"   # set WRAT_REPO=you/wrat to override
 BIN_DIR="${WRAT_BIN_DIR:-$HOME/.local/bin}"
 
 say() { printf '\033[38;5;215m▸\033[0m %s\n' "$1"; }
@@ -25,7 +25,7 @@ esac
 mkdir -p "$BIN_DIR"
 installed=""
 
-if [ -n "$target" ] && [ "$REPO" != "OWNER/wrat" ]; then
+if [ -n "$target" ]; then
   url="https://github.com/$REPO/releases/latest/download/wrat-$target.tar.gz"
   say "trying prebuilt binary: $url"
   if curl -fsSL "$url" -o /tmp/wrat.tar.gz 2>/dev/null; then
@@ -44,7 +44,7 @@ if [ -z "$installed" ]; then
     say "building needs ALSA headers (arch: alsa-lib · debian: libasound2-dev)"
   fi
   say "building wrat with cargo (a minute or two)…"
-  if [ "$REPO" = "OWNER/wrat" ] && [ -f Cargo.toml ]; then
+  if [ -f Cargo.toml ] && grep -q '^name = "wrat"' Cargo.toml; then
     cargo install --path . --root "${BIN_DIR%/bin}" --quiet
   else
     cargo install --git "https://github.com/$REPO" --root "${BIN_DIR%/bin}" --quiet

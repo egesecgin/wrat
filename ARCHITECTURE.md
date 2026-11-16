@@ -19,10 +19,12 @@ Three kinds of threads, no async runtime:
 The flow, end to end:
 
 ```
-mic ──► audio callback ──► 16 kHz mono wav on disk
-                    └────► ring buffer ──► fft ──► visualizer
-[stop] ──► archive to m4a ──► engine (local binary or cloud API) ──► text
-      └──► clipboard + history
+mic ───────────────► track 0 ──► 16 kHz mono wav on disk
+system (tap / pipe) ► track 1 ──┘ (mixed in when recording both)
+each track ──► ring buffer ──► fft ──► its own Scene ──► its own graph
+[stop] ──► archive to m4a ──► engine (local binary or cloud API) ──► raw text
+raw text ──► fillers, dictionary, snippets, AI rewrite ──► clipboard + history
+                                                     └──► paste into your app
 ```
 
 ## Modules
@@ -30,8 +32,12 @@ mic ──► audio callback ──► 16 kHz mono wav on disk
 | file | what it does |
 |---|---|
 | `main.rs` | argument parsing (hand-rolled, no clap), terminal setup, subcommands |
-| `app.rs` | all state and input handling; the only place that mutates anything |
-| `audio.rs` | capture, streaming resampler, optional desktop-audio mixing |
+| `app.rs`, `app/` | all state and input handling; the only place that mutates anything |
+| `audio.rs` | capture, tracks, streaming resampler, choosing where system audio comes from |
+| `systap.rs` | macOS: the global audio tap and the helper app that runs it |
+| `scene.rs` | everything one signal needs to be drawn: spectrum, particles, phases |
+| `polish.rs` | transcript clean-up: fillers, dictionary, snippets, AI rewrite |
+| `paste.rs` | putting text back into the app you came from |
 | `dsp.rs` | FFT, spectrogram columns, log-frequency bands, oscilloscope trigger |
 | `engine/` | transcription backends, keyed by id string |
 | `engine/cloud.rs` | one multipart client covering six providers |
@@ -40,16 +46,18 @@ mic ──► audio callback ──► 16 kHz mono wav on disk
 | `config.rs` | settings on disk |
 | `clipboard.rs` | copy, with the Linux daemonizing-helper preference |
 | `onboard.rs` | first-run wizard logic, hotkey targets, terminal launch script |
-| `daemon.rs` | the global-hotkey listener process |
+| `daemon.rs` | the global-hotkey listener process, key-state polling per platform |
 | `service.rs` | install the daemon as a login service per platform |
-| `macapp.rs` | generate a macOS `.app` bundle and its icon |
-| `branding.rs` | the pixel logo grid, shared by the TUI and the app icon |
+| `macapp.rs` | generate the macOS `.app` bundle |
+| `desktop_entry.rs` | the same for Linux (`.desktop`) and Windows (Start menu) |
+| `icon.rs` | the app icon, drawn from geometry per size, and a tiny PNG writer |
+| `branding.rs` | the interlocked pixel logo grid for the TUI |
 | `ui/` | rendering only, takes `&App`, mutates nothing |
 
 `app.rs` is the big one. It's a state machine over `Screen` (record,
-transcribing, result, tucked, settings, history, onboarding) plus the
-per-frame animation state the visualizers read. If it keeps growing, splitting
-the settings and history handling out is the obvious first cut.
+transcribing, result, tucked, settings, history, onboarding, look, clean-up).
+The look and clean-up screens already live in `app/`; if it keeps growing,
+splitting settings and history out the same way is the obvious next cut.
 
 ## Dependencies, and why each one is here
 
@@ -89,9 +97,30 @@ These were all found the hard way.
 - **Carbon hotkey events need Carbon's own event loop.** `CFRunLoopRun()` never
   dispatches them; `RunApplicationEventLoop()` does.
 - **Modifier-only hotkeys (a bare ctrl+shift tap) can't be registered** through
-  the normal API. On macOS wrat polls `CGEventSourceFlagsState` instead, which
-  is a state query and needs no input-monitoring permission, unlike an event
-  tap.
+  the normal API. wrat polls key state instead (`CGEventSourceFlagsState`,
+  `GetAsyncKeyState`, `XQueryKeymap`), which needs no input-monitoring
+  permission, unlike an event tap.
+- **macOS system audio fails silently.** Without the permission a process tap
+  doesn't error, it delivers perfect digital zeros. The permission belongs to
+  the *responsible process*, which for anything run in a terminal is that
+  terminal, and whether you ever see a prompt depends on which terminal it is.
+  So the tap runs in a helper bundle with its own usage string, started through
+  LaunchServices so it is responsible for itself, and sends samples back over a
+  FIFO. A new binary is a new identity to TCC, so the helper is only recopied
+  when `HELPER_VERSION` changes. Creating the tap blocks while the dialog is up.
+- **cpal's own loopback isn't enough on macOS.** It taps one output device, and
+  refuses any device with an input side (it opens that mic instead), which rules
+  out most headsets. Hence a global tap.
+- **`subsec_nanos` on macOS is a multiple of 1000.** So `seed % 5` is always 0.
+  Run anything random through `viz::fresh_seed`.
+- **Phases must be integrated.** `time * speed` jumps by `time * delta` whenever
+  the speed changes, further the longer the app has been open.
+- **Terminal output is the performance budget.** Every changed cell is bytes the
+  terminal's GPU has to render, far more than the math costs. The washy views
+  simulate at 15 Hz into a grid of 16 colour steps; that took plasma from about
+  2100 KB/s of output to about 100.
+- **On macOS a killed process with unread pty output won't finish exiting.** Close
+  the master side in test harnesses, or `waitpid` hangs.
 - **Terminal.app's AppleScript clamps window positions to non-negative
   coordinates**, so restoring onto a display above or left of the main one goes
   through System Events. It also misapplies the first move when the window is
@@ -104,9 +133,12 @@ These were all found the hard way.
 
 ## Testing this thing
 
-There's no unit-test suite; it's an interactive audio app and the interesting
-failures are all integration-shaped. What actually catches regressions:
+`cargo test` covers the logic that has bitten before: animation bounds, random
+rolls, text contrast, filler removal, the piped audio route end to end, and a
+repaint budget for the heavy views. The rest is interactive audio, and those
+failures are integration-shaped. What actually catches them:
 
+- `wrat audio-check` on the real machine;
 - drive the binary through a pty with a real window size, script keypresses,
   and assert on the rendered output;
 - transcribe a known file end to end and check the clipboard;
