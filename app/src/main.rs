@@ -192,6 +192,7 @@ fn run() {
                 tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
                 tray::Pick::Open => open_main(),
                 tray::Pick::Quit => {
+                    wrat_core::daemon::clear_app();
                     let _ = menu_tx.send(Cmd::Quit);
                     main_quit.quit();
                 }
@@ -205,7 +206,52 @@ fn run() {
         });
     }
     sync();
+
+    // Presses the terminal app's daemon heard on our behalf.
+    wrat_core::daemon::mark_app();
+    {
+        let tx = tx.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(30));
+            for fired in wrat_core::daemon::take_app_signals() {
+                if tx.send(Cmd::Fired(fired)).is_err() {
+                    return;
+                }
+            }
+        });
+    }
+
+    // `WRAT_DEMO_TAKE=6`: the real app, with its windows and menu-bar item,
+    // records system audio for that many seconds by itself, says on stderr
+    // what happened, and quits. For checking a build without touching a key.
+    if let Some(seconds) = std::env::var("WRAT_DEMO_TAKE").ok().and_then(|s| s.parse::<u64>().ok()) {
+        let (tx, shown, overlay, main) = (tx.clone(), shown.clone(), overlay.clone(), main.clone());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            let _ = tx.send(Cmd::Toggle(Some("desktop")));
+            std::thread::sleep(Duration::from_secs(seconds));
+            let visible = shown.lock().map(|s| s.visible).unwrap_or(false);
+            eprintln!("demo: capsule {:?}, shown {visible}, failure {:?}", overlay.availability(), overlay.failure());
+            let _ = tx.send(Cmd::Toggle(None));
+            for _ in 0..600 {
+                std::thread::sleep(Duration::from_millis(100));
+                if !shown.lock().map(|s| s.active).unwrap_or(false) {
+                    break;
+                }
+            }
+            let (said_tx, said) = mpsc::channel();
+            main.update(move |s: &mut Studio, _| {
+                let _ = said_tx.send((s.status.last.clone(), s.status.warning.clone(), s.note.clone(), s.keep.len()));
+            });
+            if let Ok((last, warning, note, kept)) = said.recv_timeout(Duration::from_secs(5)) {
+                eprintln!("demo: transcript {last:?}, warning {warning:?}, note {note:?}, menu-bar item {}", if kept > 0 { "installed" } else { "missing" });
+            }
+            let _ = tx.send(Cmd::Quit);
+            main.quit();
+        });
+    }
     app.run();
+    wrat_core::daemon::clear_app();
 }
 
 /// `wrat-app --check [seconds]`: one whole take with no window at all. Records
@@ -369,6 +415,16 @@ fn main() {
     }
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("wrat-app {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    // Used by bundle.sh: the app icon is drawn by wrat-core, not shipped.
+    #[cfg(target_os = "macos")]
+    if let Some(i) = args.iter().position(|a| a == "--write-icon") {
+        let out = args.get(i + 1).cloned().unwrap_or_else(|| "AppIcon.icns".into());
+        if let Err(e) = wrat_core::macapp::write_icon(std::path::Path::new(&out)) {
+            eprintln!("wrat-app: {e}");
+            std::process::exit(1);
+        }
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--check") {

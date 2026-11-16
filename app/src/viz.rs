@@ -261,10 +261,10 @@ fn wave(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
 }
 
 /// Band level to bar height. The bands are decibels mapped onto 0..1, where a
-/// speaking voice lives between about 0.35 and 0.8; stretch that to the full
+/// speaking voice lives between about 0.3 and 0.8; stretch that to the full
 /// height so normal speech fills the view and room noise stays flat.
 fn shape(band: f32) -> f32 {
-    ((band - 0.3) / 0.5).clamp(0.0, 1.0).powf(1.25)
+    ((band - 0.2) / 0.56).clamp(0.0, 1.0).powf(1.2)
 }
 
 /// The spectrum as mirrored rounded bars, low notes on the left.
@@ -490,7 +490,7 @@ mod tests {
 
     #[test]
     fn every_view_draws_something_and_stays_in_bounds() {
-        let s = demo_signal(2.4);
+        let s = demo_signal(2.6);
         for (id, _) in VIEWS {
             for (w, h, scale) in [(340usize, 56usize, 2.0f32), (97, 23, 1.0), (1, 1, 1.0), (1400, 300, 2.0)] {
                 let rgba = render(id, &s, palette(), w, h, scale);

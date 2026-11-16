@@ -3,6 +3,21 @@
 A map of the codebase for anyone (including future me) who needs to change
 something and wants to know where to look first.
 
+## Three crates
+
+```
+crates/core   wrat-core   everything that isn't drawing
+crates/tui    wrat        the terminal app (ratatui)
+app/          wrat-app    the native app (Rune), its own workspace
+```
+
+Nothing in recording, engines, clean-up, hotkeys or history ever touched the
+terminal, so it all lives in `wrat-core` and the two apps are faces on it. They
+read and write the same config and history, and can run side by side.
+
+`app/` is a separate workspace on purpose: Rune pins a recent toolchain and
+patches winit and wgpu-hal, and none of that should reach the terminal build.
+
 ## The shape of it
 
 Three kinds of threads, no async runtime:
@@ -29,10 +44,32 @@ raw text ──► fillers, dictionary, snippets, AI rewrite ──► clipboard
 
 ## Modules
 
+`crates/tui`:
+
 | file | what it does |
 |---|---|
 | `main.rs` | argument parsing (hand-rolled, no clap), terminal setup, subcommands |
 | `app.rs`, `app/` | all state and input handling; the only place that mutates anything |
+| `ui/` | rendering only, takes `&App`, mutates nothing |
+
+`app/` (the native app):
+
+| file | what it does |
+|---|---|
+| `main.rs` | wiring: the app, the capsule overlay, the menu-bar item, `--check` |
+| `session.rs` | the one thread that records: owns the mic and the take, hears hotkeys and clicks as messages |
+| `viz.rs` | the six views, drawn on the CPU into an RGBA image Rune streams to the GPU |
+| `capsule.rs` | the floating pill, one view per state of a take |
+| `studio.rs` | the main window: dictate, history, look, speech, shortcuts, clean-up |
+| `tray.rs` | menu-bar item (macOS) or tray icon (Windows, Linux) |
+
+`crates/core`:
+
+| file | what it does |
+|---|---|
+| `take.rs` | one finished take: archive, transcribe, clean up. Both apps run exactly this |
+| `hotkeys.rs` | listening for the global hotkeys, in the daemon or inside the app |
+| `palette.rs` | the colour palettes, as plain RGB |
 | `audio.rs` | capture, tracks, streaming resampler, choosing where system audio comes from |
 | `systap.rs` | macOS: the global audio tap and the helper app that runs it |
 | `scene.rs` | everything one signal needs to be drawn: spectrum, particles, phases |
@@ -52,7 +89,6 @@ raw text ──► fillers, dictionary, snippets, AI rewrite ──► clipboard
 | `desktop_entry.rs` | the same for Linux (`.desktop`) and Windows (Start menu) |
 | `icon.rs` | the app icon, drawn from geometry per size, and a tiny PNG writer |
 | `branding.rs` | the interlocked pixel logo grid for the TUI |
-| `ui/` | rendering only, takes `&App`, mutates nothing |
 
 `app.rs` is the big one. It's a state machine over `Screen` (record,
 transcribing, result, tucked, settings, history, onboarding, look, clean-up).
@@ -84,6 +120,23 @@ handed to macOS's own `sips`), any GUI toolkit.
 External tools, looked up at runtime and never required to build:
 `ffmpeg`/`afconvert` for format conversion, `mlx_whisper` or `whisper-cli` for
 local transcription, `sips`/`iconutil` for the macOS icon.
+
+## More than one wrat at a time
+
+A wrat is rarely one process: the window behind the hotkey stays resident, the
+app may be open, a second window may be too, and the daemon sits behind them.
+Three rules keep them from stepping on each other.
+
+- **A save writes only what that process changed.** `Config::save` re-reads the
+  file and lays its own changes over it. Writing the whole struct let a window
+  that had been open since morning put back every setting changed elsewhere,
+  the moment it saved anything (and with "surprise me" on, that is every take).
+  Running windows also follow the file, so a change made in one shows in all.
+- **Hotkey signals go to whoever holds the pidfile**, not to whichever window
+  reads the signal file first.
+- **Only one thing listens for the hotkeys.** While the daemon runs, the app
+  registers nothing; the daemon hands it each press (`daemon::take_app_signals`).
+  Without a daemon the app listens for itself.
 
 ## Platform notes worth knowing before you touch them
 
@@ -127,18 +180,35 @@ These were all found the hard way.
   still on another display, which is why bounds get set twice.
 - **A terminal window cannot float above other applications.** Terminal rejects
   the `floating` property outright; real always-on-top needs a native window.
-  wrat raises its own window on every hotkey tap instead.
+  The terminal app raises its own window on every hotkey tap instead; the
+  native app's capsule is a non-activating panel at status level, which is the
+  real thing.
+- **`lsappinfo info -only bundleid` may print the whole record.** On current
+  macOS it does, with the id on a `bundleID="…"` line. Parse the line, not the
+  output (`paste::parse_bundle_id`).
+- **A native app can paste without switching apps.** Its window never took
+  focus, so cmd+v posted with `CGEventPost` lands in the app you were in. It
+  needs Accessibility for the app bundle, and nothing else.
 - **Pure Wayland has no app-settable global hotkeys**, the compositor owns
   them, so wrat writes a compositor binding rather than running its daemon.
 
 ## Testing this thing
 
 `cargo test` covers the logic that has bitten before: animation bounds, random
-rolls, text contrast, filler removal, the piped audio route end to end, and a
-repaint budget for the heavy views. The rest is interactive audio, and those
+rolls, text contrast, filler removal, config merging, front-app parsing, the
+piped audio route end to end, and a repaint budget for the heavy views. In
+`app/`, `cargo test` draws every view and, with `WRAT_TEST_HOME=1` and `HOME`
+set to a scratch folder, clicks through the window's controls and the shortcut
+recorder on a headless Rune runtime. The rest is interactive audio, and those
 failures are integration-shaped. What actually catches them:
 
 - `wrat audio-check` on the real machine;
+- `wrat-app --check 6`: one whole take with no window, every step printed. With
+  `WRAT_SYSTEM_CMD` set to something that writes speech as f32le mono 16 kHz
+  (`say` and `ffmpeg` will make it), that is a full offline end-to-end test
+  that never opens a microphone;
+- `WRAT_PREVIEW=capsule:recording:medium:wave:magma wrat-app --snap out.png`
+  (a debug build) draws any state of the app to a PNG;
 - drive the binary through a pty with a real window size, script keypresses,
   and assert on the rendered output;
 - transcribe a known file end to end and check the clipboard;

@@ -30,6 +30,30 @@ It's one small binary of about 3 MB. It also happens to be really nice to look a
  ▐enter▌ transcribe  ▐tab▌ pick graph  ▐v▌ its view  ▐l▌ look  ▐h▌ history  ▐q▌ quit
 ```
 
+## Two ways to run it
+
+The same wrat, with two faces. They share one engine room, one settings file and one history, so you can use either, or both.
+
+**In your terminal** (`wrat`). The original: one 3.7 MB binary, twelve visualizers drawn in terminal cells, everything on the keyboard. This is what the rest of this page describes.
+
+**As an app** (`Wrat.app`). No terminal at all: an item in your menu bar, and a small capsule that floats above whatever you're doing while you talk. It never takes focus, so the app you're dictating into stays the app you're typing in, and the text is pasted straight there. Shortcuts are recorded natively, so anything goes: ⌘ combinations, a bare ⌃⇧, or F18 on its own. Built on [Rune](https://github.com/anomalyco/rune).
+
+<p align="center">
+  <img src="docs/shots/capsule-states.png" width="560" alt="the capsule: six views, and what it says when it's done">
+</p>
+<p align="center">
+  <img src="docs/shots/window-home-dark.png" width="400" alt="the main window">
+  <img src="docs/shots/window-look-dark.png" width="400" alt="the look page">
+</p>
+
+```sh
+cd app && ./bundle.sh --install    # builds Wrat.app into ~/Applications
+```
+
+The app needs a newer Rust than the terminal build (`rustup` fetches it by itself, from `app/rust-toolchain.toml`) and a few minutes for its first build. It is about 22 MB and uses about 100 MB of memory, against 3.7 MB and 8 MB for the terminal one: that is the price of a GPU-drawn window. macOS is where it has been run; Windows and Linux are written for but not yet tested.
+
+If the terminal's hotkey daemon is running, it stays in charge of the keys and hands each press to the app while the app is open, so the two never both answer.
+
 ## Why wrat?
 
 Tools like [Wispr Flow](https://wisprflow.ai) showed how good dictation can be: you ramble, and clean writing comes out. But your voice goes through someone's cloud, on a monthly subscription, behind an account.
@@ -76,7 +100,7 @@ curl -fsSL https://raw.githubusercontent.com/ekmekswiss/wrat/main/install.sh | s
 Or with cargo directly:
 
 ```sh
-cargo install --git https://github.com/ekmekswiss/wrat
+cargo install --git https://github.com/ekmekswiss/wrat wrat
 ```
 
 Linux builds need the ALSA headers (`libasound2-dev` on Debian/Ubuntu, `alsa-lib` on Arch).
@@ -114,7 +138,7 @@ Press `l` for **your look**. It's also part of the intro, and in settings. You s
 | **info line, key hints** | hide them for a cleaner screen; the keys still work |
 | **two sources** | mic and system side by side, stacked, or automatic |
 | **done animation** | rings, kaleido, bloom, ripple, spiral, or a different one each time; `p` plays it |
-| **surprise me** | a new view and new colors for every take |
+| **surprise me** | a new view and new colors for every take (picking a view or colors yourself turns it off) |
 | **smoothness** | 30, 20 or 15 fps, gentler on your GPU |
 
 ## Clean-up: from rambling to writing
@@ -241,7 +265,7 @@ Your files stay in `~/Library/Application Support/wrat/` on macOS, `~/.local/sha
 
 ## Under the hood
 
-Rust, [ratatui](https://ratatui.rs) for the interface, `cpal` for audio, `realfft` for the spectrum, `ureq` for network calls. No async runtime, no GUI toolkit, no image library. The icon is drawn from geometry and the PNG encoder is about 50 lines.
+Rust throughout. `wrat-core` does the work: `cpal` for audio, `realfft` for the spectrum, `ureq` for network calls, no async runtime. The terminal app adds [ratatui](https://ratatui.rs) and nothing else: no GUI toolkit, no image library. The native app adds Rune. The icon is drawn from geometry and the PNG encoder is about 50 lines.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) has the module map, why each dependency is there, and the platform quirks that took the longest to figure out.
 

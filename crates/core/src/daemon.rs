@@ -131,6 +131,14 @@ extern "C" {
 /// `source` pins the recording source for this one take ("desktop", "both");
 /// None means the configured default.
 fn request(source: Option<&str>) {
+    // The native app is running: the press is for it, not for a terminal.
+    if app_alive() {
+        push_app_signal(&match source {
+            Some(src) => format!("press {src}\n"),
+            None => "press\n".to_string(),
+        });
+        return;
+    }
     // Before anything takes focus: this is where the transcript should go back
     // to if auto-paste is on.
     crate::paste::remember_front_app();
@@ -177,6 +185,10 @@ fn request(source: Option<&str>) {
 /// written before the app is up gets cleared as stale when it starts, so wait
 /// (briefly) for the instance to exist before writing.
 fn stop_held() {
+    if app_alive() {
+        push_app_signal("release\n");
+        return;
+    }
     for _ in 0..40 {
         if instance_alive() {
             push_signal(&Signal::Stop);
@@ -206,6 +218,86 @@ fn signal_path() -> std::path::PathBuf {
 
 fn pending_source_path() -> std::path::PathBuf {
     wrat_dir().join("pending-source")
+}
+
+// ── handing presses to the native app ───────────────────────────────────────
+// Two listeners on one hotkey would both fire: a terminal window opening while
+// the app records. So there is only ever one. While this daemon runs, the app
+// registers nothing and reads what the daemon heard from a file; without a
+// daemon, the app listens for itself.
+
+fn app_pid_path() -> std::path::PathBuf {
+    wrat_dir().join("app.pid")
+}
+
+fn app_signal_path() -> std::path::PathBuf {
+    wrat_dir().join("app-signal")
+}
+
+/// The native app announces itself (and takes over hotkey presses).
+pub fn mark_app() {
+    let _ = std::fs::write(app_pid_path(), std::process::id().to_string());
+    let _ = std::fs::remove_file(app_signal_path());
+}
+
+pub fn clear_app() {
+    let _ = std::fs::remove_file(app_pid_path());
+    let _ = std::fs::remove_file(app_signal_path());
+}
+
+fn pid_in(path: std::path::PathBuf) -> Option<i32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+fn app_alive() -> bool {
+    #[cfg(unix)]
+    {
+        pid_in(app_pid_path()).is_some_and(is_wrat)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// Is a hotkey daemon running right now? (The app asks before listening.)
+pub fn daemon_alive() -> bool {
+    #[cfg(unix)]
+    {
+        pid_in(wrat_dir().join("daemon.pid")).is_some_and(|pid| pid != std::process::id() as i32 && is_wrat(pid))
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn push_app_signal(line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(app_signal_path()) {
+        let _ = f.write_all(line.as_bytes());
+    }
+}
+
+/// What the daemon heard for the app since the last call (consumes it).
+pub fn take_app_signals() -> Vec<crate::hotkeys::Fired> {
+    use crate::hotkeys::Fired;
+    let path = app_signal_path();
+    if !path.exists() {
+        return Vec::new();
+    }
+    let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
+    let _ = std::fs::remove_file(&path);
+    text.lines()
+        .filter_map(|line| match line.trim() {
+            "release" => Some(Fired::Release),
+            "press" => Some(Fired::Press(None)),
+            "press desktop" => Some(Fired::Press(Some("desktop"))),
+            "press both" => Some(Fired::Press(Some("both"))),
+            "press command" => Some(Fired::Press(Some("command"))),
+            _ => None,
+        })
+        .collect()
 }
 
 /// What a hotkey asked the running instance to do.

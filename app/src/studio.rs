@@ -130,6 +130,11 @@ impl Studio {
     pub fn listen(&mut self) {
         self.listener = None;
         let Some(tx) = self.tx.clone() else { return };
+        // The terminal app's daemon already holds these keys and passes them
+        // on to us (see wrat-core's daemon). Listening as well would fire twice.
+        if wrat_core::daemon::daemon_alive() {
+            return;
+        }
         match hotkeys::listen(&self.cfg, move |fired| {
             let _ = tx.send(Cmd::Fired(fired));
         }) {
@@ -1144,5 +1149,100 @@ fn when(timestamp: u64) -> String {
         s if s < 86_400 => format!("{} h ago", s / 3600),
         s if s < 2 * 86_400 => "yesterday".to_string(),
         s => format!("{} days ago", s / 86_400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::{Env, Mods, Runtime};
+
+    /// A window on made-up settings. Saves go to a throwaway folder: the test
+    /// run sets HOME there (see the README), and this refuses to run otherwise
+    /// rather than write test values into someone's real config.
+    fn window() -> Option<Runtime<Studio>> {
+        if std::env::var("WRAT_TEST_HOME").is_err() {
+            eprintln!("skipped: run with WRAT_TEST_HOME=1 and HOME pointing at a scratch folder");
+            return None;
+        }
+        let mut cfg = Config::default();
+        cfg.hotkey = Some("ctrl+shift".into());
+        let s = Studio::new(cfg, Pixels::new(), rune::LiveText::new("0:00"));
+        let mut rt = Runtime::new(s, view, (800.0, 620.0), Env::new(true, 2.0));
+        rt.on_key = Some(on_key);
+        rt.frame(0.0);
+        Some(rt)
+    }
+
+    fn click(rt: &mut Runtime<Studio>, key: &str) {
+        let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key:?} on screen"));
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        for _ in 0..4 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn the_sidebar_and_the_look_controls_do_what_they_say() {
+        let Some(mut rt) = window() else { return };
+        click(&mut rt, "look");
+        assert_eq!(rt.state.tab, Tab::Look);
+        click(&mut rt, "view-control/segments/bars");
+        assert_eq!(rt.state.cfg.desk.viz, "bars");
+        click(&mut rt, "swatches/ice");
+        assert_eq!(rt.state.cfg.theme, "ice");
+        click(&mut rt, "size-control/segments/large");
+        assert_eq!(rt.state.cfg.desk.size, "large");
+        click(&mut rt, "edge-control/segments/bottom");
+        assert_eq!(rt.state.cfg.desk.edge, "bottom");
+        // And it was written: a fresh read sees the same look.
+        let on_disk = Config::load();
+        assert_eq!((on_disk.desk.viz.as_str(), on_disk.theme.as_str(), on_disk.desk.edge.as_str()), ("bars", "ice", "bottom"));
+    }
+
+    #[test]
+    fn the_recorder_takes_what_a_terminal_cannot() {
+        let Some(mut rt) = window() else { return };
+        click(&mut rt, "shortcuts");
+        click(&mut rt, "recorder1");
+        assert_eq!(rt.state.capturing, Some(1));
+        // cmd+shift+K: a terminal never sees the cmd.
+        rt.key(KeyEvent { key: Key::Command('k'), mods: Mods { cmd: true, shift: true, ..Mods::default() } });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.capturing, None);
+        let want = if cfg!(target_os = "macos") { "cmd+shift+k" } else { "shift+k" };
+        if cfg!(target_os = "macos") {
+            assert_eq!(rt.state.cfg.hotkey_desktop.as_deref(), Some(want));
+        }
+
+        // A bare function key is a shortcut; a bare letter is not.
+        click(&mut rt, "recorder2");
+        rt.key(KeyEvent { key: Key::Function(18), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.cfg.hotkey_both.as_deref(), Some("f18"));
+        click(&mut rt, "recorder3");
+        rt.key(KeyEvent { key: Key::Text("j".into()), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.cfg.hotkey_command, None);
+        assert_eq!(rt.state.capturing, Some(3), "still waiting for a usable combination");
+        // Esc leaves it as it was; rebinding a combo moves it between slots.
+        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.capturing, None);
+        click(&mut rt, "recorder3");
+        rt.key(KeyEvent { key: Key::Function(18), mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.cfg.hotkey_command.as_deref(), Some("f18"));
+        assert_eq!(rt.state.cfg.hotkey_both, None, "one combo, one job");
+        // The main shortcut can't be removed, the others can.
+        click(&mut rt, "recorder3");
+        rt.key(KeyEvent { key: Key::Backspace, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.cfg.hotkey_command, None);
+        click(&mut rt, "recorder0");
+        rt.key(KeyEvent { key: Key::Backspace, mods: Mods::default() });
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.cfg.hotkey.as_deref(), Some("ctrl+shift"));
     }
 }

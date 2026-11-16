@@ -60,10 +60,6 @@ pub struct Config {
     pub source: String,
     /// Loopback input that carries system output (e.g. "BlackHole 2ch").
     pub desktop_device: Option<String>,
-    /// Your own keys inside the terminal app: action name -> key, see
-    /// `keymap::ACTIONS`. Anything not listed keeps its default.
-    #[serde(skip_serializing_if = "HashMap::is_empty")]
-    pub keys: HashMap<String, String>,
     /// How long kept recordings stay: 0 keeps them forever (the default),
     /// otherwise they are deleted once older than this many days.
     pub keep_days: u32,
@@ -96,9 +92,6 @@ pub struct Desk {
     pub show: String,
     /// "system", "dark" or "light".
     pub appearance: String,
-    /// The capsule was dragged off its edge into a window of its own, here
-    /// (x, y in screen points). None = docked to the edge.
-    pub floating: Option<(i32, i32)>,
 }
 
 impl Default for Desk {
@@ -110,7 +103,6 @@ impl Default for Desk {
             viz: "wave".into(),
             show: "recording".into(),
             appearance: "system".into(),
-            floating: None,
         }
     }
 }
