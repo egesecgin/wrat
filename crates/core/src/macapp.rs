@@ -16,14 +16,29 @@ use std::path::{Path, PathBuf};
 
 const BUNDLE_ID: &str = "dev.wrat.app";
 
+/// The terminal launcher has its own name. It used to be `Wrat.app`, which is
+/// what the native app is called: `wrat app install` would have replaced one
+/// with the other.
 fn bundle_path() -> Result<PathBuf, String> {
-    Ok(dirs::home_dir()
-        .ok_or("no home directory")?
-        .join("Applications")
-        .join("Wrat.app"))
+    Ok(apps_dir()?.join("Wrat Terminal.app"))
+}
+
+fn apps_dir() -> Result<PathBuf, String> {
+    Ok(dirs::home_dir().ok_or("no home directory")?.join("Applications"))
+}
+
+/// A launcher from before the rename, still sitting at `Wrat.app`. Only ever
+/// true for a bundle this module wrote, never for the native app.
+fn old_launcher() -> Option<PathBuf> {
+    let path = apps_dir().ok()?.join("Wrat.app");
+    let plist = std::fs::read_to_string(path.join("Contents/Info.plist")).ok()?;
+    plist.contains(&format!("<string>{BUNDLE_ID}</string>")).then_some(path)
 }
 
 pub fn install() -> Result<String, String> {
+    if let Some(old) = old_launcher() {
+        let _ = std::fs::remove_dir_all(old);
+    }
     let bundle = bundle_path()?;
     let contents = bundle.join("Contents");
     let macos_dir = contents.join("MacOS");
@@ -39,8 +54,8 @@ pub fn install() -> Result<String, String> {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>Wrat</string>
-    <key>CFBundleDisplayName</key><string>Wrat</string>
+    <key>CFBundleName</key><string>Wrat Terminal</string>
+    <key>CFBundleDisplayName</key><string>Wrat Terminal</string>
     <key>CFBundleIdentifier</key><string>{BUNDLE_ID}</string>
     <key>CFBundleVersion</key><string>{ver}</string>
     <key>CFBundleShortVersionString</key><string>{ver}</string>
@@ -82,6 +97,9 @@ pub fn install() -> Result<String, String> {
 }
 
 pub fn uninstall() -> Result<String, String> {
+    if let Some(old) = old_launcher() {
+        let _ = std::fs::remove_dir_all(old);
+    }
     let bundle = bundle_path()?;
     if !bundle.exists() {
         return Ok("not installed".into());
