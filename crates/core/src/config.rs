@@ -60,6 +60,62 @@ pub struct Config {
     pub source: String,
     /// Loopback input that carries system output (e.g. "BlackHole 2ch").
     pub desktop_device: Option<String>,
+    /// Your own keys inside the terminal app: action name -> key, see
+    /// `keymap::ACTIONS`. Anything not listed keeps its default.
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub keys: HashMap<String, String>,
+    /// How long kept recordings stay: 0 keeps them forever (the default),
+    /// otherwise they are deleted once older than this many days.
+    pub keep_days: u32,
+    /// The native app's own look, see `Desk`.
+    pub desk: Desk,
+    /// What this config looked like when it was last read or written. `save`
+    /// writes only what differs from it, see there.
+    #[serde(skip)]
+    baseline: Option<serde_json::Value>,
+    /// The file's modification time at that moment, for `refresh`.
+    #[serde(skip)]
+    seen: Option<std::time::SystemTime>,
+}
+
+/// The native app: where the capsule sits and what it shows. Kept apart from
+/// `Look`, which describes a terminal screen and means nothing to a window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Desk {
+    /// Where the capsule sits: "top" or "bottom" edge of the screen.
+    pub edge: String,
+    /// "left", "center" or "right" along that edge.
+    pub align: String,
+    /// "small", "medium" or "large".
+    pub size: String,
+    /// What the capsule draws while you talk, see the app's `Viz`.
+    pub viz: String,
+    /// Show the capsule only while recording ("recording") or keep a quiet
+    /// idle pill on screen ("always").
+    pub show: String,
+    /// "system", "dark" or "light".
+    pub appearance: String,
+    /// Play a short sound when a take starts and ends.
+    pub sounds: bool,
+    /// The capsule was dragged off its edge into a window of its own, here
+    /// (x, y in screen points). None = docked to the edge.
+    pub floating: Option<(i32, i32)>,
+}
+
+impl Default for Desk {
+    fn default() -> Self {
+        Desk {
+            edge: "top".into(),
+            align: "center".into(),
+            size: "medium".into(),
+            viz: "wave".into(),
+            show: "recording".into(),
+            appearance: "system".into(),
+            sounds: true,
+            floating: None,
+        }
+    }
 }
 
 /// The parts of the record screen you can turn off, and how it draws.
@@ -135,28 +191,74 @@ impl Config {
     }
 
     pub fn load() -> Config {
-        let mut cfg: Config = Self::path()
+        let path = Self::path();
+        let mut cfg: Config = path
+            .as_ref()
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
         if let Some(key) = cfg.groq_api_key.take() {
             cfg.api_keys.entry("groq".into()).or_insert(key);
         }
+        cfg.seen = path.as_ref().and_then(|p| modified(p));
+        cfg.rebase();
         cfg
     }
 
-    pub fn save(&self) {
+    /// Treat the config as it stands as "what is on disk". Call it after
+    /// applying command-line overrides, so `--engine x` lasts for that run
+    /// instead of being written back by the next unrelated save.
+    pub fn rebase(&mut self) {
+        self.baseline = serde_json::to_value(&*self).ok();
+    }
+
+    /// Pick up changes another wrat made (the app while the terminal is open,
+    /// a second window, a hand edit). Cheap enough to call every second: one
+    /// stat, and a read only when the file actually changed. True if it did.
+    pub fn refresh(&mut self) -> bool {
+        let Some(path) = Self::path() else { return false };
+        let now = modified(&path);
+        if now == self.seen {
+            return false;
+        }
+        *self = Config::load();
+        true
+    }
+
+    /// Write what changed, and only that.
+    ///
+    /// wrat is rarely one process: the window behind the hotkey stays resident,
+    /// the app or a second window may be open next to it, and each holds its own
+    /// copy of the settings. Writing the whole struct made the last writer win
+    /// everything, so a window that had been sitting there since morning would
+    /// put back every setting changed elsewhere the moment it saved anything
+    /// (and with "surprise me" on, it saves on every take). So: read the file as
+    /// it is now, lay over it just the fields that differ from what this process
+    /// last saw, and write that.
+    pub fn save(&mut self) {
         let Some(path) = Self::path() else { return };
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        let Ok(ours) = serde_json::to_value(&*self) else { return };
+        let mut disk: serde_json::Value = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let base = self.baseline.take().unwrap_or(serde_json::Value::Null);
+        merge_changes(&base, &ours, &mut disk);
         // Write-then-rename: the file holds API keys, and a crash halfway
         // through an in-place write left a truncated file that `load` reads as
         // "no config", silently dropping every key and setting. Owner-only
-        // permissions for the same reason.
-        let Ok(json) = serde_json::to_string_pretty(self) else { return };
-        let tmp = path.with_extension("json.tmp");
+        // permissions for the same reason. The temp name carries the pid so two
+        // writers can't share one.
+        let Ok(json) = serde_json::to_string_pretty(&disk) else {
+            self.baseline = Some(base);
+            return;
+        };
+        let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
         if std::fs::write(&tmp, json).is_err() {
+            self.baseline = Some(base);
             return;
         }
         #[cfg(unix)]
@@ -164,7 +266,13 @@ impl Config {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         }
-        let _ = std::fs::rename(&tmp, &path);
+        if std::fs::rename(&tmp, &path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            self.baseline = Some(base);
+            return;
+        }
+        self.baseline = Some(ours);
+        self.seen = modified(&path);
     }
 
     pub fn model_for(&self, engine: &str) -> String {
@@ -231,5 +339,93 @@ impl Config {
         } else {
             Some(next.to_string())
         };
+    }
+}
+
+fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// Lay onto `disk` every value in `ours` that differs from `base`, going into
+/// objects key by key so that changing one API key leaves the others, and one
+/// look setting leaves the rest of the look, exactly as the file has them.
+/// Keys that were in `base` and are gone from `ours` are removed.
+fn merge_changes(base: &serde_json::Value, ours: &serde_json::Value, disk: &mut serde_json::Value) {
+    use serde_json::Value;
+    let Value::Object(ours_map) = ours else {
+        if ours != base {
+            *disk = ours.clone();
+        }
+        return;
+    };
+    if !disk.is_object() {
+        *disk = Value::Object(Default::default());
+    }
+    let Value::Object(disk_map) = disk else { return };
+    let empty = serde_json::Map::new();
+    let base_map = base.as_object().unwrap_or(&empty);
+    for (key, value) in ours_map {
+        let was = base_map.get(key).unwrap_or(&Value::Null);
+        if value.is_object() {
+            let slot = disk_map.entry(key.clone()).or_insert(Value::Null);
+            // Something on disk that isn't an object where we hold one: ours
+            // wins whole, there is nothing to merge into.
+            if !slot.is_object() {
+                *slot = value.clone();
+            } else {
+                merge_changes(was, value, slot);
+            }
+        } else if value != was || !disk_map.contains_key(key) {
+            disk_map.insert(key.clone(), value.clone());
+        }
+    }
+    for key in base_map.keys() {
+        if !ours_map.contains_key(key) {
+            disk_map.remove(key);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_save_writes_only_what_this_process_changed() {
+        // Two windows read the same file. One turns the meter off; the other,
+        // still holding the old copy, changes only its view.
+        let base = json!({"viz": "bars", "look": {"meter": true, "fps": 30}, "api_keys": {"groq": "a"}});
+        let mut disk = json!({"viz": "bars", "look": {"meter": false, "fps": 30}, "api_keys": {"groq": "a", "openai": "b"}});
+        let stale = json!({"viz": "rings", "look": {"meter": true, "fps": 30}, "api_keys": {"groq": "a"}});
+        merge_changes(&base, &stale, &mut disk);
+        assert_eq!(
+            disk,
+            json!({"viz": "rings", "look": {"meter": false, "fps": 30}, "api_keys": {"groq": "a", "openai": "b"}})
+        );
+    }
+
+    #[test]
+    fn removed_keys_go_and_new_files_get_everything() {
+        let base = json!({"api_keys": {"groq": "a", "openai": "b"}});
+        let ours = json!({"api_keys": {"groq": "a"}});
+        let mut disk = json!({"api_keys": {"groq": "a", "openai": "b"}, "theme": "ice"});
+        merge_changes(&base, &ours, &mut disk);
+        assert_eq!(disk, json!({"api_keys": {"groq": "a"}, "theme": "ice"}));
+
+        let mut fresh = serde_json::Value::Null;
+        merge_changes(&serde_json::Value::Null, &json!({"viz": "bars", "look": {"meter": true}}), &mut fresh);
+        assert_eq!(fresh, json!({"viz": "bars", "look": {"meter": true}}));
+    }
+
+    #[test]
+    fn unknown_fields_on_disk_survive() {
+        // A newer wrat (or the other front-end) wrote settings this build has
+        // never heard of. Saving must not strip them.
+        let base = json!({"viz": "bars"});
+        let ours = json!({"viz": "duo"});
+        let mut disk = json!({"viz": "bars", "from_the_future": {"x": 1}});
+        merge_changes(&base, &ours, &mut disk);
+        assert_eq!(disk, json!({"viz": "duo", "from_the_future": {"x": 1}}));
     }
 }

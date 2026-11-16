@@ -56,10 +56,14 @@ pub fn run() -> Result<(), String> {
         );
     };
     boot("start");
+    crate::service::trim_log();
     let cfg = Config::load();
     let bound = cfg.hotkeys();
     if bound.is_empty() {
-        return Err("no hotkey configured, run `wrat setup` or set it in settings (s)".into());
+        // Not a failure worth restarting for: exit clean, and the service
+        // manager leaves us alone until a hotkey is set (which restarts us).
+        eprintln!("wrat daemon: no hotkey configured, run `wrat setup` or set one in settings (s)");
+        return Ok(());
     }
     let ptt = cfg.push_to_talk();
     let mut bindings: Vec<Binding> = Vec::new();
@@ -574,6 +578,18 @@ fn push_signal(sig: &Signal) {
 
 /// Everything the daemon has asked for since the last check (consumes it).
 pub fn take_signals() -> Vec<Signal> {
+    // Signals are for whoever holds the instance pidfile. Every running window
+    // used to drain this file, so with two open (the hotkey one, and one from
+    // the app launcher or a shell) they raced for each tap: half the time the
+    // buried window won, opened the mic behind your back and saved its stale
+    // settings over the newer ones.
+    let mine = std::fs::read_to_string(instance_path())
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        == Some(std::process::id());
+    if !mine {
+        return Vec::new();
+    }
     let path = signal_path();
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
@@ -607,6 +623,15 @@ pub fn mark_instance() {
 }
 
 pub fn clear_instance() {
+    // Only if it is still ours: a newer window may have claimed it since, and
+    // deleting its pidfile made the next hotkey tap open yet another window.
+    let ours = std::fs::read_to_string(instance_path())
+        .ok()
+        .and_then(|t| t.trim().parse::<u32>().ok())
+        == Some(std::process::id());
+    if !ours {
+        return;
+    }
     let _ = std::fs::remove_file(instance_path());
     let _ = std::fs::remove_file(signal_path());
     let _ = std::fs::remove_file(pending_source_path());
@@ -745,7 +770,18 @@ fn ensure_single_instance() -> Result<(), String> {
                     }
                 }
                 if alive() {
-                    return Err(format!("wrat daemon already running (pid {pid})"));
+                    // A healthy daemon already holds the hotkeys. Exiting here
+                    // is what the service manager is told to undo: launchd's
+                    // KeepAlive restarted us every ten seconds, each restart
+                    // logged a line and exited again, and that ran for days
+                    // (tens of thousands of lines in daemon.log). So stand by
+                    // instead: say it once, sleep, and take over if the other
+                    // one ever goes away.
+                    eprintln!("wrat daemon: another daemon is running (pid {pid}), standing by");
+                    while alive() {
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                    }
+                    eprintln!("wrat daemon: pid {pid} is gone, taking over");
                 }
             }
         }

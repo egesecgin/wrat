@@ -27,7 +27,6 @@ pub fn polish_trial_text() -> &'static str {
 
 impl App {
     pub(crate) fn open_polish(&mut self) {
-        self.return_to = Screen::Settings;
         self.polish_ui.sel = 0;
         self.screen = Screen::Polish;
         self.refresh_polish_models();

@@ -16,6 +16,30 @@ fn exe() -> Result<String, String> {
         .ok_or("could not resolve wrat binary path".into())
 }
 
+/// Keep the daemon's log from growing forever: past 256 KB, keep the last
+/// 64 KB. launchd appends to this file for as long as the agent is installed
+/// and nothing else ever looks at it.
+pub fn trim_log() {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(path) = log_path() else { return };
+        let Ok(meta) = std::fs::metadata(&path) else { return };
+        if meta.len() <= 256 * 1024 {
+            return;
+        }
+        if let Ok(bytes) = std::fs::read(&path) {
+            let keep = &bytes[bytes.len().saturating_sub(64 * 1024)..];
+            let start = keep.iter().position(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
+            // In place, not write-then-rename: launchd holds this file open in
+            // append mode and would keep writing to the renamed-away inode.
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).truncate(true).open(&path) {
+                let _ = f.write_all(&keep[start..]);
+            }
+        }
+    }
+}
+
 pub fn install() -> Result<String, String> {
     let exe = exe()?;
     // A launchd agent whose binary lives in Documents/Desktop/Downloads is
@@ -59,7 +83,8 @@ pub fn install() -> Result<String, String> {
         <key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
     </dict>
     <key>RunAtLoad</key><true/>
-    <key>KeepAlive</key><true/>
+    <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>30</integer>
     <key>StandardOutPath</key><string>{log}</string>
     <key>StandardErrorPath</key><string>{log}</string>
 </dict>

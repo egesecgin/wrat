@@ -331,7 +331,12 @@ pub struct App {
     /// combos like ctrl+shift, which terminals can't deliver as key events).
     pub hotkey_typing: bool,
     pub screen: Screen,
+    /// Where settings goes back to.
     pub return_to: Screen,
+    /// Where the look screen goes back to. Its own field: it used to borrow
+    /// `return_to`, so opening look *from* settings made settings return to
+    /// itself, and nothing but ctrl+c got you out of it again.
+    pub look_return: Screen,
     pub viz_modes: [VizMode; 2],
     pub rec_seconds: f32,
     pub transcript: Option<String>,
@@ -408,6 +413,10 @@ pub struct App {
     source_override: Option<String>,
     /// This take is a spoken instruction for the selected text, not dictation.
     command_take: bool,
+    /// Follow the config file while running, so a change made in the app or
+    /// another window shows up here. Off when command-line flags overrode
+    /// settings for this run: re-reading the file would silently undo them.
+    follow_config: bool,
 }
 
 impl App {
@@ -474,6 +483,7 @@ impl App {
             hotkey_typing: false,
             screen: if setup { Screen::Onboard } else { Screen::Record },
             return_to: Screen::Record,
+            look_return: Screen::Record,
             viz_modes,
             rec_seconds: 0.0,
             transcript: None,
@@ -520,6 +530,35 @@ impl App {
             source_override,
             command_take,
             quick,
+            follow_config: true,
+        }
+    }
+
+    /// Command-line flags changed settings for this run only.
+    pub fn pin_config(&mut self) {
+        self.follow_config = false;
+    }
+
+    /// Another wrat changed the settings file: adopt it, and re-derive what
+    /// this window keeps outside the config.
+    fn follow_config_file(&mut self) {
+        // Never mid-edit: the settings, look and clean-up screens write as you
+        // go, and a text field half typed must not be pulled out from under you.
+        if !self.follow_config
+            || !self.ticks.is_multiple_of(30)
+            || self.key_input_engine.is_some()
+            || self.hotkey_capture
+            || self.hotkey_typing
+        {
+            return;
+        }
+        if self.cfg.refresh() {
+            self.viz_modes = [VizMode::from_name(&self.cfg.viz), VizMode::from_second(&self.cfg.viz2)];
+            self.engine_missing =
+                engine::available(&self.cfg.engine, self.cfg.api_key_for(&self.cfg.engine).as_deref()).err();
+            if self.screen == Screen::Settings {
+                self.settings.refresh(&self.cfg);
+            }
         }
     }
 
@@ -847,6 +886,7 @@ impl App {
 
     fn tick(&mut self) {
         self.ticks = self.ticks.wrapping_add(1);
+        self.follow_config_file();
         self.poll_hotkey_capture();
         let mut live = 0;
         if let Some(cap) = &self.capture {
@@ -1094,7 +1134,7 @@ impl App {
                 if !self.key_look(key.code) {
                     self.look_finish = None;
                     self.look_both = false;
-                    self.screen = self.return_to;
+                    self.screen = self.look_return;
                 }
             }
             Screen::Polish => self.key_polish(key.code),
@@ -1409,6 +1449,13 @@ impl App {
     /// Terminal's other windows.
     #[cfg(target_os = "macos")]
     fn raise_window(&self) {
+        // Only a window the hotkey opened is ours to move around. Run by hand
+        // in some other terminal, tmux or an editor pane, there is no "our
+        // window" to raise, and the old code raised Terminal's front window
+        // (whatever it was) from wherever wrat happened to be running.
+        if !self.hotkey_mode {
+            return;
+        }
         let terminal = crate::onboard::terminal_app();
         let _ = std::process::Command::new("open")
             .args(["-a", terminal])
@@ -1441,6 +1488,13 @@ impl App {
     fn keep_visible(&mut self) {
         // Cheap: only every ~2s, and never while a modal/settings screen is up.
         if self.screen != Screen::Record || self.capture.is_none() {
+            return;
+        }
+        // AXRaise of Terminal's "window 1" only means anything when wrat is in
+        // a Terminal.app window the hotkey opened. Everywhere else this spawned
+        // an osascript every two seconds for the whole recording to poke a
+        // window that wasn't ours.
+        if !self.hotkey_mode || std::env::var("TERM_PROGRAM").as_deref() != Ok("Apple_Terminal") {
             return;
         }
         if !self.ticks.is_multiple_of(60) {

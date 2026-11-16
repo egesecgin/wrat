@@ -184,6 +184,7 @@ fn main() {
     }
 
     let mut cfg = config::Config::load();
+    let overridden = engine_o.is_some() || model_o.is_some() || device_o.is_some() || lang_o.is_some();
     if let Some(e) = engine_o {
         cfg.engine = e;
     }
@@ -197,6 +198,9 @@ fn main() {
     if let Some(l) = lang_o {
         cfg.language = if l == "auto" { None } else { Some(l) };
     }
+    // Flags are for this run. Without this, the next unrelated save (changing
+    // the view, say) wrote `--engine x` into the config for good.
+    cfg.rebase();
 
     // First run (no config yet) gets the guided setup, unless launched via
     // the hotkey or --quick where a wizard would be unexpected.
@@ -212,6 +216,9 @@ fn main() {
     let mut application = app::App::new(cfg, quick, run_setup);
     if hotkey {
         application.enable_hotkey_mode();
+    }
+    if overridden {
+        application.pin_config();
     }
     application.queue_files(files);
     let outcome = application.run(&mut terminal);

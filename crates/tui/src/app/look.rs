@@ -29,7 +29,7 @@ fn cycle<'a>(items: &[&'a str], current: &str, dir: i32) -> &'a str {
 
 impl App {
     pub(crate) fn open_look(&mut self, from: Screen) {
-        self.return_to = from;
+        self.look_return = from;
         self.look_sel = 0;
         self.screen = Screen::Look;
     }
@@ -62,6 +62,8 @@ impl App {
     pub fn look_hint(&self) -> &'static str {
         match self.look_sel {
             0 => "a starting point: cockpit has everything, zen is only the graph",
+            1 if self.cfg.randomize => "picking a view here turns surprise me off, so your pick stays",
+            3 if self.cfg.randomize => "picking colors here turns surprise me off, so your pick stays",
             1 => "the graph while you record, try them all",
             2 => "the second graph when recording mic + system (shown in this preview)",
             3 => "the colors of every graph",
@@ -71,6 +73,7 @@ impl App {
             7 => "the row of keys along the bottom; the keys still work when hidden",
             8 => "how mic and system share the window when you record both",
             9 => "plays after every copy, p shows it again",
+            10 if self.cfg.randomize => "on: every take rolls a new view and new colors, whatever is picked above",
             10 => "a new view and new colors for every take",
             _ => "lower is gentler on your GPU; the animation speed stays the same",
         }
@@ -85,6 +88,12 @@ impl App {
             VizMode::ALL[(i + dir).rem_euclid(n) as usize]
         };
         self.look_both = self.look_sel == 2 || self.look_sel == 8;
+        // A view or colors picked by hand is a decision. With surprise me on it
+        // was thrown away on the very next take, which read as "wrat forgets
+        // my look"; the pick now wins and surprise steps aside.
+        if matches!(self.look_sel, 1..=3) {
+            self.cfg.randomize = false;
+        }
         match self.look_sel {
             0 => {
                 let n = PRESETS.len() as i32;
