@@ -132,11 +132,34 @@ impl TakeJob {
             }
             Err(e) => Err(e),
         };
-        // Nothing is being kept: the working wav has done its job either way.
-        if archive.is_none() {
-            let _ = std::fs::remove_file(&wav);
-        }
-        let raw = raw?;
+        let raw = match raw {
+            Ok(text) => {
+                // Nothing is being kept and the words are safe: the working
+                // wav has done its job.
+                if archive.is_none() {
+                    let _ = std::fs::remove_file(&wav);
+                }
+                text
+            }
+            // The engine failed (no network, a bad key, a stalled model).
+            // What you said exists only in this file now, so it moves next to
+            // the kept recordings instead of being cleaned up with the take.
+            Err(e) if archive.is_none() => {
+                let dir = crate::history::recordings_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let rescued = dir.join(format!("wrat-unsent-{}.wav", stamp()));
+                return Err(if std::fs::rename(&wav, &rescued).is_ok() || std::fs::copy(&wav, &rescued).is_ok() {
+                    let _ = std::fs::remove_file(&wav);
+                    format!("{e}. Your recording is safe: {}", rescued.display())
+                } else {
+                    e
+                });
+            }
+            Err(e) => {
+                let kept = Self::kept(archive.as_ref()).map(|p| format!(". Your recording is safe: {}", p.display()));
+                return Err(format!("{e}{}", kept.unwrap_or_default()));
+            }
+        };
         if raw.trim().is_empty() {
             return Ok(TakeDone { text: raw, raw: None, warning: None });
         }

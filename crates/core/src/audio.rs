@@ -283,6 +283,9 @@ pub struct Capture {
     pub labels: Vec<&'static str>,
     pub device_name: String,
     path: PathBuf,
+    /// `finish` ran: the file is a recording someone wants. Otherwise it is
+    /// dropped along with the capture.
+    finished: bool,
 }
 
 pub fn list_devices() -> Result<Vec<String>, String> {
@@ -643,6 +646,7 @@ impl Capture {
             labels: Vec::new(),
             device_name: String::new(),
             path: path.to_path_buf(),
+            finished: false,
         };
 
         if source == Source::Desktop {
@@ -726,6 +730,19 @@ impl Capture {
         }
     }
 
+    /// Bring the file on disk up to date, header included. A WAV's length is
+    /// only written when the file is closed, so a recording whose process was
+    /// killed (the window closed, a crash) read as zero seconds however long
+    /// it had run. Call this every few seconds and at most those seconds are
+    /// lost.
+    pub fn checkpoint(&self) {
+        if let Ok(mut writer) = self.shared.writer.lock() {
+            if let Some(w) = writer.as_mut() {
+                let _ = w.flush();
+            }
+        }
+    }
+
     /// Why a stream stopped, if one did.
     pub fn error(&self) -> Option<String> {
         self.shared.error.lock().ok().and_then(|e| e.clone())
@@ -733,7 +750,8 @@ impl Capture {
 
     /// Stop everything, close the file, and hand back the finished recording
     /// (path plus its duration in seconds).
-    pub fn finish(self) -> Result<(PathBuf, f32), String> {
+    pub fn finish(mut self) -> Result<(PathBuf, f32), String> {
+        self.finished = true;
         let shared = self.shared.clone();
         let path = self.path.clone();
         drop(self); // stops the streams first, so nothing can still be writing
@@ -762,6 +780,16 @@ impl Drop for Capture {
             // The reader thread closes its end when it sees `stop`, which is
             // what tells the helper to exit.
             let _ = std::fs::remove_file(fifo);
+        }
+        // A take that was cancelled, restarted or never got its device: its
+        // audio is something you chose not to keep. It used to stay in the
+        // temp folder (megabytes of unwanted recordings) until the OS got
+        // around to it, which on Windows is never.
+        if !self.finished {
+            if let Ok(mut writer) = self.shared.writer.lock() {
+                writer.take();
+            }
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }

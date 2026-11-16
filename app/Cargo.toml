@@ -1,0 +1,54 @@
+# The native wrat: a menu-bar app with a floating capsule, built on Rune.
+#
+# Its own workspace on purpose. Rune pins a recent toolchain and patches winit,
+# wgpu-hal and friends; none of that should reach the terminal build, which
+# stays eleven small dependencies and about 3 MB.
+[package]
+name = "wrat-app"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "wrat without the terminal: menu-bar dictation with a floating capsule."
+
+[workspace]
+
+[[bin]]
+name = "wrat-app"
+path = "src/main.rs"
+
+[features]
+# Headless rendering in release builds (--snap, --tree, --script). Debug builds
+# always have it.
+tooling = ["rune/tooling"]
+
+[dependencies]
+wrat-core = { path = "../crates/core" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "631e8a67cb3c40225efa3f6c4f57b80e7b18f190", default-features = false, features = ["accessibility", "dbus", "embedded-fonts", "metal-backend"] }
+
+# Rune ships a tray for Linux and Windows but not macOS yet, so the menu-bar
+# item there comes from tray-icon.
+[target.'cfg(target_os = "macos")'.dependencies]
+tray-icon = { version = "0.21", default-features = false }
+
+# Cargo doesn't inherit a dependency's patches; these are Rune's, at its rev.
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "631e8a67cb3c40225efa3f6c4f57b80e7b18f190" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "631e8a67cb3c40225efa3f6c4f57b80e7b18f190" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "631e8a67cb3c40225efa3f6c4f57b80e7b18f190" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "631e8a67cb3c40225efa3f6c4f57b80e7b18f190" }
+accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "631e8a67cb3c40225efa3f6c4f57b80e7b18f190" }
+
+[profile.release]
+opt-level = 2
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Dependencies optimized even in debug: the software visualizers and Rune's
+# text shaping are unusable unoptimized, and they never change between builds.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"

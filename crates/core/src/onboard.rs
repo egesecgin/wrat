@@ -99,12 +99,13 @@ impl Combo {
         if self.shift {
             parts.push("shift");
         }
-        let mut s = parts.join("+");
+        // No leading "+" for a key on its own: the F19 preset was saved as
+        // "+f19", which `parse` then refused, so picking it installed a daemon
+        // that died on start.
         if !self.key.is_empty() {
-            s.push('+');
-            s.push_str(&self.key);
+            parts.push(&self.key);
         }
-        s
+        parts.join("+")
     }
 
     pub fn parse(text: &str) -> Option<Combo> {
@@ -128,7 +129,14 @@ impl Combo {
                 .count();
             return if count >= 2 { Some(combo) } else { None };
         }
-        if !(combo.cmd || combo.ctrl || combo.alt) {
+        // A plain letter makes a terrible global hotkey; a function key that
+        // nothing else uses (F13-F24, or F1-F12 if you like) is a fine one.
+        let function_key = combo
+            .key
+            .strip_prefix('f')
+            .and_then(|n| n.parse::<u8>().ok())
+            .is_some_and(|n| (1..=24).contains(&n));
+        if !(combo.cmd || combo.ctrl || combo.alt || function_key) {
             return None;
         }
         Some(combo)
@@ -761,7 +769,14 @@ pub fn write_target(target: &HotkeyTarget) -> Result<String, String> {
         return Err("copy-only target".into());
     };
     const MARKER: &str = "# wrat hotkey (added by wrat setup)";
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    // A file that exists but can't be read as text is left strictly alone.
+    // Treating that as "empty" and writing it back replaced someone's whole
+    // window-manager config with one wrat snippet.
+    let existing = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("could not read {} ({e}), left it untouched", path.display())),
+    };
     if existing.contains(MARKER) {
         return Err("already configured, snippet copied to clipboard instead".into());
     }

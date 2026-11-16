@@ -96,7 +96,12 @@ pub fn save_all(entries: &[Entry]) {
             body.push('\n');
         }
     }
-    let _ = std::fs::write(path, body);
+    // Write-then-rename: a crash halfway through a plain write truncated the
+    // whole history.
+    let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
 }
 
 /// Reveal a path in Finder (macOS), the file manager (Linux), or Explorer.
@@ -125,4 +130,38 @@ pub fn reveal(path: &std::path::Path) {
                 .spawn();
         }
     }
+}
+
+/// Delete kept recordings older than `days`. Only ever called when the user
+/// asked for a limit (`keep_days` above 0), and only touches wrat's own files.
+/// Returns how many went.
+pub fn prune_recordings(days: u32) -> usize {
+    if days == 0 {
+        return 0;
+    }
+    let limit = std::time::Duration::from_secs(days as u64 * 86_400);
+    let Ok(entries) = std::fs::read_dir(recordings_dir()) else { return 0 };
+    let mut gone = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let ours = name.starts_with("wrat-") && (name.ends_with(".m4a") || name.ends_with(".wav"));
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .map(|age| age > limit)
+            .unwrap_or(false);
+        if ours && old && std::fs::remove_file(&path).is_ok() {
+            gone += 1;
+        }
+    }
+    gone
+}
+
+/// Size of the recordings folder in bytes and how many files it holds.
+pub fn recordings_usage() -> (u64, usize) {
+    let Ok(entries) = std::fs::read_dir(recordings_dir()) else { return (0, 0) };
+    entries.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).fold((0, 0), |(b, n), m| (b + m.len(), n + 1))
 }

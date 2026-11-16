@@ -86,6 +86,8 @@ fn style_text(id: &str) -> &'static str {
 #[derive(Clone, Default)]
 pub struct Setup {
     pub fillers: bool,
+    /// The language you set, None when wrat is left to detect it.
+    pub language: Option<String>,
     pub backend: String,
     pub model: String,
     pub style: String,
@@ -104,6 +106,7 @@ impl Setup {
             .unwrap_or_else(|| if p.style.is_empty() { "clean".into() } else { p.style.clone() });
         Setup {
             fillers: p.fillers,
+            language: cfg.language.clone(),
             backend: p.backend.clone(),
             model: model_for(cfg, &p.backend),
             style,
@@ -222,17 +225,51 @@ fn replace_phrase(text: &str, from: &str, to: &str) -> String {
     out
 }
 
-const FILLERS: [&str; 10] = ["um", "umm", "uh", "uhh", "uhm", "er", "erm", "hmm", "mm", "mhm"];
+/// Sounds that are never words. "um", "er" and "mm" used to be here too, and
+/// are in English, but German "Er kommt um drei" came out as "Kommt drei" and
+/// "5 mm wide" as "5 wide"; those three are only dropped when the language is
+/// set to English (see `FILLERS_EN`).
+const FILLERS: [&str; 7] = ["umm", "uh", "uhh", "uhm", "erm", "hmm", "mhm"];
+const FILLERS_EN: [&str; 2] = ["um", "er"];
 
 /// Drop filler sounds. If one started a sentence, the next word takes over its
 /// capital; if it carried the sentence's full stop, the previous word gets it.
 pub fn strip_fillers(text: &str) -> String {
+    strip_fillers_in(text, None)
+}
+
+/// Is this English? Only used to decide whether "um" and "er" are fillers, so
+/// a rough count of each language's commonest little words is enough.
+fn looks_english(text: &str) -> bool {
+    const EN: [&str; 12] = ["the", "and", "is", "to", "of", "that", "it", "you", "this", "was", "for", "with"];
+    const OTHER: [&str; 16] = [
+        "der", "die", "das", "und", "ist", "nicht", "ich", "zu", "ein", "wir", // de
+        "que", "uma", "não", "para", // pt
+        "het", "een", // nl
+    ];
+    let (mut en, mut other) = (0, 0);
+    for word in text.split(|c: char| !c.is_alphabetic()) {
+        let w = word.to_lowercase();
+        en += EN.contains(&w.as_str()) as u32;
+        other += OTHER.contains(&w.as_str()) as u32;
+    }
+    en > other * 2
+}
+
+/// `language` is the configured one; None means "detected", and then the text
+/// itself decides whether the English-only fillers apply.
+pub fn strip_fillers_in(text: &str, language: Option<&str>) -> String {
+    let english = match language {
+        Some(lang) => lang == "en",
+        None => looks_english(text),
+    };
     let mut out: Vec<String> = Vec::new();
     let mut capitalize = false;
     for word in text.split_inclusive(char::is_whitespace) {
         let bare = word.trim();
         let core = bare.trim_matches(|c: char| !c.is_alphanumeric());
-        if !core.is_empty() && FILLERS.contains(&core.to_lowercase().as_str()) {
+        let lower = core.to_lowercase();
+        if !core.is_empty() && (FILLERS.contains(&lower.as_str()) || (english && FILLERS_EN.contains(&lower.as_str()))) {
             capitalize |= core.chars().next().is_some_and(char::is_uppercase);
             let ends = bare.ends_with(['.', '!', '?']);
             if ends {
@@ -489,7 +526,7 @@ pub fn pick_quick(models: &[String]) -> Option<String> {
 pub fn run(raw: &str, setup: &Setup) -> (String, Option<String>) {
     let mut text = raw.trim().to_string();
     if setup.fillers {
-        text = strip_fillers(&text);
+        text = strip_fillers_in(&text, setup.language.as_deref());
     }
     text = apply_dictionary(text);
 
@@ -539,12 +576,18 @@ mod tests {
 
     #[test]
     fn fillers_go_and_sentences_stay_whole() {
-        assert_eq!(strip_fillers("Um, so the plan, uh, is good."), "So the plan, is good.");
-        assert_eq!(strip_fillers("It works, um."), "It works.");
+        assert_eq!(strip_fillers_in("Um, so the plan, uh, is good.", Some("en")), "So the plan, is good.");
+        assert_eq!(strip_fillers_in("It works, um.", Some("en")), "It works.");
+        // Detected language: English text still loses its um...
+        assert_eq!(strip_fillers("Um, so the plan is that it works, um, for you."), "So the plan is that it works, for you.");
+        // ...and German keeps two perfectly good words.
+        assert_eq!(strip_fillers("Er kommt um drei und das ist nicht zu spät."), "Er kommt um drei und das ist nicht zu spät.");
+        assert_eq!(strip_fillers_in("Er kommt um drei, uh, glaube ich.", Some("de")), "Er kommt um drei, glaube ich.");
+        assert_eq!(strip_fillers_in("It is 5 mm wide", Some("en")), "It is 5 mm wide");
         assert_eq!(strip_fillers("Hmm. Next one"), "Next one");
         // Words that merely contain a filler survive.
         assert_eq!(strip_fillers("umbrella and summer"), "umbrella and summer");
-        assert_eq!(strip_fillers("um"), "");
+        assert_eq!(strip_fillers_in("um", Some("en")), "");
     }
 
     #[test]

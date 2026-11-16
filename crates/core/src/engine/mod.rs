@@ -215,7 +215,14 @@ pub fn assess_machine() -> Assessment {
     }
 }
 
+/// Asked once: the onboarding screen calls this on every frame, and on macOS
+/// the answer used to cost a `sysctl` process each time, thirty a second.
 fn total_ram_gb() -> Option<u64> {
+    static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *RAM.get_or_init(read_total_ram_gb)
+}
+
+fn read_total_ram_gb() -> Option<u64> {
     #[cfg(target_os = "macos")]
     {
         let out = std::process::Command::new("sysctl")

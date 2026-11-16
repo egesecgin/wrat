@@ -56,26 +56,73 @@ pub fn mime_for(path: &Path) -> &'static str {
 pub fn parse_dropped_paths(text: &str) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() {
+        // A terminal pastes dropped files the way a shell would want them:
+        // backslash-escaped or quoted, several on one line separated by spaces.
+        // Only `\ ` used to be undone, so `Meeting (1).m4a` (pasted as
+        // `Meeting\ \(1\).m4a`) and anything with a quote or ampersand in its
+        // name was silently ignored.
+        let whole = PathBuf::from(line.trim());
+        if whole.is_file() {
+            out.push(whole);
             continue;
         }
-        // len >= 2: a lone quote both starts and ends with itself, and
-        // slicing 1..0 out of it panicked.
-        let cleaned = if line.len() >= 2
-            && ((line.starts_with('\'') && line.ends_with('\''))
-                || (line.starts_with('"') && line.ends_with('"')))
-        {
-            line[1..line.len() - 1].to_string()
-        } else {
-            line.replace("\\ ", " ")
-        };
-        let path = PathBuf::from(cleaned.trim());
-        if path.is_file() {
-            out.push(path);
-        }
+        out.extend(shell_words(line).into_iter().map(PathBuf::from).filter(|p| p.is_file()));
     }
     out
+}
+
+/// Split like a shell: spaces separate, quotes group, a backslash keeps the
+/// next character.
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars();
+    let mut started = false;
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') | (None, '\\') => {
+                if let Some(next) = chars.next() {
+                    cur.push(next);
+                    started = true;
+                }
+            }
+            (Some(_), c) => cur.push(c),
+            (None, '\'') | (None, '"') => {
+                quote = Some(c);
+                started = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut cur));
+                    started = false;
+                }
+            }
+            (None, c) => {
+                cur.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(cur);
+    }
+    words
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_words;
+
+    #[test]
+    fn dropped_names_are_unescaped_like_a_shell_would() {
+        assert_eq!(shell_words(r"/tmp/Meeting\ \(1\).m4a"), ["/tmp/Meeting (1).m4a"]);
+        assert_eq!(shell_words(r"/a/one.mp3 /a/two\ three.mp3"), ["/a/one.mp3", "/a/two three.mp3"]);
+        assert_eq!(shell_words("'/a/it''s.wav' \"/b/c d.wav\""), ["/a/its.wav", "/b/c d.wav"]);
+        assert_eq!(shell_words("'"), [""]);
+        assert!(shell_words("   ").is_empty());
+    }
 }
 
 /// Make `path` acceptable for `engine`. Returns the file to actually send,
@@ -112,10 +159,26 @@ pub fn prepare(path: &Path, engine: &str) -> Result<PathBuf, String> {
         } else {
             convert(path, "wav")
         }
+    } else if is_whisper_wav(path) {
+        // Already exactly what whisper-cli wants, which every wrat recording
+        // is. Converting anyway cost a process and a temp file per take, and
+        // without ffmpeg (a plain Linux or Windows box) it failed every take.
+        Ok(path.to_path_buf())
     } else {
         // whisper-cli wants 16 kHz wav.
         convert(path, "wav")
     }
+}
+
+/// 16 kHz, mono, 16-bit PCM?
+fn is_whisper_wav(path: &Path) -> bool {
+    ext_of(path) == "wav"
+        && hound::WavReader::open(path)
+            .map(|r| {
+                let s = r.spec();
+                s.sample_rate == 16_000 && s.channels == 1 && s.bits_per_sample == 16
+            })
+            .unwrap_or(false)
 }
 
 fn convert(path: &Path, target_ext: &str) -> Result<PathBuf, String> {

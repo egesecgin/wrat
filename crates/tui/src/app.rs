@@ -412,6 +412,12 @@ pub struct App {
     source_override: Option<String>,
     /// This take is a spoken instruction for the selected text, not dictation.
     command_take: bool,
+    /// The app this take should be pasted back into, noted when the take
+    /// *starts*. It used to be read when the take stopped, by which point the
+    /// stopping tap had already overwritten it with wrat's own terminal; and a
+    /// take started by hand picked up whatever app some earlier hotkey press
+    /// had left on file, and pasted there.
+    take_front: Option<String>,
     /// Follow the config file while running, so a change made in the app or
     /// another window shows up here. Off when command-line flags overrode
     /// settings for this run: re-reading the file would silently undo them.
@@ -528,6 +534,7 @@ impl App {
             history_return: Screen::Record,
             source_override,
             command_take,
+            take_front: None,
             quick,
             follow_config: true,
         }
@@ -595,6 +602,8 @@ impl App {
     /// `App::new`), not just this one.
     pub fn enable_hotkey_mode(&mut self) {
         self.hotkey_mode = true;
+        // The daemon noted where you were just before it opened this window.
+        self.take_front = crate::paste::front_app();
     }
 
     /// Quit with a randomly-picked exit animation (hotkey/auto flows).
@@ -625,7 +634,7 @@ impl App {
     /// Hand the text to the app the take started from, off the UI thread (it
     /// waits for the focus switch).
     fn paste_back(&mut self) {
-        let Some(app) = crate::paste::front_app() else { return };
+        let Some(app) = self.take_front.clone() else { return };
         let note = self.job_note.clone();
         std::thread::spawn(move || {
             if let Err(e) = crate::paste::paste_into(&app) {
@@ -825,7 +834,10 @@ impl App {
                             Screen::Record if self.capture.is_some() => self.stop_and_transcribe(),
                             Screen::Transcribing => {} // let it finish
                             // Already showed a result: a tap starts a fresh take.
-                            _ => self.restart_recording(),
+                            _ => {
+                                self.restart_recording();
+                                self.take_front = crate::paste::front_app();
+                            }
                         }
                     }
                     // Push-to-talk released: only ever ends a take, never
@@ -894,6 +906,9 @@ impl App {
                 self.capture_error = Some(e);
             }
             let seconds = cap.seconds();
+            if self.ticks.is_multiple_of(150) {
+                cap.checkpoint();
+            }
             // The system side has its own failure modes, none of which raise
             // an error. Say what is going on; each clears itself.
             let notice = match cap.system_state() {
@@ -2393,6 +2408,9 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         self.raise_window();
+        // A take started here, by hand, has no app to go back to; the hotkey
+        // path sets it again right after this.
+        self.take_front = None;
         self.finish_at = None;
         self.finishing = None;
         self.capture = None;
@@ -2446,7 +2464,7 @@ impl App {
 
         // The whole pipeline (archive, transcribe, clean up) lives in the core,
         // shared with the native app.
-        let front = crate::paste::front_app();
+        let front = self.take_front.clone();
         let job = wrat_core::take::TakeJob::from_cfg(&self.cfg, wav.clone(), front, self.command_take);
         self.wav_path = Some(wav);
         self.archive_path = job.archive.clone();

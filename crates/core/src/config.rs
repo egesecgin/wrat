@@ -96,8 +96,6 @@ pub struct Desk {
     pub show: String,
     /// "system", "dark" or "light".
     pub appearance: String,
-    /// Play a short sound when a take starts and ends.
-    pub sounds: bool,
     /// The capsule was dragged off its edge into a window of its own, here
     /// (x, y in screen points). None = docked to the edge.
     pub floating: Option<(i32, i32)>,
@@ -112,7 +110,6 @@ impl Default for Desk {
             viz: "wave".into(),
             show: "recording".into(),
             appearance: "system".into(),
-            sounds: true,
             floating: None,
         }
     }

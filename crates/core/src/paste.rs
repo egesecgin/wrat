@@ -26,12 +26,7 @@ fn stdout_of(cmd: &str, args: &[&str]) -> Option<String> {
 /// on X11.) `lsappinfo` needs no permission, which matters from a LaunchAgent.
 pub fn remember_front_app() {
     #[cfg(target_os = "macos")]
-    let front = stdout_of("lsappinfo", &["front"]).and_then(|asn| {
-        stdout_of("lsappinfo", &["info", "-only", "bundleid", &asn]).and_then(|line| {
-            let id = line.split_once('=')?.1.trim().trim_matches('"').to_string();
-            (!id.is_empty() && id != "[ NULL ]").then_some(id)
-        })
-    });
+    let front = frontmost();
     #[cfg(target_os = "linux")]
     let front = stdout_of("xdotool", &["getactivewindow"]);
     #[cfg(target_os = "windows")]
@@ -46,10 +41,47 @@ pub fn remember_front_app() {
     }
 }
 
+/// The bundle id of the app in front right now (macOS).
+#[cfg(target_os = "macos")]
+pub fn frontmost() -> Option<String> {
+    let asn = stdout_of("lsappinfo", &["front"])?;
+    let info = stdout_of("lsappinfo", &["info", "-only", "bundleid", &asn])?;
+    parse_bundle_id(&info)
+}
+
+/// Pull the id out of `"CFBundleIdentifier"="com.apple.Terminal"`.
+///
+/// lsappinfo sometimes answers with the whole record instead of the one line
+/// asked for (seen for apps mid-launch and for helpers without a connection).
+/// The old parser took everything after the first `=` and trimmed quotes off
+/// the two ends, so the "id" it stored was the bundle id, a stray quote and
+/// several more lines of record. Nothing matched that: auto-paste could not
+/// switch back, and per-app styles never applied. Take the quoted value on the
+/// id's own line, and insist it looks like a bundle id.
+#[cfg(any(target_os = "macos", test))]
+fn parse_bundle_id(info: &str) -> Option<String> {
+    // Depending on the macOS version the key is `"CFBundleIdentifier"` (the
+    // one-line answer) or `bundleID` (a line of the full record).
+    let line = info.lines().find(|l| {
+        let key = l.split('=').next().unwrap_or("").to_ascii_lowercase();
+        key.contains("cfbundleidentifier") || key.contains("bundleid")
+    })?;
+    let value = line.split_once('=')?.1.trim();
+    let id = value.strip_prefix('"')?.split('"').next()?;
+    let plausible = !id.is_empty()
+        && id.len() < 200
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    plausible.then(|| id.to_string())
+}
+
 /// The app the current take was started from, unless that's wrat's own terminal
 /// (dictating into wrat itself isn't a thing).
 pub fn front_app() -> Option<String> {
     let id = std::fs::read_to_string(front_file()).ok()?.trim().to_string();
+    // A file written by an older build can still hold a multi-line record.
+    if id.contains(char::is_whitespace) || id.contains('"') {
+        return None;
+    }
     let own = ["com.apple.Terminal", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm"];
     let terminal = crate::onboard::terminal_app();
     let hosting = own.iter().any(|o| o.to_lowercase().contains(&terminal.to_lowercase()) && *o == id);
@@ -82,7 +114,13 @@ fn shortcut(key: char) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let status = Command::new("osascript")
         .arg("-e")
-        .arg(format!("tell application \"System Events\" to keystroke \"{key}\" using command down"))
+        // By key code, not by character: `keystroke "v"` types whatever the
+        // current layout puts on that letter, and on a non-Latin layout that
+        // is not a paste.
+        .arg(format!(
+            "tell application \"System Events\" to key code {} using command down",
+            if key == 'c' { 8 } else { 9 }
+        ))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -113,7 +151,14 @@ pub fn copy_selection(app: &str) -> Result<String, String> {
     activate(app)?;
     let before = crate::clipboard::read();
     let _ = crate::clipboard::copy("");
-    shortcut('c')?;
+    if let Err(e) = shortcut('c') {
+        // Put back what was there: failing to copy must not also cost the
+        // clipboard it emptied to tell "copied nothing" from "copied the same".
+        if let Some(text) = &before {
+            let _ = crate::clipboard::copy(text);
+        }
+        return Err(e);
+    }
     std::thread::sleep(std::time::Duration::from_millis(200));
     let selection = crate::clipboard::read().unwrap_or_default();
     if selection.trim().is_empty() {
@@ -159,4 +204,96 @@ pub fn open_file(path: &std::path::Path) {
     #[cfg(target_os = "windows")]
     let mut cmd = Command::new("notepad");
     let _ = cmd.arg(path).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+// ── pasting from a native app (macOS) ───────────────────────────────────────
+// The terminal has to switch back to your app and then ask System Events to
+// type cmd+v, which costs two process launches, a quarter-second sleep and two
+// separate permissions. A window that never took focus needs none of that: the
+// app you were in is still in front, so the key press goes straight there.
+
+/// May this process post key presses? Reads the current state, never prompts.
+#[cfg(target_os = "macos")]
+pub fn can_post_keys() -> bool {
+    #[link(name = "ApplicationServices", kind = "framework")]
+    extern "C" {
+        fn AXIsProcessTrusted() -> u8;
+    }
+    unsafe { AXIsProcessTrusted() != 0 }
+}
+
+/// Open the Accessibility page, where that permission is granted.
+#[cfg(target_os = "macos")]
+pub fn open_accessibility_settings() {
+    let _ = Command::new("open")
+        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
+
+/// Press cmd+v in whatever app has focus, in-process. Needs Accessibility for
+/// this app; without it the text simply stays on the clipboard.
+#[cfg(target_os = "macos")]
+pub fn paste_here() -> Result<(), String> {
+    use std::ffi::c_void;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceCreate(state: i32) -> *mut c_void;
+        fn CGEventCreateKeyboardEvent(source: *mut c_void, key: u16, down: bool) -> *mut c_void;
+        fn CGEventSetFlags(event: *mut c_void, flags: u64);
+        fn CGEventPost(tap: u32, event: *mut c_void);
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(obj: *mut c_void);
+    }
+    const HID_STATE: i32 = 1; // kCGEventSourceStateHIDSystemState
+    const SESSION_TAP: u32 = 1; // kCGSessionEventTap
+    const COMMAND: u64 = 0x0010_0000; // kCGEventFlagMaskCommand
+    const KEY_V: u16 = 9;
+    if !can_post_keys() {
+        return Err("to paste for you, allow wrat under System Settings > Privacy & Security > Accessibility; the text is on your clipboard".into());
+    }
+    unsafe {
+        let source = CGEventSourceCreate(HID_STATE);
+        for down in [true, false] {
+            let event = CGEventCreateKeyboardEvent(source, KEY_V, down);
+            if event.is_null() {
+                if !source.is_null() {
+                    CFRelease(source);
+                }
+                return Err("could not create the paste key press; the text is on your clipboard".into());
+            }
+            CGEventSetFlags(event, COMMAND);
+            CGEventPost(SESSION_TAP, event);
+            CFRelease(event);
+            // A press and release in the same instant is dropped by some apps.
+            std::thread::sleep(std::time::Duration::from_millis(12));
+        }
+        if !source.is_null() {
+            CFRelease(source);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_bundle_id;
+
+    #[test]
+    fn bundle_ids_come_out_clean() {
+        assert_eq!(parse_bundle_id("\"CFBundleIdentifier\"=\"com.apple.Terminal\"").as_deref(), Some("com.apple.Terminal"));
+        // The whole-record answer that used to be stored verbatim.
+        let record = "\"CFBundleIdentifier\"=\"com.apple.Terminal\"\n    bundle path=[ NULL ] \n    executable path=[ NULL ] \n !cgsConnection !signalled type=[ NULL ]";
+        assert_eq!(parse_bundle_id(record).as_deref(), Some("com.apple.Terminal"));
+        assert_eq!(parse_bundle_id("\"CFBundleIdentifier\"=[ NULL ]"), None);
+        assert_eq!(parse_bundle_id(""), None);
+        // What macOS 27 actually prints, `-only bundleid` or not.
+        let full = "[ NULL ]  ASN:0x0-0x316d16a: (in front) \n    bundleID=\"com.tinyspeck.slackmacgap\"\n    bundle path=[ NULL ] \n !cgsConnection";
+        assert_eq!(parse_bundle_id(full).as_deref(), Some("com.tinyspeck.slackmacgap"));
+        assert_eq!(parse_bundle_id("[ NULL ]  ASN:0x0-0x1: \n    bundleID=[ NULL ] \n"), None);
+        assert_eq!(parse_bundle_id("\"CFBundleIdentifier\"=\"not a bundle id\""), None);
+    }
 }

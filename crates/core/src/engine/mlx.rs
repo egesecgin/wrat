@@ -118,8 +118,19 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
         .and_then(|s| s.to_str())
         .unwrap_or("recording");
     let txt_path = out_dir.join(format!("{stem}.txt"));
-    let text = std::fs::read_to_string(&txt_path)
-        .map_err(|e| format!("mlx_whisper produced no output ({e})"))?;
+    let text = std::fs::read_to_string(&txt_path);
     let _ = std::fs::remove_dir_all(&out_dir);
+    // mlx_whisper catches its own failures, prints "Skipping ..." and exits 0,
+    // so a missing ffmpeg or a failed model download looked like "no output
+    // (os error 2)". What it printed is the actual reason.
+    let text = text.map_err(|_| {
+        let said = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let why = super::tail(&said);
+        if why.trim().is_empty() {
+            "mlx_whisper produced no transcript".to_string()
+        } else {
+            format!("mlx_whisper produced no transcript: {why}")
+        }
+    })?;
     Ok(super::one_line(&text))
 }
