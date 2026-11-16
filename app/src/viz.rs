@@ -176,7 +176,7 @@ impl Canvas {
 
     /// A rounded bar, antialiased from its distance field. The colour may vary
     /// down the bar: `color` gets 0.0 at the top and 1.0 at the bottom.
-    fn bar(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, alpha: f32, color: impl Fn(f32) -> [f32; 3]) {
+    pub fn bar(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, radius: f32, alpha: f32, color: impl Fn(f32) -> [f32; 3]) {
         if x1 <= x0 || y1 <= y0 || alpha <= 0.0 {
             return;
         }
@@ -260,6 +260,13 @@ fn wave(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     }
 }
 
+/// Band level to bar height. The bands are decibels mapped onto 0..1, where a
+/// speaking voice lives between about 0.35 and 0.8; stretch that to the full
+/// height so normal speech fills the view and room noise stays flat.
+fn shape(band: f32) -> f32 {
+    ((band - 0.3) / 0.5).clamp(0.0, 1.0).powf(1.25)
+}
+
 /// The spectrum as mirrored rounded bars, low notes on the left.
 fn bars(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let (w, h) = (c.w as f32, c.h as f32);
@@ -272,8 +279,8 @@ fn bars(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
         let at = i as f32 / n as f32 * (BANDS as f32 * 0.86);
         let (lo, f) = (at as usize, at.fract());
         let pick = |v: &[f32]| v[lo.min(BANDS - 1)] * (1.0 - f) + v[(lo + 1).min(BANDS - 1)] * f;
-        let v = pick(&s.bands).powf(1.4);
-        let peak = pick(&s.peaks).powf(1.4);
+        let v = shape(pick(&s.bands));
+        let peak = shape(pick(&s.peaks));
         let x0 = left + i as f32 * pitch;
         let tall = (bar + v * (h - bar)).min(h);
         let y0 = (h - tall) / 2.0;
@@ -310,7 +317,7 @@ fn aura(c: &mut Canvas, s: &Signal, pal: &Palette, _scale: f32) {
         (energy(2), 2.6, 1.9, 0.92),
     ];
     for (k, (e, freq, speed, tone)) in layers.into_iter().enumerate() {
-        let amp = (0.10 + 0.55 * s.level_soft + 0.9 * e).min(1.0) * h * 0.48;
+        let amp = (0.16 + 0.8 * s.level_soft + 1.1 * shape(e + 0.2)).min(1.0) * h * 0.5;
         let color = rgb(pal.rgb(tone));
         let phase = s.t * speed + k as f32 * 2.1;
         for x in 0..w {
@@ -319,7 +326,7 @@ fn aura(c: &mut Canvas, s: &Signal, pal: &Palette, _scale: f32) {
             let taper = (std::f32::consts::PI * u).sin().powf(1.3);
             let ripple = (u * freq * std::f32::consts::TAU + phase).sin() * 0.5
                 + (u * freq * 2.3 * std::f32::consts::TAU - phase * 1.4).sin() * 0.22;
-            let reach = (0.38 + ripple.abs()) * amp * taper;
+            let reach = (0.5 + 0.7 * ripple.abs()) * amp * taper;
             if reach <= 0.2 {
                 continue;
             }
@@ -410,8 +417,8 @@ fn pixel(c: &mut Canvas, s: &Signal, pal: &Palette, scale: f32) {
     let top = ((h - (rows as f32 * pitch - gap)) / 2.0).round();
     for i in 0..cols {
         let at = i as f32 / cols as f32 * (BANDS as f32 * 0.86);
-        let v = s.bands[(at as usize).min(BANDS - 1)].powf(1.3);
-        let peak = s.peaks[(at as usize).min(BANDS - 1)].powf(1.3);
+        let v = shape(s.bands[(at as usize).min(BANDS - 1)]);
+        let peak = shape(s.peaks[(at as usize).min(BANDS - 1)]);
         let lit = (v * rows as f32).round() as usize;
         let cap = ((peak * rows as f32).round() as usize).min(rows);
         for r in 0..rows {
