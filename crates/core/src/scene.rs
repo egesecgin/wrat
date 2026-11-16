@@ -169,8 +169,8 @@ impl Scene {
             self.rain = (0..128)
                 .map(|i| {
                     (
-                        crate::ui::viz_noise(i as u16, 71, 1) * 1.5,
-                        0.004 + crate::ui::viz_noise(i as u16, 73, 1) * 0.02,
+                        crate::noise::cell_noise(i as u16, 71, 1) * 1.5,
+                        0.004 + crate::noise::cell_noise(i as u16, 73, 1) * 0.02,
                     )
                 })
                 .collect();
@@ -180,8 +180,8 @@ impl Scene {
             let band = self.bands[i * nb / 128];
             *pos += *speed + band * 0.06 + raw * 0.01;
             if *pos > 1.3 {
-                *pos = -0.1 - crate::ui::viz_noise(i as u16, 79, self.ridge_tick) * 0.3;
-                *speed = 0.004 + crate::ui::viz_noise(i as u16, 83, self.ridge_tick) * 0.02;
+                *pos = -0.1 - crate::noise::cell_noise(i as u16, 79, self.ridge_tick) * 0.3;
+                *speed = 0.004 + crate::noise::cell_noise(i as u16, 83, self.ridge_tick) * 0.02;
             }
         }
 
@@ -193,14 +193,14 @@ impl Scene {
         if self.swarm.is_empty() {
             self.swarm = (0..200)
                 .map(|i| {
-                    let a = crate::ui::viz_noise(i as u16, 91, 1) * std::f32::consts::TAU;
-                    let r = 0.04 + crate::ui::viz_noise(i as u16, 93, 1) * 0.10;
+                    let a = crate::noise::cell_noise(i as u16, 91, 1) * std::f32::consts::TAU;
+                    let r = 0.04 + crate::noise::cell_noise(i as u16, 93, 1) * 0.10;
                     (
                         0.5 + a.cos() * r * 0.5,
                         0.5 + a.sin() * r,
                         0.0,
                         0.0,
-                        crate::ui::viz_noise(i as u16, 97, 1),
+                        crate::noise::cell_noise(i as u16, 97, 1),
                     )
                 })
                 .collect();
@@ -218,13 +218,13 @@ impl Scene {
             // so the cloud has depth instead of collapsing to one circle.
             // Radii stay small, the swarm sits in the middle of the panel
             // instead of sprawling into the corners.
-            let home = 0.045 + crate::ui::viz_noise(seed, 111, 1) * 0.105;
-            let spin = if crate::ui::viz_noise(seed, 113, 1) > 0.5 {
+            let home = 0.045 + crate::noise::cell_noise(seed, 111, 1) * 0.105;
+            let spin = if crate::noise::cell_noise(seed, 113, 1) > 0.5 {
                 1.0
             } else {
                 -1.0
             };
-            let speed = 0.6 + crate::ui::viz_noise(seed, 117, 1) * 1.8;
+            let speed = 0.6 + crate::noise::cell_noise(seed, 117, 1) * 1.8;
 
             let (dx, dy) = (p.0 - 0.5, p.1 - 0.5);
             let dist = (dx * dx + dy * dy).sqrt().max(0.001);
@@ -241,8 +241,8 @@ impl Scene {
             // Slow swirling noise field: the "playful" wander, also mostly
             // voice-driven so silence stays still.
             let wander = 0.00006 + self.level * 0.0020;
-            let n1 = crate::ui::viz_noise(seed, 121, (t * 1.7) as u32) - 0.5;
-            let n2 = crate::ui::viz_noise(seed, 127, (t * 1.9) as u32 + 7) - 0.5;
+            let n1 = crate::noise::cell_noise(seed, 121, (t * 1.7) as u32) - 0.5;
+            let n2 = crate::noise::cell_noise(seed, 127, (t * 1.9) as u32 + 7) - 0.5;
 
             p.2 += dx / dist * (radial + burst) - dy / dist * tangential + n1 * wander;
             p.3 += dy / dist * (radial + burst) + dx / dist * tangential + n2 * wander;

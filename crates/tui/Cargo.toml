@@ -1,0 +1,16 @@
+[package]
+name = "wrat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Record, watch your voice, get text. A tiny terminal whisper recorder with a live spectrogram."
+keywords = ["whisper", "transcription", "tui", "audio", "spectrogram"]
+categories = ["command-line-utilities", "multimedia::audio"]
+
+[dependencies]
+wrat-core = { path = "../core" }
+ratatui = "0.29"
+crossterm = "0.28"
+ureq = { version = "2", features = ["json"] }
+dirs = "6"

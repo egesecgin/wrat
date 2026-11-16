@@ -1,33 +1,15 @@
-[package]
-name = "wrat"
-version = "0.1.0"
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/tui"]
+# The native app (app/) is its own workspace: it pins a newer toolchain and
+# patches winit/wgpu for Rune, and none of that should touch the terminal build.
+exclude = ["app"]
+
+[workspace.package]
+version = "0.2.0"
 edition = "2021"
-description = "Record, watch your voice, get text. A tiny terminal whisper recorder with a live spectrogram."
 license = "MIT"
 repository = "https://github.com/ekmekswiss/wrat"
-keywords = ["whisper", "transcription", "tui", "audio", "spectrogram"]
-categories = ["command-line-utilities", "multimedia::audio"]
-
-[dependencies]
-ratatui = "0.29"
-crossterm = "0.28"
-cpal = "0.17"
-hound = "3.5"
-realfft = "3.4"
-arboard = "3.5"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-dirs = "6"
-ureq = { version = "2", features = ["json"] }
-global-hotkey = "0.7"
-
-# Already in the tree through cpal; used directly for the system-audio tap,
-# which cpal can only build per-output-device and never for a device with a mic.
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2 = "0.6"
-objc2-core-audio = "0.3"
-objc2-core-foundation = "0.3"
-objc2-foundation = "0.3"
 
 # Note: opt-level "z"/"s" miscompiles CoreAudio device enumeration on macOS
 # (segfault in cpal's device listing); opt-level 2 is safe and still tiny.

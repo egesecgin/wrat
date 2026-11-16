@@ -1,26 +1,16 @@
 mod app;
-mod audio;
-mod branding;
-mod clipboard;
-mod config;
-mod daemon;
-#[cfg(not(target_os = "macos"))]
-mod desktop_entry;
-mod dsp;
-mod engine;
-mod history;
-mod icon;
-#[cfg(target_os = "macos")]
-mod macapp;
-mod media;
-mod onboard;
-mod paste;
-mod polish;
-mod scene;
-mod service;
-#[cfg(target_os = "macos")]
-mod systap;
 mod ui;
+
+// The engine room lives in wrat-core; re-exported here so every `crate::audio`
+// style path in the UI keeps reading the way it always has.
+#[cfg(not(target_os = "macos"))]
+pub(crate) use wrat_core::desktop_entry;
+#[cfg(target_os = "macos")]
+pub(crate) use wrat_core::{macapp, systap};
+pub(crate) use wrat_core::{
+    audio, branding, clipboard, config, daemon, dsp, engine, history, media, onboard, paste, polish,
+    scene, service,
+};
 
 use std::process::exit;
 

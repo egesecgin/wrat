@@ -2229,11 +2229,21 @@ dependencies = [
 
 [[package]]
 name = "wrat"
-version = "0.1.0"
+version = "0.2.0"
+dependencies = [
+ "crossterm",
+ "dirs",
+ "ratatui",
+ "ureq",
+ "wrat-core",
+]
+
+[[package]]
+name = "wrat-core"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "cpal",
- "crossterm",
  "dirs",
  "global-hotkey",
  "hound",
@@ -2241,7 +2251,6 @@ dependencies = [
  "objc2-core-audio",
  "objc2-core-foundation",
  "objc2-foundation",
- "ratatui",
  "realfft",
  "serde",
  "serde_json",

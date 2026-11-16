@@ -881,14 +881,7 @@ fn finish_spiral(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
 
 const SPARKS: [char; 6] = ['✦', '✧', '˖', '·', '+', '*'];
 
-/// Cheap deterministic per-cell noise, no rng state, twinkles over time.
-pub fn cell_noise(x: u16, y: u16, salt: u32) -> f32 {
-    let mut h = (x as u32).wrapping_mul(374_761_393)
-        ^ (y as u32).wrapping_mul(668_265_263)
-        ^ salt.wrapping_mul(2_246_822_519);
-    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
-    ((h >> 8) & 0xffff) as f32 / 65_535.0
-}
+pub use wrat_core::noise::cell_noise;
 
 /// A well-mixed seed for anything rolled at random. The obvious clock-derived
 /// value is a trap: macOS reports time in whole microseconds, so `subsec_nanos`

@@ -1,0 +1,26 @@
+//! Everything wrat does that isn't drawing: recording, the spectrum, engines,
+//! clean-up, pasting, history, settings, the global-hotkey daemon. The terminal
+//! app (`crates/tui`) and the native app (`app/`) are two faces on this.
+
+pub mod audio;
+pub mod branding;
+pub mod clipboard;
+pub mod config;
+pub mod daemon;
+#[cfg(not(target_os = "macos"))]
+pub mod desktop_entry;
+pub mod dsp;
+pub mod engine;
+pub mod history;
+pub mod icon;
+#[cfg(target_os = "macos")]
+pub mod macapp;
+pub mod media;
+pub mod noise;
+pub mod onboard;
+pub mod paste;
+pub mod polish;
+pub mod scene;
+pub mod service;
+#[cfg(target_os = "macos")]
+pub mod systap;
