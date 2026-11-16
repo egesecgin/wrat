@@ -97,11 +97,23 @@ pub fn install() -> Result<String, String> {
         std::fs::write(&plist_path, plist).map_err(|e| e.to_string())?;
         // bootout first so re-install picks up a moved binary
         let _ = launchctl(&["bootout", &format!("gui/{}/{MAC_LABEL}", uid())]);
-        launchctl(&[
-            "bootstrap",
-            &format!("gui/{}", uid()),
-            &plist_path.display().to_string(),
-        ])?;
+        // bootout returns before launchd has finished letting go of the old
+        // agent, and a bootstrap that arrives in that window fails with
+        // "Bootstrap failed: 5: Input/output error", leaving no daemon at all.
+        // So give it a moment, and a few tries.
+        let mut started = Err(String::new());
+        for attempt in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 { 150 } else { 400 }));
+            started = launchctl(&[
+                "bootstrap",
+                &format!("gui/{}", uid()),
+                &plist_path.display().to_string(),
+            ]);
+            if started.is_ok() {
+                break;
+            }
+        }
+        started?;
         Ok(format!(
             "daemon installed & started, runs at every login ({})",
             plist_path.display()
