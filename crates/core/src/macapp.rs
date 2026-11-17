@@ -119,7 +119,7 @@ pub fn write_icon(out_icns: &Path) -> Result<(), String> {
 }
 
 /// Build an .icns from any square RGBA renderer, at every size macOS wants.
-pub fn write_icns(out_icns: &Path, render: &dyn Fn(usize) -> Vec<u8>) -> Result<(), String> {
+pub fn write_icns(out_icns: &Path, render: &dyn Fn(usize) -> Vec<[u8; 4]>) -> Result<(), String> {
     let tmp = std::env::temp_dir().join(format!("wrat-icon-{}", std::process::id()));
     let iconset = tmp.join("AppIcon.iconset");
     std::fs::create_dir_all(&iconset).map_err(|e| e.to_string())?;

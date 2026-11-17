@@ -2,14 +2,16 @@ pub mod cloud;
 mod mlx;
 mod parakeet;
 mod whisper_cpp;
+mod whistle;
 
 use std::path::PathBuf;
 
 /// Engine ids in display order: on-device first, then cloud.
-pub const ENGINES: [&str; 9] = [
+pub const ENGINES: [&str; 10] = [
     "mlx",
     "parakeet",
     "whispercpp",
+    "whistle",
     "openai",
     "groq",
     "mistral",
@@ -57,6 +59,7 @@ pub fn label(engine: &str) -> &'static str {
         "mlx" => "MLX Whisper",
         "parakeet" => "Parakeet MLX",
         "whispercpp" => "whisper.cpp",
+        "whistle" => "Whistle",
         _ => cloud::provider(engine).map(|p| p.label).unwrap_or("unknown"),
     }
 }
@@ -66,6 +69,7 @@ pub fn default_model(engine: &str) -> &'static str {
         "mlx" => "mlx-community/whisper-large-v3-turbo",
         "parakeet" => "mlx-community/parakeet-tdt-0.6b-v3",
         "whispercpp" => "base.en",
+        "whistle" => "whistle",
         // Cloud providers list their recommended model first, so there is no
         // second table to keep in sync (there used to be, and it drifted).
         _ => cloud::first_model(engine).unwrap_or(""),
@@ -79,6 +83,7 @@ pub fn available(engine: &str, api_key: Option<&str>) -> Result<(), String> {
         "mlx" => mlx::available(),
         "parakeet" => parakeet::available(),
         "whispercpp" => whisper_cpp::available(),
+        "whistle" => whistle::available(),
         _ => match cloud::provider(engine) {
             Some(p) => {
                 if api_key.is_some() {
@@ -97,6 +102,7 @@ pub fn models(engine: &str) -> Vec<ModelInfo> {
         "mlx" => mlx::models(),
         "parakeet" => parakeet::models(),
         "whispercpp" => whisper_cpp::models(),
+        "whistle" => whistle::models(),
         _ => cloud::models(engine),
     }
 }
@@ -106,6 +112,7 @@ pub fn transcribe(engine: &str, job: &Job) -> Result<String, String> {
         "mlx" => mlx::transcribe(job),
         "parakeet" => parakeet::transcribe(job),
         "whispercpp" => whisper_cpp::transcribe(job),
+        "whistle" => whistle::transcribe(job),
         _ => cloud::transcribe(engine, job),
     }
 }
@@ -274,7 +281,19 @@ impl Download {
         });
         let worker = dl.clone();
         std::thread::spawn(move || {
-            let result = fetch(&url, &dest, &worker);
+            // Some engines need more than the model file (Whistle: its runner).
+            let extra = if worker.engine == "whistle" { whistle::companions() } else { Vec::new() };
+            let mut result = fetch(&url, &dest, &worker);
+            for (url, dest) in extra {
+                if result.is_ok() {
+                    worker.total.store(0, std::sync::atomic::Ordering::Relaxed);
+                    worker.received.store(0, std::sync::atomic::Ordering::Relaxed);
+                    result = fetch(&url, &dest, &worker);
+                }
+            }
+            if result.is_ok() && worker.engine == "whistle" {
+                whistle::after_download();
+            }
             if let Ok(mut done) = worker.done.lock() {
                 *done = Some(result);
             }
