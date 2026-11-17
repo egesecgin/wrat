@@ -115,6 +115,11 @@ pub fn uninstall() -> Result<String, String> {
 // ── icon: rasterize the shared pixel logo, convert via macOS's own tools ───
 
 pub fn write_icon(out_icns: &Path) -> Result<(), String> {
+    write_icns(out_icns, &|size| crate::icon::render(size))
+}
+
+/// Build an .icns from any square RGBA renderer, at every size macOS wants.
+pub fn write_icns(out_icns: &Path, render: &dyn Fn(usize) -> Vec<u8>) -> Result<(), String> {
     let tmp = std::env::temp_dir().join(format!("wrat-icon-{}", std::process::id()));
     let iconset = tmp.join("AppIcon.iconset");
     std::fs::create_dir_all(&iconset).map_err(|e| e.to_string())?;
@@ -132,7 +137,7 @@ pub fn write_icon(out_icns: &Path) -> Result<(), String> {
         (1024, "icon_512x512@2x"),
     ];
     for (size, name) in SIZES {
-        crate::icon::write_png(&iconset.join(format!("{name}.png")), size, &crate::icon::render(size))?;
+        crate::icon::write_png(&iconset.join(format!("{name}.png")), size, &render(size))?;
     }
     run("iconutil", &["-c", "icns", path_str(&iconset), "-o", path_str(out_icns)])?;
     let _ = std::fs::remove_dir_all(&tmp);

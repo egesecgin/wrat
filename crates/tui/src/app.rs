@@ -14,7 +14,6 @@ use ratatui::layout::Rect;
 use ratatui::DefaultTerminal;
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -221,24 +220,7 @@ pub struct Dropdown {
     pub hover: usize,
 }
 
-/// A model download running on a worker thread; UI polls the atomics.
-pub struct Download {
-    pub engine: String,
-    pub model_id: String,
-    pub received: AtomicU64,
-    pub total: AtomicU64,
-    pub done: Mutex<Option<Result<(), String>>>,
-}
-
-impl Download {
-    pub fn progress(&self) -> Option<f64> {
-        let total = self.total.load(Ordering::Relaxed);
-        if total == 0 {
-            return None;
-        }
-        Some(self.received.load(Ordering::Relaxed) as f64 / total as f64)
-    }
-}
+pub use wrat_core::engine::Download;
 
 pub struct EngineRow {
     pub id: String,
@@ -1084,7 +1066,13 @@ impl App {
         if let Some(result) = finished {
             let dl = self.download.take().unwrap();
             let status = match result {
-                Ok(()) => format!("downloaded {}, press enter to use it", dl.model_id),
+                Ok(()) => {
+                    // You asked for it, so it is the one in use now. It used to
+                    // sit there downloaded until a second Enter picked it.
+                    self.cfg.models.insert(dl.engine.clone(), dl.model_id.clone());
+                    self.cfg.save();
+                    format!("✓ {} downloaded and selected", dl.model_id)
+                }
                 Err(e) => format!("download failed: {e}"),
             };
             self.settings.status = status.clone();
@@ -2384,21 +2372,9 @@ impl App {
     }
 
     fn start_download(&mut self, model_id: String, url: String, dest: PathBuf) {
-        let dl = Arc::new(Download {
-            engine: self.cfg.engine.clone(),
-            model_id,
-            received: AtomicU64::new(0),
-            total: AtomicU64::new(0),
-            done: Mutex::new(None),
-        });
-        self.download = Some(dl.clone());
+        let dl = Download::start(&self.cfg.engine, &model_id, url, dest);
         self.settings.status = format!("downloading {}…", dl.model_id);
-        std::thread::spawn(move || {
-            let result = download_file(&url, &dest, &dl);
-            if let Ok(mut done) = dl.done.lock() {
-                *done = Some(result);
-            }
-        });
+        self.download = Some(dl);
     }
 
     fn restart_recording(&mut self) {
@@ -2561,37 +2537,4 @@ fn pick_default_engine(cfg: &Config) -> String {
     // Nothing installed: default to whisper.cpp (best install story everywhere)
     //, the UI will show the install hint.
     "whispercpp".to_string()
-}
-
-fn download_file(url: &str, dest: &std::path::Path, dl: &Download) -> Result<(), String> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("could not create {parent:?}: {e}"))?;
-    }
-    let response = ureq::get(url)
-        .timeout(std::time::Duration::from_secs(3600))
-        .call()
-        .map_err(|e| format!("request failed: {e}"))?;
-    if let Some(len) = response
-        .header("content-length")
-        .and_then(|v| v.parse::<u64>().ok())
-    {
-        dl.total.store(len, Ordering::Relaxed);
-    }
-
-    let tmp = dest.with_extension("part");
-    let mut file =
-        std::fs::File::create(&tmp).map_err(|e| format!("could not create file: {e}"))?;
-    let mut reader = response.into_reader();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = std::io::Read::read(&mut reader, &mut buf).map_err(|e| format!("read: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        std::io::Write::write_all(&mut file, &buf[..n]).map_err(|e| format!("write: {e}"))?;
-        dl.received.fetch_add(n as u64, Ordering::Relaxed);
-    }
-    drop(file);
-    std::fs::rename(&tmp, dest).map_err(|e| format!("could not move file into place: {e}"))?;
-    Ok(())
 }

@@ -249,3 +249,85 @@ fn read_total_ram_gb() -> Option<u64> {
         None
     }
 }
+
+// ── downloading a model ─────────────────────────────────────────────────────
+
+/// A model download running on a worker thread; whoever draws it reads the
+/// counters.
+pub struct Download {
+    pub engine: String,
+    pub model_id: String,
+    pub received: std::sync::atomic::AtomicU64,
+    pub total: std::sync::atomic::AtomicU64,
+    pub done: std::sync::Mutex<Option<Result<(), String>>>,
+}
+
+impl Download {
+    /// Start fetching `url` into `dest`. Returns at once.
+    pub fn start(engine: &str, model_id: &str, url: String, dest: PathBuf) -> std::sync::Arc<Download> {
+        let dl = std::sync::Arc::new(Download {
+            engine: engine.to_string(),
+            model_id: model_id.to_string(),
+            received: Default::default(),
+            total: Default::default(),
+            done: std::sync::Mutex::new(None),
+        });
+        let worker = dl.clone();
+        std::thread::spawn(move || {
+            let result = fetch(&url, &dest, &worker);
+            if let Ok(mut done) = worker.done.lock() {
+                *done = Some(result);
+            }
+        });
+        dl
+    }
+
+    /// 0.0..1.0 once the size is known.
+    pub fn progress(&self) -> Option<f64> {
+        use std::sync::atomic::Ordering;
+        let total = self.total.load(Ordering::Relaxed);
+        (total > 0).then(|| self.received.load(Ordering::Relaxed) as f64 / total as f64)
+    }
+
+    pub fn finished(&self) -> Option<Result<(), String>> {
+        self.done.lock().ok().and_then(|g| g.clone())
+    }
+}
+
+fn fetch(url: &str, dest: &std::path::Path, dl: &Download) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("could not create {parent:?}: {e}"))?;
+    }
+    let response = ureq::get(url)
+        .timeout(std::time::Duration::from_secs(3600))
+        .call()
+        .map_err(|e| format!("request failed: {e}"))?;
+    let expected = response.header("content-length").and_then(|v| v.parse::<u64>().ok());
+    if let Some(len) = expected {
+        dl.total.store(len, Ordering::Relaxed);
+    }
+    let tmp = dest.with_extension("part");
+    let mut file = std::fs::File::create(&tmp).map_err(|e| format!("could not create file: {e}"))?;
+    let mut reader = response.into_reader();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = std::io::Read::read(&mut reader, &mut buf).map_err(|e| format!("the download broke off: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        std::io::Write::write_all(&mut file, &buf[..n]).map_err(|e| format!("could not write the file: {e}"))?;
+        dl.received.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    drop(file);
+    // A connection that closes early ends the read loop exactly like a
+    // finished one, and half a model moved into place is a model that fails
+    // every transcription from then on.
+    let got = dl.received.load(Ordering::Relaxed);
+    if expected.is_some_and(|len| got != len) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("the download stopped early ({got} of {} bytes), try again", expected.unwrap_or(0)));
+    }
+    std::fs::rename(&tmp, dest).map_err(|e| format!("could not move file into place: {e}"))?;
+    Ok(())
+}

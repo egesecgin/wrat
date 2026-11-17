@@ -92,6 +92,14 @@ pub struct Desk {
     pub show: String,
     /// "system", "dark" or "light".
     pub appearance: String,
+    /// "pill": the small capsule on the screen edge. "stage": a window of its
+    /// own that you can drag anywhere and resize, the graph filling it.
+    pub mode: String,
+    /// The stage window's size, in points, as you last left it.
+    pub stage: (f32, f32),
+    /// What plays when a take lands: one of the app's done effects by name,
+    /// "random", or "off".
+    pub done: String,
 }
 
 impl Default for Desk {
@@ -103,6 +111,9 @@ impl Default for Desk {
             viz: "wave".into(),
             show: "recording".into(),
             appearance: "system".into(),
+            mode: "pill".into(),
+            stage: (360.0, 300.0),
+            done: "random".into(),
         }
     }
 }

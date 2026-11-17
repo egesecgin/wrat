@@ -79,7 +79,8 @@ impl Combo {
             if !s.is_empty() {
                 s.push('+');
             }
-            s.push_str(&self.key);
+            let said = SIDED.iter().find(|(name, ..)| *name == self.key).map(|(_, said, _)| *said);
+            s.push_str(said.unwrap_or(&self.key));
         }
         s
     }
@@ -120,32 +121,51 @@ impl Combo {
                 key => combo.key = key.to_string(),
             }
         }
-        if combo.key.is_empty() {
-            // Modifier-only combo ("ctrl+shift"): tap the modifiers together
-            // and release. Needs at least two so a stray shift can't fire it.
-            let count = [combo.cmd, combo.ctrl, combo.alt, combo.shift]
-                .iter()
-                .filter(|b| **b)
-                .count();
-            return if count >= 2 { Some(combo) } else { None };
+        let held = combo.cmd || combo.ctrl || combo.alt || combo.shift;
+        // One side of one modifier ("ralt") is a key of its own only when it
+        // stands alone; next to anything else it is just that modifier.
+        if let Some((_, _, which)) = SIDED.iter().find(|(name, ..)| *name == combo.key) {
+            if held {
+                match *which {
+                    "cmd" => combo.cmd = true,
+                    "ctrl" => combo.ctrl = true,
+                    "alt" => combo.alt = true,
+                    "shift" => combo.shift = true,
+                    _ => {}
+                }
+                combo.key.clear();
+            }
         }
-        // A plain letter makes a terrible global hotkey; a function key that
-        // nothing else uses (F13-F24, or F1-F12 if you like) is a fine one.
-        let function_key = combo
-            .key
-            .strip_prefix('f')
-            .and_then(|n| n.parse::<u8>().ok())
-            .is_some_and(|n| (1..=24).contains(&n));
-        if !(combo.cmd || combo.ctrl || combo.alt || function_key) {
-            return None;
-        }
-        Some(combo)
+        // Anything goes: a combination, a key on its own, a pair of modifiers,
+        // a single one. What makes a good shortcut is the user's call.
+        (held || !combo.key.is_empty()).then_some(combo)
     }
 
+    /// A shortcut with no ordinary key in it: modifiers held together, or one
+    /// particular modifier key. These are watched rather than registered.
     pub fn is_modifier_only(&self) -> bool {
-        self.key.is_empty()
+        self.key.is_empty() || self.sided().is_some()
+    }
+
+    /// The single physical modifier key this shortcut is, if it is one.
+    pub fn sided(&self) -> Option<&'static str> {
+        SIDED.iter().find(|(name, ..)| *name == self.key).map(|(name, ..)| *name)
     }
 }
+
+/// Single modifier keys that can be a shortcut by themselves: (name in the
+/// config, how to say it, the modifier it is).
+pub const SIDED: [(&str, &str, &str); 9] = [
+    ("lctrl", "left ctrl", "ctrl"),
+    ("rctrl", "right ctrl", "ctrl"),
+    ("lalt", "left alt", "alt"),
+    ("ralt", "right alt", "alt"),
+    ("lshift", "left shift", "shift"),
+    ("rshift", "right shift", "shift"),
+    ("lcmd", "left cmd", "cmd"),
+    ("rcmd", "right cmd", "cmd"),
+    ("fn", "fn", ""),
+];
 
 pub fn presets() -> Vec<Combo> {
     let combo = |cmd, ctrl, alt, shift, key: &str| Combo {
@@ -302,7 +322,6 @@ pub fn spawn_warm(engine: String, model: String) -> InstallJob {
             // Empty transcript on silence is success, the model loaded.
             match outcome {
                 Ok(_) => Ok(()),
-                Err(e) if e.contains("no output") => Ok(()),
                 Err(e) => Err(e),
             }
         })();
@@ -788,4 +807,30 @@ pub fn write_target(target: &HotkeyTarget) -> Result<String, String> {
     content.push_str(&block);
     std::fs::write(path, content).map_err(|e| format!("could not write {}: {e}", path.display()))?;
     Ok(format!("written to {}, {}", path.display(), target.reload_hint))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Combo;
+
+    #[test]
+    fn any_key_can_be_a_shortcut() {
+        let round = |text: &str| Combo::parse(text).map(|c| c.canonical());
+        assert_eq!(round("ctrl+shift").as_deref(), Some("ctrl+shift"));
+        assert_eq!(round("cmd+shift+k").as_deref(), Some("cmd+shift+k"));
+        // A key on its own, a function key, one modifier, one side of one.
+        assert_eq!(round("j").as_deref(), Some("j"));
+        assert_eq!(round("f18").as_deref(), Some("f18"));
+        assert_eq!(round("alt").as_deref(), Some("alt"));
+        assert_eq!(round("ralt").as_deref(), Some("ralt"));
+        assert_eq!(round("fn").as_deref(), Some("fn"));
+        assert!(Combo::parse("ralt").unwrap().is_modifier_only());
+        assert!(Combo::parse("fn").unwrap().is_modifier_only());
+        assert!(!Combo::parse("f18").unwrap().is_modifier_only());
+        // Next to another key, a sided name is just that modifier.
+        assert_eq!(round("ctrl+ralt").as_deref(), Some("ctrl+alt"));
+        assert_eq!(Combo::parse("ralt").unwrap().human(), "right alt");
+        assert_eq!(round(""), None);
+        assert_eq!(round("ctrl++k"), None);
+    }
 }

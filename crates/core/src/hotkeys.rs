@@ -64,11 +64,25 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
     let on: Handler = Arc::new(on);
     let ptt = cfg.push_to_talk();
     let mut taps: Vec<(Combo, Option<&'static str>, String)> = Vec::new();
+    let mut wanted: Vec<(Want, Option<&'static str>)> = Vec::new();
     let mut keyed: Vec<(Combo, Option<&'static str>, String)> = Vec::new();
     let mut skipped = Vec::new();
     for (text, source) in cfg.hotkeys() {
         match Combo::parse(&text) {
-            Some(combo) if combo.is_modifier_only() => taps.push((combo, source, text)),
+            Some(combo) if combo.is_modifier_only() => {
+                let phys = match combo.sided() {
+                    Some(name) => match keys::physical(name) {
+                        Some(code) => Some(code),
+                        None => {
+                            skipped.push(format!("{text}: that key can't be watched on this system"));
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+                wanted.push((Want { mask: mask_of(&combo), phys }, source));
+                taps.push((combo, source, text));
+            }
             Some(combo) => keyed.push((combo, source, text)),
             None => skipped.push(format!("{text}: could not parse it")),
         }
@@ -90,7 +104,6 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
         taps.clear();
     }
     if !taps.is_empty() {
-        let wanted = taps.iter().map(|(c, s, _)| (mask_of(c), *s)).collect();
         let (on, stop) = (on.clone(), stop.clone());
         std::thread::spawn(move || modifier_poll_loop(wanted, ptt, on, stop));
     }
@@ -152,7 +165,33 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
     Ok(Listener { _manager: manager, stop, skipped, needs_event_loop })
 }
 
+/// What the watcher waits for: these modifiers held (exactly), and for a
+/// single-key shortcut, that particular physical key.
+#[derive(Clone, Copy)]
+struct Want {
+    mask: u64,
+    phys: Option<u32>,
+}
+
+impl Want {
+    fn held(&self, modifiers: u64) -> bool {
+        match self.phys {
+            Some(code) => keys::down(code),
+            None => (modifiers & self.mask) == self.mask,
+        }
+    }
+}
+
 fn mask_of(c: &Combo) -> u64 {
+    if let Some(name) = c.sided() {
+        return match crate::onboard::SIDED.iter().find(|(n, ..)| *n == name).map(|(.., which)| *which) {
+            Some("ctrl") => CTRL,
+            Some("alt") => ALT,
+            Some("shift") => SHIFT,
+            Some("cmd") => CMD,
+            _ => 0,
+        };
+    }
     let mut mask = 0u64;
     if c.shift {
         mask |= SHIFT;
@@ -210,6 +249,26 @@ mod keys {
             .filter(|k| !MOD_KEYCODES.contains(k))
             .any(|k| unsafe { CGEventSourceKeyState(COMBINED, k) })
     }
+
+    /// The key code of one particular modifier key.
+    pub fn physical(name: &str) -> Option<u32> {
+        Some(match name {
+            "rcmd" => 54,
+            "lcmd" => 55,
+            "lshift" => 56,
+            "lalt" => 58,
+            "lctrl" => 59,
+            "rshift" => 60,
+            "ralt" => 61,
+            "rctrl" => 62,
+            "fn" => 63,
+            _ => return None,
+        })
+    }
+
+    pub fn down(code: u32) -> bool {
+        unsafe { CGEventSourceKeyState(COMBINED, code as u16) }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -220,14 +279,14 @@ mod keys {
     extern "system" {
         fn GetAsyncKeyState(key: i32) -> i16;
     }
-    fn down(key: i32) -> bool {
+    fn down_vk(key: i32) -> bool {
         unsafe { GetAsyncKeyState(key) as u16 & 0x8000 != 0 }
     }
 
     pub fn modifiers() -> Option<u64> {
         let mut mask = 0;
         for (vk, ours) in [(0x10, SHIFT), (0x11, CTRL), (0x12, ALT), (0x5B, CMD), (0x5C, CMD)] {
-            if down(vk) {
+            if down_vk(vk) {
                 mask |= ours;
             }
         }
@@ -239,7 +298,25 @@ mod keys {
         // modifier codes and the windows keys.
         (0x08..0xFE)
             .filter(|vk| !matches!(*vk, 0x10..=0x12 | 0x5B | 0x5C | 0xA0..=0xA5))
-            .any(down)
+            .any(down_vk)
+    }
+
+    pub fn physical(name: &str) -> Option<u32> {
+        Some(match name {
+            "lshift" => 0xA0,
+            "rshift" => 0xA1,
+            "lctrl" => 0xA2,
+            "rctrl" => 0xA3,
+            "lalt" => 0xA4,
+            "ralt" => 0xA5,
+            "lcmd" => 0x5B,
+            "rcmd" => 0x5C,
+            _ => return None,
+        })
+    }
+
+    pub fn down(code: u32) -> bool {
+        self::down_vk(code as i32)
     }
 }
 
@@ -318,6 +395,19 @@ mod keys {
         }
         map.iter().any(|b| *b != 0)
     }
+
+    /// `mods` holds left and right of shift, ctrl, alt and super, in that order.
+    pub fn physical(name: &str) -> Option<u32> {
+        let slot = ["lshift", "rshift", "lctrl", "rctrl", "lalt", "ralt", "lcmd", "rcmd"].iter().position(|n| *n == name)?;
+        let code = x()?.mods[slot].0;
+        (code != 0).then_some(code as u32)
+    }
+
+    pub fn down(code: u32) -> bool {
+        let Some(x) = x() else { return false };
+        let map = keymap(x);
+        map[code as usize / 8] & (1 << (code % 8)) != 0
+    }
 }
 
 /// Which modifiers are held right now, where the OS lets us ask without any
@@ -331,6 +421,16 @@ pub fn other_key_held() -> bool {
     keys::other_key_down()
 }
 
+/// The single modifier keys held right now, by name (see `onboard::SIDED`).
+/// For recording a shortcut: one key held and let go is that key.
+pub fn sided_keys_held() -> Vec<&'static str> {
+    crate::onboard::SIDED
+        .iter()
+        .filter(|(name, ..)| keys::physical(name).is_some_and(keys::down))
+        .map(|(name, ..)| *name)
+        .collect()
+}
+
 pub fn combo_from_mask(mask: u64) -> Combo {
     Combo {
         cmd: mask & CMD != 0,
@@ -342,13 +442,13 @@ pub fn combo_from_mask(mask: u64) -> Combo {
 }
 
 fn modifier_poll_loop(
-    wanted: Vec<(u64, Option<&'static str>)>,
+    wanted: Vec<(Want, Option<&'static str>)>,
     ptt: bool,
     on: Handler,
     stop: Arc<AtomicBool>,
 ) {
     // Which binding is currently held, if any, and what has happened to it.
-    let mut armed: Option<(u64, Option<&'static str>)> = None;
+    let mut armed: Option<(Want, Option<&'static str>)> = None;
     let mut dirty = false;
     let mut fired = false;
     let mut armed_at = std::time::Instant::now();
@@ -366,15 +466,22 @@ fn modifier_poll_loop(
         let held = keys::modifiers().unwrap_or(0);
 
         if armed.is_none() {
-            if let Some(&(mask, source)) = wanted.iter().find(|(mask, _)| *mask == held) {
-                armed = Some((mask, source));
+            // A single key first: its modifier alone would also match a
+            // generic binding on the same modifier.
+            let hit = wanted
+                .iter()
+                .find(|(w, _)| w.phys.is_some() && w.mask == held && w.held(held))
+                .or_else(|| wanted.iter().find(|(w, _)| w.phys.is_none() && w.mask == held && held != 0));
+            if let Some(&(want, source)) = hit {
+                armed = Some((want, source));
                 dirty = false;
                 fired = false;
                 armed_at = std::time::Instant::now();
                 last_scan = armed_at;
             }
         }
-        let Some((mask, source)) = armed else { continue };
+        let Some((want, source)) = armed else { continue };
+        let mask = want.mask;
 
         // Any real key going down while held means this was a normal shortcut,
         // disarm the tap. The scan asks about every non-modifier keycode, so
@@ -385,7 +492,7 @@ fn modifier_poll_loop(
             dirty = keys::other_key_down();
         }
 
-        if (held & mask) != mask {
+        if !want.held(held) {
             // Released (at least one of the pair went up).
             let for_how_long = armed_at.elapsed();
             if fired {
@@ -452,6 +559,22 @@ fn key_code(key: &str) -> Option<Code> {
         "period" | "." => Some(Code::Period),
         "slash" | "/" => Some(Code::Slash),
         "backquote" | "`" => Some(Code::Backquote),
+        "left" => Some(Code::ArrowLeft),
+        "right" => Some(Code::ArrowRight),
+        "up" => Some(Code::ArrowUp),
+        "down" => Some(Code::ArrowDown),
+        "home" => Some(Code::Home),
+        "end" => Some(Code::End),
+        "pageup" => Some(Code::PageUp),
+        "pagedown" => Some(Code::PageDown),
+        "delete" => Some(Code::Delete),
+        "insert" => Some(Code::Insert),
+        "semicolon" | ";" => Some(Code::Semicolon),
+        "quote" | "'" => Some(Code::Quote),
+        "backslash" | "\\" => Some(Code::Backslash),
+        "bracketleft" | "[" => Some(Code::BracketLeft),
+        "bracketright" | "]" => Some(Code::BracketRight),
+        "capslock" => Some(Code::CapsLock),
         _ => {
             if let Some(n) = k.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
                 if (1..=24).contains(&n) {
