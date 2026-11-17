@@ -504,7 +504,7 @@ fn hf_chat_models() -> Vec<String> {
             let repo = name.strip_prefix("models--")?.replacen("--", "/", 1);
             let low = repo.to_lowercase();
             let chat = ["llama", "gemma", "qwen", "mistral", "phi", "deepseek", "smol"].iter().any(|k| low.contains(k));
-            let not_chat = ["embed", "whisper", "parakeet", "kokoro", "tts"].iter().any(|k| low.contains(k));
+            let not_chat = ["embed", "whisper", "parakeet", "kokoro", "tts", "rerank"].iter().any(|k| low.contains(k));
             (chat && !not_chat).then_some(repo)
         })
         .collect();
