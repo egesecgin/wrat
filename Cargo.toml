@@ -1,9 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/tui"]
-# The native app (app/) is its own workspace: it pins a newer toolchain and
-# patches winit/wgpu for Rune, and none of that should touch the terminal build.
-exclude = ["app"]
 
 [workspace.package]
 version = "0.2.0"
