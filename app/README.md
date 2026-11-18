@@ -31,6 +31,10 @@ This is the native app. The same engine also runs in a terminal: [wrat](https://
 - **History.** Every transcript, one click from the clipboard again.
 
 <p align="center">
+  <img src="docs/shots/stage.png" width="560" alt="the stage window in four views">
+</p>
+
+<p align="center">
   <img src="docs/shots/window-home-dark.png" width="400" alt="the main window">
   <img src="docs/shots/window-look-dark.png" width="400" alt="the look page">
 </p>

@@ -128,7 +128,8 @@ impl Studio {
 
     /// Re-read what lives outside the config: devices, models, history.
     pub fn reload(&mut self) {
-        self.devices = audio::list_devices().unwrap_or_default();
+        // Not the microphones: asking the system for them takes a third of a
+        // second, and the picker asks when it is opened.
         self.models = engine::models(&self.cfg.engine);
         self.history = history::load();
         self.usage = history::recordings_usage();
