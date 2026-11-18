@@ -3,20 +3,19 @@
 A map of the codebase for anyone (including future me) who needs to change
 something and wants to know where to look first.
 
-## Three crates
+## Two crates here, one elsewhere
 
 ```
 crates/core   wrat-core   everything that isn't drawing
 crates/tui    wrat        the terminal app (ratatui)
-app/          wrat-app    the native app (Rune), its own workspace
 ```
 
-Nothing in recording, engines, clean-up, hotkeys or history ever touched the
-terminal, so it all lives in `wrat-core` and the two apps are faces on it. They
-read and write the same config and history, and can run side by side.
-
-`app/` is a separate workspace on purpose: Rune pins a recent toolchain and
-patches winit and wgpu-hal, and none of that should reach the terminal build.
+The native app, `wrat-app`, is a third face on `wrat-core` and lives in its own
+repository (github.com/egesecgin/wrat-app): it is built on Rune, which pins a
+recent toolchain and patches winit and wgpu-hal, and none of that should reach
+the terminal build. Nothing in recording, engines, clean-up, hotkeys or history
+ever touched the terminal, so it all lives in `wrat-core`. The apps read and
+write the same config and history, and can run side by side.
 
 ## The shape of it
 
@@ -51,17 +50,6 @@ raw text ──► fillers, dictionary, snippets, AI rewrite ──► clipboard
 | `main.rs` | argument parsing (hand-rolled, no clap), terminal setup, subcommands |
 | `app.rs`, `app/` | all state and input handling; the only place that mutates anything |
 | `ui/` | rendering only, takes `&App`, mutates nothing |
-
-`app/` (the native app):
-
-| file | what it does |
-|---|---|
-| `main.rs` | wiring: the app, the capsule overlay, the menu-bar item, `--check` |
-| `session.rs` | the one thread that records: owns the mic and the take, hears hotkeys and clicks as messages |
-| `viz.rs` | the six views, drawn on the CPU into an RGBA image Rune streams to the GPU |
-| `capsule.rs` | the floating pill, one view per state of a take |
-| `studio.rs` | the main window: dictate, history, look, speech, shortcuts, clean-up |
-| `tray.rs` | menu-bar item (macOS) or tray icon (Windows, Linux) |
 
 `crates/core`:
 
@@ -197,7 +185,7 @@ These were all found the hard way.
 `cargo test` covers the logic that has bitten before: animation bounds, random
 rolls, text contrast, filler removal, config merging, front-app parsing, the
 piped audio route end to end, and a repaint budget for the heavy views. In
-`app/`, `cargo test` draws every view and, with `WRAT_TEST_HOME=1` and `HOME`
+wrat-app, `cargo test` draws every view and, with `WRAT_TEST_HOME=1` and `HOME`
 set to a scratch folder, clicks through the window's controls and the shortcut
 recorder on a headless Rune runtime. The rest is interactive audio, and those
 failures are integration-shaped. What actually catches them:

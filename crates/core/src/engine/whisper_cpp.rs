@@ -73,7 +73,7 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
     let model = model_path(&job.model);
     if !model.is_file() {
         return Err(format!(
-            "model '{}' not downloaded, grab it in settings (s)",
+            "the model '{}' is not downloaded yet",
             job.model
         ));
     }

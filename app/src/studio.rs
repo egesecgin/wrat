@@ -37,10 +37,10 @@ const TABS: [(Tab, &str, &str); 6] = [
 
 /// The four hotkeys, in config order.
 const SLOTS: [(&str, &str); 4] = [
-    ("Dictate", "records whatever Source says"),
-    ("System audio", "a call or a video, for this take"),
-    ("Mic + system", "both at once, for this take"),
-    ("Voice command", "select text, hold, say what to do with it"),
+    ("Dictate", "the source set under Speech"),
+    ("System audio", "what the computer is playing"),
+    ("Mic + system", "both at once"),
+    ("Voice command", "an instruction for the selected text"),
 ];
 
 pub struct Studio {
@@ -72,6 +72,19 @@ pub struct Studio {
     pub open_main: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Whatever must stay alive as long as the app does (the menu-bar item).
     pub keep: Vec<Box<dyn std::any::Any>>,
+    /// A handle on this very window, for work that reports back from a thread.
+    pub me: Option<rune::AppHandle<Studio>>,
+    /// What the clean-up backend offers, and whether that is being asked.
+    pub polish_models: Vec<String>,
+    pub polish_loading: bool,
+    /// A speech model on its way down, or being loaded for the first time.
+    pub download: Option<Arc<engine::Download>>,
+    pub warm: Option<wrat_core::onboard::InstallJob>,
+    /// What "Try it" came back with.
+    pub trial: Option<Result<String, String>>,
+    pub trial_running: bool,
+    pub base_url: TextEdit,
+    capture_keys: Vec<&'static str>,
 }
 
 impl Studio {
@@ -98,7 +111,17 @@ impl Studio {
             clock,
             open_main: None,
             keep: Vec::new(),
+            me: None,
+            polish_models: Vec::new(),
+            polish_loading: false,
+            download: None,
+            warm: None,
+            trial: None,
+            trial_running: false,
+            base_url: TextEdit::new(""),
+            capture_keys: Vec::new(),
         };
+        s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
         s.reload();
         s
     }
@@ -117,8 +140,88 @@ impl Studio {
         }
     }
 
+    /// Ask the clean-up backend what models it has, off the UI thread.
+    pub fn refresh_polish_models(&mut self) {
+        self.polish_models.clear();
+        if self.cfg.polish.backend.is_empty() {
+            self.polish_loading = false;
+            return;
+        }
+        let Some(me) = self.me.clone() else { return };
+        self.polish_loading = true;
+        let setup = polish::Setup::from_cfg(&self.cfg, None);
+        let backend = self.cfg.polish.backend.clone();
+        std::thread::spawn(move || {
+            let models = polish::list_models(&setup);
+            me.update(move |s: &mut Studio, _| {
+                if s.cfg.polish.backend != backend {
+                    return;
+                }
+                s.polish_loading = false;
+                // Nothing chosen yet for this backend: start with a quick one
+                // it really has, rather than a default it may not.
+                if !s.cfg.polish.models.contains_key(&backend) {
+                    if let Some(quick) = polish::pick_quick(&models) {
+                        s.cfg.polish.models.insert(backend, quick);
+                        s.changed();
+                    }
+                }
+                s.polish_models = models;
+            });
+        });
+    }
+
+    /// Run the clean-up on a sample sentence and show what comes back.
+    fn try_polish(&mut self) {
+        let Some(me) = self.me.clone() else { return };
+        if self.trial_running {
+            return;
+        }
+        self.trial_running = true;
+        self.trial = None;
+        let mut setup = polish::Setup::from_cfg(&self.cfg, None);
+        // What is in the field, saved or not: that is what is being tried.
+        setup.instructions = self.instructions.text.trim().to_string();
+        std::thread::spawn(move || {
+            let (text, warning) = polish::run(TRIAL, &setup);
+            me.update(move |s: &mut Studio, _| {
+                s.trial_running = false;
+                s.trial = Some(match warning {
+                    Some(why) => Err(why),
+                    None => Ok(text),
+                });
+            });
+        });
+    }
+
+    /// A model was picked: use it, fetching it first if it isn't here.
+    fn pick_model(&mut self, id: &str, tx: &mut Tx) {
+        let Some(model) = self.models.iter().find(|m| m.id == id).cloned() else { return };
+        let engine = self.cfg.engine.clone();
+        match model.status {
+            engine::ModelStatus::NeedsDownload { url, dest } => {
+                if self.download.is_none() {
+                    self.download = Some(engine::Download::start(&engine, id, url, dest));
+                    self.note.clear();
+                    tx.wake_after(Duration::from_millis(120));
+                }
+            }
+            engine::ModelStatus::AutoDownload => {
+                self.cfg.models.insert(engine.clone(), id.to_string());
+                self.changed();
+                self.warm = Some(wrat_core::onboard::spawn_warm(engine, id.to_string()));
+                self.note.clear();
+                tx.wake_after(Duration::from_millis(300));
+            }
+            _ => {
+                self.cfg.models.insert(engine, id.to_string());
+                self.changed();
+            }
+        }
+    }
+
     /// A setting changed: write it, tell the recorder, restyle the capsule.
-    fn changed(&mut self) {
+    pub fn changed(&mut self) {
         self.cfg.save();
         self.send(Cmd::ConfigChanged);
         if let Some(apply) = &self.apply {
@@ -129,6 +232,7 @@ impl Studio {
     /// (Re)register the global hotkeys from the config. Main thread only.
     pub fn listen(&mut self) {
         self.listener = None;
+        self.send(Cmd::Hold(false));
         let Some(tx) = self.tx.clone() else { return };
         // The terminal app's daemon already holds these keys and passes them
         // on to us (see wrat-core's daemon). Listening as well would fire twice.
@@ -146,7 +250,7 @@ impl Studio {
             }
             Err(e) if self.cfg.hotkeys().is_empty() => {
                 let _ = e;
-                self.note = "No shortcut set yet. Pick one under Shortcuts, or use the menu-bar icon.".into();
+                self.note = "No shortcut set".into();
             }
             Err(e) => self.note = e,
         }
@@ -265,11 +369,22 @@ fn sidebar(s: &Studio, p: Ink) -> El {
                 .hover(t.hover)
                 .on_press_tx(move |s: &mut Studio, tx: &mut Tx| {
                     s.tab = tab;
-                    s.capturing = None;
+                    if s.capturing.take().is_some() {
+                        // Walked away mid-recording: the shortcuts work again.
+                        s.listen();
+                    }
                     s.note.clear();
                     if tab == Tab::History {
                         s.history = history::load();
                         s.usage = history::recordings_usage();
+                    }
+                    if tab == Tab::Cleanup {
+                        s.instructions = TextEdit::new(s.cfg.polish.instructions.clone());
+                        s.base_url = TextEdit::new(s.cfg.polish.base_url.clone());
+                        s.refresh_polish_models();
+                    }
+                    if tab == Tab::Engine {
+                        s.models = engine::models(&s.cfg.engine);
                     }
                     tx.color_motion(motion::SNAPPY);
                 })
@@ -292,7 +407,7 @@ fn sidebar(s: &Studio, p: Ink) -> El {
         .gap(space::S3)
         .border_sides([0.0, p.hair, 0.0, 0.0], t.separator)
         .child(
-            row().key("brand").px(10.0).gap(8.0).center_y().child(mark(p.accent)).child(
+            row().key("brand").px(10.0).gap(8.0).center_y().child(crate::capsule::mark(p.accent, 17.0)).child(
                 text("wrat").font(TextStyle::new(15.0, 650.0)).color(t.text),
             ),
         )
@@ -307,14 +422,6 @@ fn sidebar(s: &Studio, p: Ink) -> El {
                 .child(el().key("state-dot").size(7.0, 7.0).radius(3.5).fill(dot))
                 .child(text(state).key("state-text").font(type_::LABEL).color(t.text_secondary)),
         )
-}
-
-fn mark(color: Color) -> El {
-    let mut r = row().key("mark").gap(2.5).center_y().h(18.0);
-    for (i, tall) in [8.0f32, 16.0, 11.0, 5.0].into_iter().enumerate() {
-        r = r.child(el().key(format!("bar{i}")).size(3.0, tall).radius(1.5).fill(color));
-    }
-    r
 }
 
 // ── pages ───────────────────────────────────────────────────────────────────
@@ -395,7 +502,7 @@ fn home(s: &Studio, p: Ink) -> El {
         page = page.child(banner(p, "warning", warning, rune::oklch(0.8, 0.15, 80.0)));
     }
     if let Err(why) = engine::available(&s.cfg.engine, s.cfg.api_key_for(&s.cfg.engine).as_deref()) {
-        page = page.child(banner(p, "engine-missing", &format!("{} isn't ready: {why}. See Speech.", engine::label(&s.cfg.engine)), rune::oklch(0.8, 0.15, 80.0)));
+        page = page.child(banner(p, "engine-missing", &format!("{}: {why}", engine::label(&s.cfg.engine)), rune::oklch(0.8, 0.15, 80.0)));
     }
     if let Some(last) = &s.status.last {
         let showing = if s.show_raw { s.status.raw.as_deref().unwrap_or(last) } else { last };
@@ -420,7 +527,7 @@ fn home(s: &Studio, p: Ink) -> El {
         );
     } else {
         page = page.child(
-            text("Tap your shortcut anywhere, talk, tap again. The words land on your clipboard, or straight in the app you were in. Hold the shortcut instead and it records only while you hold.")
+            text("Press the shortcut to start, press it again to finish. Hold it to record only while it is held.")
                 .key("intro")
                 .font(TextStyle::new(13.0, 400.0).lh(20.0))
                 .color(t.text_secondary)
@@ -477,17 +584,17 @@ fn history_page(s: &Studio, p: Ink) -> El {
     col()
         .key("history")
         .gap(16.0)
-        .child(heading(p, "History", "Click a transcript to copy it again."))
+        .child(heading(p, "History", ""))
         .child(section(
             p,
             "recordings",
             "Recordings",
             vec![
-                setting(p, "keep", "Keep recordings", "the audio of each take, as a small m4a", toggle(p, s.cfg.keep_recordings), Some(|s: &mut Studio| {
+                setting(p, "keep", "Keep recordings", "", toggle(p, s.cfg.keep_recordings), Some(|s: &mut Studio| {
                     s.cfg.keep_recordings = !s.cfg.keep_recordings;
                     s.changed();
                 })),
-                setting(p, "keep-for", "Keep them for", &format!("{files} files, {} on disk now", size(bytes)), segmented(p, "keep-for", &[("7", "7 days"), ("30", "30 days"), ("forever", "Forever")], keep, |s, v| {
+                setting(p, "keep-for", "Keep them for", &format!("{files} files, {}", size(bytes)), segmented(p, "keep-for", &[("7", "7 days"), ("30", "30 days"), ("forever", "Forever")], keep, |s, v| {
                     s.cfg.keep_days = v.parse().unwrap_or(0);
                     s.changed();
                     if s.cfg.keep_days > 0 {
@@ -534,28 +641,80 @@ fn look(s: &Studio, p: Ink) -> El {
                 .outline(if on { 2.0 } else { 0.0 }, 2.0, p.t.text)
                 .on_press(move |s: &mut Studio| {
                     s.cfg.theme = name.to_string();
+                    s.cfg.randomize = false;
                     s.changed();
                 }),
         );
     }
-    col()
+    // Twelve views don't fit a segmented control: a block of chips instead.
+    let mut views = row().key("views").role("radiogroup").flex_wrap().gaps(6.0, 6.0);
+    for (id, title) in viz::VIEWS {
+        let on = d.viz == id;
+        views = views.child(
+            row()
+                .key(id)
+                .role("radio")
+                .label(title)
+                .checked(on)
+                .focusable(true)
+                .h(26.0)
+                .px(11.0)
+                .center()
+                .radius(13.0)
+                .fill(if on { p.accent } else { p.t.control_track })
+                .hover(if on { Color::TRANSPARENT } else { p.t.hover })
+                .on_press(move |s: &mut Studio| {
+                    s.cfg.desk.viz = id.to_string();
+                    s.cfg.randomize = false;
+                    s.changed();
+                })
+                .child(text(title).font(type_::LABEL).color(if on { Color::WHITE } else { p.t.text })),
+        );
+    }
+    let done_title = match d.done.as_str() {
+        "off" => "Off".to_string(),
+        id => viz::DONE_FX.iter().find(|(fx, _)| *fx == id).map(|(_, name)| name.to_string()).unwrap_or_else(|| "Random".into()),
+    };
+    let mut page = col()
         .key("look")
         .gap(16.0)
-        .child(heading(p, "Look", "What you see while you talk. It changes as you click."))
+        .child(heading(p, "Look", ""))
         .child(stage)
         .child(section(
             p,
             "graph",
             "Graph",
             vec![
-                setting(p, "view", "View", "", segmented(p, "view", &viz::VIEWS, &d.viz, |s, v| {
-                    s.cfg.desk.viz = v.to_string();
-                    s.changed();
-                }), None),
+                col().key("view").px(space::S3).py(10.0).gap(8.0).child(text("View").font(type_::BODY).color(p.t.text)).child(views),
                 setting(p, "colors", "Colors", "", swatches, None),
+                setting(p, "surprise", "Surprise me", "a different view and colors for every take", toggle(p, s.cfg.randomize), Some(|s: &mut Studio| {
+                    s.cfg.randomize = !s.cfg.randomize;
+                    s.changed();
+                })),
+                setting(p, "done", "When a take lands", "", picker(p, "done-pick", &done_title, |s: &mut Studio, tx: &mut Tx| {
+                    let mut options = vec![("random".to_string(), "Random".to_string()), ("off".to_string(), "Off".to_string())];
+                    options.extend(viz::DONE_FX.iter().map(|(id, name)| (id.to_string(), name.to_string())));
+                    let current = s.cfg.desk.done.clone();
+                    tx.popup_menu(PopupMenu::picker(options, &current), "done-pick", |s: &mut Studio, picked, _| {
+                        if let Some(id) = picked {
+                            s.cfg.desk.done = id.to_string();
+                            s.changed();
+                        }
+                    });
+                }), None),
             ],
         ))
         .child(section(
+            p,
+            "shape",
+            "Shape",
+            vec![setting(p, "mode", "Shown as", "", segmented(p, "mode", &[("pill", "Capsule"), ("stage", "Window")], &d.mode, |s, v| {
+                s.cfg.desk.mode = v.to_string();
+                s.changed();
+            }), None)],
+        ));
+    if d.mode != "stage" {
+        page = page.child(section(
             p,
             "capsule",
             "Capsule",
@@ -564,29 +723,41 @@ fn look(s: &Studio, p: Ink) -> El {
                     s.cfg.desk.size = v.to_string();
                     s.changed();
                 }), None),
-                setting(p, "edge", "Sits at the", "of the screen your pointer is on", segmented(p, "edge", &[("top", "Top"), ("bottom", "Bottom")], &d.edge, |s, v| {
+                setting(p, "edge", "Edge", "", segmented(p, "edge", &[("top", "Top"), ("bottom", "Bottom")], &d.edge, |s, v| {
                     s.cfg.desk.edge = v.to_string();
                     s.changed();
                 }), None),
-                setting(p, "align", "Aligned", "", segmented(p, "align", &[("left", "Left"), ("center", "Center"), ("right", "Right")], &d.align, |s, v| {
+                setting(p, "align", "Position", "", segmented(p, "align", &[("left", "Left"), ("center", "Center"), ("right", "Right")], &d.align, |s, v| {
                     s.cfg.desk.align = v.to_string();
                     s.changed();
                 }), None),
-                setting(p, "show", "On screen", "always leaves a small pill you can click", segmented(p, "show", &[("recording", "While recording"), ("always", "Always")], &d.show, |s, v| {
+                setting(p, "show", "Visible", "", segmented(p, "show", &[("recording", "While recording"), ("always", "Always")], &d.show, |s, v| {
                     s.cfg.desk.show = v.to_string();
                     s.changed();
                 }), None),
             ],
-        ))
-        .child(section(
-            p,
-            "window",
-            "This window",
-            vec![setting(p, "appearance", "Appearance", "", segmented(p, "appearance", &[("system", "System"), ("light", "Light"), ("dark", "Dark")], &d.appearance, |s, v| {
-                s.cfg.desk.appearance = v.to_string();
-                s.changed();
-            }), None)],
-        ))
+        ));
+    }
+    page.child(section(
+        p,
+        "window",
+        "Appearance",
+        vec![setting(p, "appearance", "Theme", "", segmented(p, "appearance", &[("system", "System"), ("light", "Light"), ("dark", "Dark")], &d.appearance, |s, v| {
+            s.cfg.desk.appearance = v.to_string();
+            s.changed();
+        }), None)],
+    ))
+}
+
+/// One line per model for the picker: its name, what it is, and whether it is
+/// here yet.
+fn model_line(m: &engine::ModelInfo) -> String {
+    let state = match &m.status {
+        engine::ModelStatus::NeedsDownload { .. } => "  ·  download",
+        engine::ModelStatus::AutoDownload => "  ·  downloads on first use",
+        _ => "",
+    };
+    if m.detail.is_empty() { format!("{}{state}", m.label) } else { format!("{}  ·  {}{state}", m.label, m.detail) }
 }
 
 fn speech(s: &Studio, p: Ink) -> El {
@@ -594,13 +765,10 @@ fn speech(s: &Studio, p: Ink) -> El {
     let ready = engine::available(&s.cfg.engine, s.cfg.api_key_for(&s.cfg.engine).as_deref());
     let model = s.models.iter().find(|m| m.id == s.cfg.model_for(&s.cfg.engine)).map(|m| m.label.clone()).unwrap_or_else(|| short_model(&s.cfg));
     let mut engine_rows = vec![
-        setting(p, "engine", "Engine", if cloud { "cloud: your audio goes to this provider, with your key" } else { "on this machine: nothing leaves it" }, picker(p, "engine-pick", engine::label(&s.cfg.engine), |s: &mut Studio, tx: &mut Tx| {
+        setting(p, "engine", "Engine", if cloud { "cloud" } else { "on this device" }, picker(p, "engine-pick", engine::label(&s.cfg.engine), |s: &mut Studio, tx: &mut Tx| {
             let options: Vec<(String, String)> = engine::ENGINES
                 .iter()
-                .map(|id| {
-                    let ok = engine::available(id, s.cfg.api_key_for(id).as_deref()).is_ok();
-                    (id.to_string(), format!("{}{}", engine::label(id), if ok { "" } else if engine::is_cloud(id) { "  (needs a key)" } else { "  (not installed)" }))
-                })
+                .map(|id| (id.to_string(), format!("{}  ·  {}", engine::label(id), if engine::is_cloud(id) { "cloud" } else { "on device" })))
                 .collect();
             tx.popup_menu(PopupMenu::picker(options, &s.cfg.engine), "engine-pick", |s: &mut Studio, picked, _| {
                 if let Some(id) = picked {
@@ -613,64 +781,68 @@ fn speech(s: &Studio, p: Ink) -> El {
             });
         }), None),
         setting(p, "model", "Model", "", picker(p, "model-pick", &model, |s: &mut Studio, tx: &mut Tx| {
-            let options: Vec<(String, String)> = s.models.iter().map(|m| (m.id.clone(), m.label.clone())).collect();
+            s.models = engine::models(&s.cfg.engine);
+            let options: Vec<(String, String)> = s.models.iter().map(|m| (m.id.clone(), model_line(m))).collect();
             let current = s.cfg.model_for(&s.cfg.engine);
-            tx.popup_menu(PopupMenu::picker(options, &current), "model-pick", |s: &mut Studio, picked, _| {
+            tx.popup_menu(PopupMenu::picker(options, &current), "model-pick", |s: &mut Studio, picked, tx| {
                 if let Some(id) = picked {
-                    let engine = s.cfg.engine.clone();
-                    s.cfg.models.insert(engine, id.to_string());
-                    s.changed();
+                    s.pick_model(id, tx);
                 }
             });
         }), None),
     ];
+    if let Some(dl) = &s.download {
+        let done = dl.progress().unwrap_or(0.0) as f32;
+        engine_rows.push(
+            col()
+                .key("download")
+                .px(space::S3)
+                .py(10.0)
+                .gap(7.0)
+                .child(
+                    row()
+                        .key("download-words")
+                        .justify_between()
+                        .child(text(format!("Downloading {}", dl.model_id)).font(type_::LABEL).color(p.t.text))
+                        .child(text(format!("{:.0}%", done * 100.0)).font(TextStyle::new(12.0, 500.0).features("'tnum' 1")).color(p.t.text_secondary)),
+                )
+                .child(
+                    el().key("track").w_full().h(4.0).radius(2.0).fill(p.t.control_track).child(
+                        el().key("fill").h(4.0).w((STAGE.0 * done).max(4.0)).max_w(STAGE.0).radius(2.0).fill(p.accent),
+                    ),
+                ),
+        );
+    } else if s.warm.is_some() {
+        engine_rows.push(hint_row(p, "warm", "Getting the model ready. The first time takes a few minutes."));
+    }
     if let Err(why) = &ready {
         if cloud {
-            engine_rows.push(
-                row()
-                    .key("key-row")
-                    .h(48.0)
-                    .px(space::S3)
-                    .gap(space::S2)
-                    .center_y()
-                    .child(
-                        el().key("key-field")
-                            .grow(1.0)
-                            .h(30.0)
-                            .px(space::S2)
-                            .radius(radius::MD)
-                            .fill(p.t.bg)
-                            .border(p.hair, p.t.card_border)
-                            .center_y()
-                            .child(text_input(&s.api_key, type_::BODY).key("api-key").label("API key").color(p.t.text).on_edit(|s: &mut Studio| &mut s.api_key)),
-                    )
-                    .child(button(p, "save-key", "Save key", |s: &mut Studio| {
-                        let key = s.api_key.text.trim().to_string();
-                        if key.is_empty() {
-                            s.note = "Paste the key into the field first".into();
-                            return;
-                        }
-                        let engine = s.cfg.engine.clone();
-                        s.cfg.api_keys.insert(engine, key);
-                        s.api_key = TextEdit::new("");
-                        s.note = "Key saved, readable only by you".into();
-                        s.changed();
-                    })),
-            );
+            engine_rows.push(key_row(p, "key-row", &s.api_key, "API key", |s: &mut Studio| &mut s.api_key, |s: &mut Studio| {
+                let key = s.api_key.text.trim().to_string();
+                if key.is_empty() {
+                    return;
+                }
+                let engine = s.cfg.engine.clone();
+                s.cfg.api_keys.insert(engine, key);
+                s.api_key = TextEdit::new("");
+                s.note = "Key saved".into();
+                s.changed();
+            }));
+        } else if s.download.is_none() && s.warm.is_none() {
+            engine_rows.push(hint_row(p, "why", why));
         }
-        engine_rows.push(hint_row(p, "why", why));
     }
     let lang = s.cfg.language_label().to_string();
     col()
         .key("speech")
         .gap(16.0)
-        .child(heading(p, "Speech", "Who turns your voice into text, and what it listens to."))
+        .child(heading(p, "Speech", ""))
         .child(section(p, "engine", "Engine", engine_rows))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(
             p,
             "input",
-            "Listening to",
+            "Input",
             vec![
                 setting(p, "source", "Source", "", segmented(p, "source", &[("mic", "Microphone"), ("desktop", "System audio"), ("both", "Both")], s.cfg.source(), |s, v| {
                     s.cfg.source = v.to_string();
@@ -688,7 +860,7 @@ fn speech(s: &Studio, p: Ink) -> El {
                         }
                     });
                 }), None),
-                setting(p, "language", "Language", "auto lets the model work it out", picker(p, "lang-pick", &lang, |s: &mut Studio, tx: &mut Tx| {
+                setting(p, "language", "Language", "", picker(p, "lang-pick", &lang, |s: &mut Studio, tx: &mut Tx| {
                     let options: Vec<(String, String)> = wrat_core::config::LANGS.iter().map(|l| (l.to_string(), l.to_string())).collect();
                     let current = s.cfg.language_label().to_string();
                     tx.popup_menu(PopupMenu::picker(options, &current), "lang-pick", |s: &mut Studio, picked, _| {
@@ -703,34 +875,49 @@ fn speech(s: &Studio, p: Ink) -> El {
         .child(section(
             p,
             "output",
-            "Then",
-            vec![
-                setting(p, "paste", "Paste into the app I was in", &paste_state(), toggle(p, s.cfg.auto_paste), Some(|s: &mut Studio| {
-                    s.cfg.auto_paste = !s.cfg.auto_paste;
-                    s.changed();
-                    #[cfg(target_os = "macos")]
-                    if s.cfg.auto_paste && !wrat_core::paste::can_post_keys() {
-                        wrat_core::paste::open_accessibility_settings();
-                        s.note = "Allow wrat under Accessibility so it can press paste for you".into();
-                    }
-                })),
-            ],
+            "Output",
+            vec![setting(p, "paste", "Paste into the active app", &paste_state(), toggle(p, s.cfg.auto_paste), Some(|s: &mut Studio| {
+                s.cfg.auto_paste = !s.cfg.auto_paste;
+                s.changed();
+                #[cfg(target_os = "macos")]
+                if s.cfg.auto_paste && !wrat_core::paste::can_post_keys() {
+                    wrat_core::paste::open_accessibility_settings();
+                }
+            }))],
         ))
 }
 
 fn paste_state() -> String {
     #[cfg(target_os = "macos")]
     {
-        if wrat_core::paste::can_post_keys() {
-            "allowed: the text goes straight in".to_string()
-        } else {
-            "needs Accessibility; until then it waits on the clipboard".to_string()
-        }
+        if wrat_core::paste::can_post_keys() { String::new() } else { "needs Accessibility permission".to_string() }
     }
     #[cfg(not(target_os = "macos"))]
     {
-        wrat_core::paste::setup_hint().to_string()
+        String::new()
     }
+}
+
+/// A text field with a button beside it.
+fn key_row(p: Ink, key: &str, edit: &TextEdit, placeholder: &str, field: fn(&mut Studio) -> &mut TextEdit, save: fn(&mut Studio)) -> El {
+    row()
+        .key(key)
+        .h(48.0)
+        .px(space::S3)
+        .gap(space::S2)
+        .center_y()
+        .child(
+            el().key("field")
+                .grow(1.0)
+                .h(30.0)
+                .px(space::S2)
+                .radius(radius::MD)
+                .fill(p.t.bg)
+                .border(p.hair, p.t.card_border)
+                .center_y()
+                .child(text_input(edit, type_::BODY).key("input").label(placeholder).placeholder(placeholder, p.t.text_secondary.alpha(0.6)).single_line().color(p.t.text).on_edit(field).on_submit(move |s: &mut Studio, _: &mut Tx| save(s))),
+        )
+        .child(button(p, "save", "Save", save))
 }
 
 fn shortcuts(s: &Studio, p: Ink) -> El {
@@ -766,121 +953,250 @@ fn shortcuts(s: &Studio, p: Ink) -> El {
                 // The shortcuts go quiet while one is being recorded, or
                 // pressing the current one would start a take.
                 s.listener = None;
+                s.send(Cmd::Hold(true));
                 s.capturing = Some(i);
                 s.capture_mods = 0;
-                s.note = "Press the combination, or hold two modifiers and let go. Esc cancels, ⌫ removes it.".into();
+                s.capture_keys.clear();
+                s.note.clear();
                 tx.wake_after(Duration::from_millis(30));
             })
             .child(text(shown).font(TextStyle::new(12.5, 550.0)).color(if set || capturing { t.text } else { t.text_secondary }));
-        rows.push(setting(p, &format!("slot{i}"), title, what, chip, None));
+        let mut control = row().key("control").gap(6.0).center_y().child(chip);
+        // The main shortcut can be changed but not removed.
+        if set && i > 0 && !capturing {
+            control = control.child(
+                el().key(format!("clear{i}"))
+                    .role("button")
+                    .label(format!("Remove the {title} shortcut"))
+                    .focusable(true)
+                    .size(22.0, 22.0)
+                    .radius(11.0)
+                    .center()
+                    .hover(t.hover)
+                    .on_press(move |s: &mut Studio| s.set_slot(i, None))
+                    .child(text("✕").font(TextStyle::new(10.0, 600.0)).color(t.text_secondary)),
+            );
+        }
+        rows.push(setting(p, &format!("slot{i}"), title, what, control, None));
     }
     col()
         .key("shortcuts")
         .gap(16.0)
-        .child(heading(p, "Shortcuts", "They work everywhere, whatever app is in front. Tap to start and stop."))
+        .child(heading(p, "Shortcuts", ""))
         .child(section(p, "hotkeys", "Global shortcuts", rows))
+        .children(s.capturing.map(|_| note(p, "Esc to cancel")))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(
             p,
             "ptt",
-            "Holding",
-            vec![setting(p, "hold", "Hold to talk", "hold a shortcut and it records only while you hold it", toggle(p, s.cfg.push_to_talk()), Some(|s: &mut Studio| {
+            "Hold",
+            vec![setting(p, "hold", "Hold to talk", "records while the shortcut is held", toggle(p, s.cfg.push_to_talk()), Some(|s: &mut Studio| {
                 s.cfg.push_to_talk = Some(!s.cfg.push_to_talk());
                 s.changed();
                 s.listen();
             }))],
         ))
-        .child(
-            text("Any combination works here, including ⌘ ones and bare modifier pairs like ⌃⇧, and function keys on their own (F13 to F19 are free on most keyboards).")
-                .font(TextStyle::new(12.0, 400.0).lh(18.0))
-                .color(t.text_secondary)
-                .wrap(),
-        )
 }
 
 fn cleanup(s: &Studio, p: Ink) -> El {
     let c = &s.cfg.polish;
-    let backend = if c.backend.is_empty() { "Off".to_string() } else { polish::backend_label(&c.backend).to_string() };
+    let on = !c.backend.is_empty();
+    let backend = if on { polish::backend_label(&c.backend).to_string() } else { "Off".to_string() };
     let style = if c.style.is_empty() { "clean".to_string() } else { c.style.clone() };
+    let style_says = polish::STYLES.iter().find(|(id, ..)| *id == style).map(|(.., says)| *says).unwrap_or("");
     let model = polish::model_for(&s.cfg, &c.backend);
+    let needs_key = on && engine::is_cloud(&c.backend) && s.cfg.api_key_for(&c.backend).is_none();
+
+    let mut rewrite = vec![setting(p, "backend", "Model runs on", "", picker(p, "backend-pick", &backend, |s: &mut Studio, tx: &mut Tx| {
+        let options: Vec<(String, String)> = polish::BACKENDS.iter().map(|b| (b.to_string(), if b.is_empty() { "Off".to_string() } else { polish::backend_label(b).to_string() })).collect();
+        let current = s.cfg.polish.backend.clone();
+        tx.popup_menu(PopupMenu::picker(options, &current), "backend-pick", |s: &mut Studio, picked, _| {
+            if let Some(id) = picked {
+                s.cfg.polish.backend = id.to_string();
+                s.trial = None;
+                s.note.clear();
+                s.changed();
+                s.refresh_polish_models();
+            }
+        });
+    }), None)];
+    if on {
+        if c.backend == "custom" {
+            rewrite.push(key_row(p, "url-row", &s.base_url, "http://localhost:1234/v1", |s: &mut Studio| &mut s.base_url, |s: &mut Studio| {
+                s.cfg.polish.base_url = s.base_url.text.trim().to_string();
+                s.changed();
+                s.refresh_polish_models();
+            }));
+        }
+        if needs_key {
+            rewrite.push(key_row(p, "polish-key-row", &s.api_key, "API key", |s: &mut Studio| &mut s.api_key, |s: &mut Studio| {
+                let key = s.api_key.text.trim().to_string();
+                if key.is_empty() {
+                    return;
+                }
+                let backend = s.cfg.polish.backend.clone();
+                s.cfg.api_keys.insert(backend, key);
+                s.api_key = TextEdit::new("");
+                s.changed();
+                s.refresh_polish_models();
+            }));
+        }
+        let shown = if s.polish_loading && s.polish_models.is_empty() { "Looking…".to_string() } else { model.clone() };
+        rewrite.push(setting(p, "polish-model", "Model", "", picker(p, "polish-model-pick", &shown, |s: &mut Studio, tx: &mut Tx| {
+            let current = polish::model_for(&s.cfg, &s.cfg.polish.backend);
+            let mut options: Vec<(String, String)> = s.polish_models.iter().map(|m| (m.clone(), m.clone())).collect();
+            // Whatever is set stays choosable even when the list can't be read.
+            if !options.iter().any(|(id, _)| *id == current) {
+                options.insert(0, (current.clone(), current.clone()));
+            }
+            tx.popup_menu(PopupMenu::picker(options, &current), "polish-model-pick", |s: &mut Studio, picked, _| {
+                if let Some(id) = picked {
+                    let backend = s.cfg.polish.backend.clone();
+                    s.cfg.polish.models.insert(backend, id.to_string());
+                    s.trial = None;
+                    s.changed();
+                }
+            });
+        }), None));
+        if !s.polish_loading && s.polish_models.is_empty() && !needs_key {
+            rewrite.push(hint_row(p, "no-models", match c.backend.as_str() {
+                "ollama" => "No models found. Start Ollama and pull one: ollama pull gemma3:4b",
+                "mlx" => "No chat models in the Hugging Face cache yet. Install with: uv tool install mlx-lm",
+                "custom" => "No models listed at that address.",
+                _ => "Could not list models.",
+            }));
+        }
+        rewrite.push(setting(p, "style", "Style", style_says, picker(p, "style-pick", &style, |s: &mut Studio, tx: &mut Tx| {
+            let options: Vec<(String, String)> = polish::STYLES.iter().map(|(id, ..)| (id.to_string(), id.to_string())).collect();
+            let current = if s.cfg.polish.style.is_empty() { "clean".to_string() } else { s.cfg.polish.style.clone() };
+            tx.popup_menu(PopupMenu::picker(options, &current), "style-pick", |s: &mut Studio, picked, _| {
+                if let Some(id) = picked {
+                    s.cfg.polish.style = id.to_string();
+                    s.trial = None;
+                    s.changed();
+                }
+            });
+        }), None));
+        let dirty = s.instructions.text.trim() != c.instructions.trim();
+        rewrite.push(
+            col()
+                .key("instructions-block")
+                .px(space::S3)
+                .py(10.0)
+                .gap(8.0)
+                .child(text("Instructions").font(type_::BODY).color(p.t.text))
+                .child(
+                    el().key("instructions-field")
+                        .w_full()
+                        .min_h(64.0)
+                        .padding(space::S2)
+                        .radius(radius::MD)
+                        .fill(p.t.bg)
+                        .border(p.hair, p.t.card_border)
+                        .child(text_input(&s.instructions, type_::BODY).key("instructions").label("Instructions").placeholder("British spelling. Keep it short.", p.t.text_secondary.alpha(0.6)).wrap().color(p.t.text).on_edit(|s: &mut Studio| &mut s.instructions)),
+                )
+                .child(
+                    row()
+                        .key("instructions-actions")
+                        .gap(space::S2)
+                        .child(button(p, "save-instructions", if dirty { "Save" } else { "Saved" }, |s: &mut Studio| {
+                            s.cfg.polish.instructions = s.instructions.text.trim().to_string();
+                            s.trial = None;
+                            s.changed();
+                        }))
+                        .child(button(p, "try", if s.trial_running { "Trying…" } else { "Try it" }, |s: &mut Studio| s.try_polish())),
+                ),
+        );
+        if let Some(result) = &s.trial {
+            rewrite.push(match result {
+                Ok(out) => col()
+                    .key("trial")
+                    .px(space::S3)
+                    .py(10.0)
+                    .gap(6.0)
+                    .child(text(TRIAL.to_string()).font(TextStyle::new(12.0, 400.0).lh(18.0)).color(p.t.text_secondary).wrap())
+                    .child(text(out.clone()).font(TextStyle::new(13.0, 500.0).lh(19.0)).color(p.t.text).wrap().selectable(true)),
+                Err(why) => hint_row(p, "trial", why),
+            });
+        }
+    }
+
     col()
         .key("cleanup")
         .gap(16.0)
-        .child(heading(p, "Clean-up", "From rambling to writing. All optional; your own words are always one click away."))
+        .child(heading(p, "Clean-up", ""))
         .child(section(
             p,
             "quick",
-            "Without AI",
-            vec![setting(p, "fillers", "Drop um and uh", "instant, on this machine", toggle(p, c.fillers), Some(|s: &mut Studio| {
+            "Fillers",
+            vec![setting(p, "fillers", "Remove um and uh", "", toggle(p, c.fillers), Some(|s: &mut Studio| {
                 s.cfg.polish.fillers = !s.cfg.polish.fillers;
                 s.changed();
             }))],
         ))
-        .child(section(
-            p,
-            "rewrite",
-            "AI rewrite",
-            vec![
-                setting(p, "backend", "Rewritten by", "", picker(p, "backend-pick", &backend, |s: &mut Studio, tx: &mut Tx| {
-                    let options: Vec<(String, String)> = polish::BACKENDS.iter().map(|b| (b.to_string(), if b.is_empty() { "Off".to_string() } else { polish::backend_label(b).to_string() })).collect();
-                    let current = s.cfg.polish.backend.clone();
-                    tx.popup_menu(PopupMenu::picker(options, &current), "backend-pick", |s: &mut Studio, picked, _| {
-                        if let Some(id) = picked {
-                            s.cfg.polish.backend = id.to_string();
-                            s.changed();
-                        }
-                    });
-                }), None),
-                setting(p, "polish-model", "Model", "", text(if c.backend.is_empty() { "—".to_string() } else { model }).font(type_::BODY).color(p.t.text_secondary), None),
-                setting(p, "style", "Style", "", picker(p, "style-pick", &style, |s: &mut Studio, tx: &mut Tx| {
-                    let options: Vec<(String, String)> = polish::STYLES.iter().map(|(id, _, what)| (id.to_string(), format!("{id}: {what}"))).collect();
-                    let current = if s.cfg.polish.style.is_empty() { "clean".to_string() } else { s.cfg.polish.style.clone() };
-                    tx.popup_menu(PopupMenu::picker(options, &current), "style-pick", |s: &mut Studio, picked, _| {
-                        if let Some(id) = picked {
-                            s.cfg.polish.style = id.to_string();
-                            s.changed();
-                        }
-                    });
-                }), None),
-                row()
-                    .key("instructions-row")
-                    .h(48.0)
-                    .px(space::S3)
-                    .gap(space::S2)
-                    .center_y()
-                    .child(
-                        el().key("instructions-field")
-                            .grow(1.0)
-                            .h(30.0)
-                            .px(space::S2)
-                            .radius(radius::MD)
-                            .fill(p.t.bg)
-                            .border(p.hair, p.t.card_border)
-                            .center_y()
-                            .child(text_input(&s.instructions, type_::BODY).key("instructions").label("Your own instructions").color(p.t.text).on_edit(|s: &mut Studio| &mut s.instructions)),
-                    )
-                    .child(button(p, "save-instructions", "Save", |s: &mut Studio| {
-                        s.cfg.polish.instructions = s.instructions.text.trim().to_string();
-                        s.note = "Followed on every rewrite from now on".into();
-                        s.changed();
-                    })),
-                hint_row(p, "instructions-hint", "Your own instructions, in plain words: \"British spelling\", \"answer my emails in German\"."),
-            ],
-        ))
+        .child(section(p, "rewrite", "Rewrite", rewrite))
         .children((!s.note.is_empty()).then(|| note(p, &s.note)))
         .child(section(
             p,
             "words",
-            "Your words",
+            "Vocabulary",
             vec![
-                setting(p, "dictionary", "Dictionary", "names and jargon, and heard -> written fixes", button(p, "open-dictionary", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::dictionary_path())), None),
-                setting(p, "snippets", "Snippets", "say a cue, get saved text word for word", button(p, "open-snippets", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::snippets_path())), None),
-                setting(p, "app-styles", "Style per app", "casual in Slack, email in Mail", button(p, "open-styles", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::app_styles_path())), None),
+                setting(p, "dictionary", "Dictionary", "names, terms and corrections", button(p, "open-dictionary", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::dictionary_path())), None),
+                setting(p, "snippets", "Snippets", "spoken cues that expand to saved text", button(p, "open-snippets", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::snippets_path())), None),
+                setting(p, "app-styles", "Style per app", "", button(p, "open-styles", "Open", |_: &mut Studio| wrat_core::paste::open_file(&polish::app_styles_path())), None),
             ],
         ))
 }
 
+/// What "Try it" cleans up.
+const TRIAL: &str = "um so the the meeting is on tuesday at two actually no at three and we need to uh bring first the slides second the budget and third the contract";
+
 // ── key handling: the shortcut recorder ─────────────────────────────────────
+
+/// The name a key goes by in a shortcut.
+fn key_name(ev: &KeyEvent, tx: &Tx) -> Option<String> {
+    Some(match &ev.key {
+        Key::Function(n) => format!("f{n}"),
+        Key::Enter => "enter".into(),
+        Key::Tab => "tab".into(),
+        Key::Backspace => "backspace".into(),
+        Key::Delete => "delete".into(),
+        Key::Left => "left".into(),
+        Key::Right => "right".into(),
+        Key::Up => "up".into(),
+        Key::Down => "down".into(),
+        Key::Home => "home".into(),
+        Key::End => "end".into(),
+        Key::PageUp => "pageup".into(),
+        Key::PageDown => "pagedown".into(),
+        Key::Insert => "insert".into(),
+        Key::Text(_) | Key::Command(_) => {
+            // The key itself, not what it types with modifiers held.
+            let base = tx.key_base().or(match &ev.key {
+                Key::Command(c) => Some(*c),
+                Key::Text(t) => t.chars().next(),
+                _ => None,
+            })?;
+            match base {
+                ' ' => "space".into(),
+                '-' => "minus".into(),
+                '=' => "equal".into(),
+                ',' => "comma".into(),
+                '.' => "period".into(),
+                '/' => "slash".into(),
+                '`' => "backquote".into(),
+                ';' => "semicolon".into(),
+                '\'' => "quote".into(),
+                '\\' => "backslash".into(),
+                '[' => "bracketleft".into(),
+                ']' => "bracketright".into(),
+                c if c.is_ascii_alphanumeric() => c.to_ascii_lowercase().to_string(),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    })
+}
 
 /// A key reached the window. While a shortcut is being recorded, it is the
 /// shortcut.
@@ -892,43 +1208,12 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         return false;
     };
-    let name = match &ev.key {
-        Key::Escape => {
-            s.capturing = None;
-            s.note.clear();
-            s.listen();
-            return true;
-        }
-        Key::Backspace | Key::Delete => {
-            if slot == 0 {
-                s.note = "The main shortcut can be changed but not removed".into();
-                s.capturing = None;
-                s.listen();
-            } else {
-                s.set_slot(slot, None);
-            }
-            return true;
-        }
-        Key::Function(n) => format!("f{n}"),
-        Key::Enter => "enter".to_string(),
-        Key::Tab => "tab".to_string(),
-        Key::Text(t) if t == " " => "space".to_string(),
-        Key::Text(_) | Key::Command(_) => {
-            // The letter on the key, not what it types with the modifiers held
-            // (alt+a is "å").
-            let base = tx.key_base().or(match &ev.key {
-                Key::Command(c) => Some(*c),
-                Key::Text(t) => t.chars().next(),
-                _ => None,
-            });
-            match base {
-                Some(' ') => "space".to_string(),
-                Some(c) if c.is_ascii_alphanumeric() || "-=,./`".contains(c) => c.to_ascii_lowercase().to_string(),
-                _ => return true,
-            }
-        }
-        _ => return true,
-    };
+    if ev.key == Key::Escape {
+        s.capturing = None;
+        s.listen();
+        return true;
+    }
+    let Some(name) = key_name(ev, tx) else { return true };
     let m = ev.mods;
     let combo = Combo {
         cmd: if cfg!(target_os = "macos") { m.cmd } else { m.logo },
@@ -937,32 +1222,73 @@ pub fn on_key(s: &mut Studio, ev: &KeyEvent, tx: &mut Tx) -> bool {
         shift: m.shift,
         key: name,
     };
-    match Combo::parse(&combo.canonical()) {
-        Some(ok) => s.set_slot(slot, Some(ok)),
-        None => s.note = "Add ⌃, ⌥ or ⌘ to it: a plain key would fire every time you type it".into(),
-    }
+    s.set_slot(slot, Some(combo));
     true
 }
 
-/// Runs between frames. While recording a shortcut it watches the modifier
-/// keys directly, which is how ⌃⇧ (no key at all) can be a shortcut.
+/// Runs between frames: follows a download, and while a shortcut is being
+/// recorded watches the modifier keys directly, which is how a bare ⌃⇧ or a
+/// single right ⌥ can be a shortcut.
 pub fn poll(s: &mut Studio, _now: f64, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let Some(dl) = s.download.clone() {
+        tx.wake_after(Duration::from_millis(120));
+        changed = true;
+        if let Some(result) = dl.finished() {
+            s.download = None;
+            match result {
+                Ok(()) => {
+                    s.cfg.models.insert(dl.engine.clone(), dl.model_id.clone());
+                    s.note = format!("{} is ready", dl.model_id);
+                    s.changed();
+                }
+                Err(e) => s.note = e,
+            }
+            s.models = engine::models(&s.cfg.engine);
+        }
+    }
+    if let Some(done) = s.warm.as_ref().map(|job| job.finished()) {
+        tx.wake_after(Duration::from_millis(300));
+        if let Some(result) = done {
+            s.warm = None;
+            s.models = engine::models(&s.cfg.engine);
+            s.note = match result {
+                Ok(()) => "The model is ready".into(),
+                Err(e) => e,
+            };
+            changed = true;
+        }
+    }
+
     const DIRTY: u64 = 1 << 63;
-    let Some(slot) = s.capturing else { return false };
+    let Some(slot) = s.capturing else { return changed };
     tx.wake_after(Duration::from_millis(30));
-    let Some(held) = hotkeys::held_modifiers() else { return false };
-    if held != 0 {
+    let held = hotkeys::held_modifiers().unwrap_or(0);
+    let keys = hotkeys::sided_keys_held();
+    if held != 0 || !keys.is_empty() {
         s.capture_mods |= held;
+        for k in keys {
+            if !s.capture_keys.contains(&k) {
+                s.capture_keys.push(k);
+            }
+        }
         if hotkeys::other_key_held() {
             s.capture_mods |= DIRTY;
         }
-        return false;
+        return changed;
     }
     let seen = std::mem::take(&mut s.capture_mods);
-    if seen & DIRTY != 0 || seen.count_ones() < 2 {
-        return false;
+    let keys = std::mem::take(&mut s.capture_keys);
+    if seen & DIRTY != 0 || (seen == 0 && keys.is_empty()) {
+        return changed;
     }
-    s.set_slot(slot, Some(hotkeys::combo_from_mask(seen)));
+    // One modifier key held and let go is that key; several are a chord.
+    let combo = if keys.len() == 1 && seen.count_ones() <= 1 {
+        Combo { key: keys[0].to_string(), ..Combo::default() }
+    } else {
+        hotkeys::combo_from_mask(seen)
+    };
+    s.set_slot(slot, Some(combo));
     true
 }
 
@@ -1158,8 +1484,8 @@ mod tests {
     use rune::{Env, Mods, Runtime};
 
     /// A window on made-up settings. Saves go to a throwaway folder: the test
-    /// run sets HOME there (see the README), and this refuses to run otherwise
-    /// rather than write test values into someone's real config.
+    /// run sets HOME there, and this refuses to run otherwise rather than
+    /// write test values into a real config.
     fn window() -> Option<Runtime<Studio>> {
         if std::env::var("WRAT_TEST_HOME").is_err() {
             eprintln!("skipped: run with WRAT_TEST_HOME=1 and HOME pointing at a scratch folder");
@@ -1183,66 +1509,96 @@ mod tests {
         }
     }
 
+    fn press(rt: &mut Runtime<Studio>, key: Key, mods: Mods) {
+        rt.key(KeyEvent { key, mods });
+        rt.frame(1.0 / 60.0);
+    }
+
     #[test]
     fn the_sidebar_and_the_look_controls_do_what_they_say() {
         let Some(mut rt) = window() else { return };
         click(&mut rt, "look");
         assert_eq!(rt.state.tab, Tab::Look);
-        click(&mut rt, "view-control/segments/bars");
-        assert_eq!(rt.state.cfg.desk.viz, "bars");
+        for (id, _) in viz::VIEWS {
+            click(&mut rt, &format!("views/{id}"));
+            assert_eq!(rt.state.cfg.desk.viz, id);
+        }
         click(&mut rt, "swatches/ice");
         assert_eq!(rt.state.cfg.theme, "ice");
-        click(&mut rt, "size-control/segments/large");
-        assert_eq!(rt.state.cfg.desk.size, "large");
-        click(&mut rt, "edge-control/segments/bottom");
-        assert_eq!(rt.state.cfg.desk.edge, "bottom");
+        click(&mut rt, "surprise");
+        assert!(rt.state.cfg.randomize);
+        // Picking a view by hand is a decision: surprise steps aside.
+        click(&mut rt, "views/bars");
+        assert!(!rt.state.cfg.randomize);
+        click(&mut rt, "mode-control/segments/stage");
+        assert_eq!(rt.state.cfg.desk.mode, "stage");
+        assert!(rt.find("size-control/segments/large").is_none(), "capsule settings hide in window mode");
+        click(&mut rt, "mode-control/segments/pill");
         // And it was written: a fresh read sees the same look.
         let on_disk = Config::load();
-        assert_eq!((on_disk.desk.viz.as_str(), on_disk.theme.as_str(), on_disk.desk.edge.as_str()), ("bars", "ice", "bottom"));
+        assert_eq!((on_disk.desk.viz.as_str(), on_disk.theme.as_str(), on_disk.desk.mode.as_str()), ("bars", "ice", "pill"));
     }
 
     #[test]
-    fn the_recorder_takes_what_a_terminal_cannot() {
+    fn the_recorder_takes_any_key() {
         let Some(mut rt) = window() else { return };
         click(&mut rt, "shortcuts");
         click(&mut rt, "recorder1");
         assert_eq!(rt.state.capturing, Some(1));
         // cmd+shift+K: a terminal never sees the cmd.
-        rt.key(KeyEvent { key: Key::Command('k'), mods: Mods { cmd: true, shift: true, ..Mods::default() } });
-        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Command('k'), Mods { cmd: true, shift: true, ..Mods::default() });
         assert_eq!(rt.state.capturing, None);
-        let want = if cfg!(target_os = "macos") { "cmd+shift+k" } else { "shift+k" };
         if cfg!(target_os = "macos") {
-            assert_eq!(rt.state.cfg.hotkey_desktop.as_deref(), Some(want));
+            assert_eq!(rt.state.cfg.hotkey_desktop.as_deref(), Some("cmd+shift+k"));
         }
-
-        // A bare function key is a shortcut; a bare letter is not.
+        // A function key alone, a letter alone, an arrow with a modifier.
         click(&mut rt, "recorder2");
-        rt.key(KeyEvent { key: Key::Function(18), mods: Mods::default() });
-        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Function(18), Mods::default());
         assert_eq!(rt.state.cfg.hotkey_both.as_deref(), Some("f18"));
         click(&mut rt, "recorder3");
-        rt.key(KeyEvent { key: Key::Text("j".into()), mods: Mods::default() });
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.cfg.hotkey_command, None);
-        assert_eq!(rt.state.capturing, Some(3), "still waiting for a usable combination");
-        // Esc leaves it as it was; rebinding a combo moves it between slots.
-        rt.key(KeyEvent { key: Key::Escape, mods: Mods::default() });
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.capturing, None);
+        press(&mut rt, Key::Text("j".into()), Mods::default());
+        assert_eq!(rt.state.cfg.hotkey_command.as_deref(), Some("j"));
         click(&mut rt, "recorder3");
-        rt.key(KeyEvent { key: Key::Function(18), mods: Mods::default() });
-        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Right, Mods { alt: true, ..Mods::default() });
+        assert_eq!(rt.state.cfg.hotkey_command.as_deref(), Some("alt+right"));
+        // Esc leaves it as it was; rebinding a combo moves it between slots.
+        click(&mut rt, "recorder3");
+        press(&mut rt, Key::Escape, Mods::default());
+        assert_eq!(rt.state.capturing, None);
+        assert_eq!(rt.state.cfg.hotkey_command.as_deref(), Some("alt+right"));
+        click(&mut rt, "recorder3");
+        press(&mut rt, Key::Function(18), Mods::default());
         assert_eq!(rt.state.cfg.hotkey_command.as_deref(), Some("f18"));
         assert_eq!(rt.state.cfg.hotkey_both, None, "one combo, one job");
-        // The main shortcut can't be removed, the others can.
-        click(&mut rt, "recorder3");
-        rt.key(KeyEvent { key: Key::Backspace, mods: Mods::default() });
-        rt.frame(1.0 / 60.0);
+        // Every saved shortcut is one the listener can parse back.
+        for slot in [&rt.state.cfg.hotkey, &rt.state.cfg.hotkey_desktop, &rt.state.cfg.hotkey_command] {
+            assert!(slot.as_deref().and_then(Combo::parse).is_some(), "{slot:?}");
+        }
+        // The others can be removed; the main one has no button for it.
+        click(&mut rt, "clear3");
         assert_eq!(rt.state.cfg.hotkey_command, None);
-        click(&mut rt, "recorder0");
-        rt.key(KeyEvent { key: Key::Backspace, mods: Mods::default() });
-        rt.frame(1.0 / 60.0);
-        assert_eq!(rt.state.cfg.hotkey.as_deref(), Some("ctrl+shift"));
+        assert!(rt.find("clear0").is_none());
+    }
+
+    #[test]
+    fn clean_up_shows_what_its_backend_needs() {
+        let Some(mut rt) = window() else { return };
+        click(&mut rt, "cleanup");
+        assert!(rt.find("polish-model-pick").is_none(), "off: nothing to choose");
+        rt.state.cfg.polish.backend = "custom".into();
+        click(&mut rt, "cleanup"); // re-run the view on the changed state
+        assert!(rt.find("url-row").is_some());
+        assert!(rt.find("polish-model-pick").is_some());
+        assert!(rt.find("try").is_some());
+        // A cloud backend with no key asks for one; with one it doesn't.
+        rt.state.cfg.polish.backend = "groq".into();
+        click(&mut rt, "cleanup"); // re-run the view on the changed state
+        if std::env::var("GROQ_API_KEY").is_err() {
+            assert!(rt.find("polish-key-row").is_some());
+            rt.state.cfg.api_keys.insert("groq".into(), "k".into());
+            click(&mut rt, "cleanup"); // re-run the view on the changed state
+        }
+        assert!(rt.find("polish-key-row").is_none());
+        assert!(rt.find("url-row").is_none());
     }
 }

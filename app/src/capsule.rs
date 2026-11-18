@@ -26,6 +26,8 @@ pub struct Capsule {
     pub tx: Option<Sender<Cmd>>,
     /// Bring the main window forward.
     pub open_main: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Grow into the stage window.
+    pub expand: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl Capsule {
@@ -138,7 +140,7 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
             .h_full()
             .center()
             .gap(8.0)
-            .child(mark(accent))
+            .child(mark(accent, 13.0))
             .child(text("wrat").key("label").font(label).color(INK.alpha(0.9)))
             .children((!c.hint.is_empty()).then(|| text(c.hint.clone()).key("hint").font(type_::LABEL).color(INK.alpha(0.5)))),
     };
@@ -166,9 +168,15 @@ pub fn view(c: &Capsule, _: &mut Cx<Capsule>) -> El {
             let menu = PopupMenu::new()
                 .item(PopupItem::new("cancel", "Discard this take").enabled(recording))
                 .separator()
+                .item(PopupItem::new("expand", "Show as a window"))
                 .item(PopupItem::new("open", "Open wrat"));
             tx.popup_menu(menu, press, |c: &mut Capsule, picked, _| match picked.as_deref() {
                 Some("cancel") => c.send(Cmd::Cancel),
+                Some("expand") => {
+                    if let Some(expand) = &c.expand {
+                        expand();
+                    }
+                }
                 Some("open") => {
                     if let Some(open) = &c.open_main {
                         open();
@@ -205,11 +213,12 @@ fn badge(glyph: &'static str, color: Color) -> El {
         .child(text(glyph).font(TextStyle::new(11.5, 700.0)).color(color))
 }
 
-/// wrat's mark at pill size: four bars of a spectrum.
-fn mark(color: Color) -> El {
-    let mut r = row().key("mark").gap(2.0).center_y().h(14.0);
-    for (i, tall) in [6.0f32, 12.0, 8.0, 4.0].into_iter().enumerate() {
-        r = r.child(el().key(format!("bar{i}")).size(2.5, tall).radius(1.25).fill(color));
+/// wrat's mark, the icon's five bars, `tall` points high.
+pub fn mark(color: Color, tall: f32) -> El {
+    let wide = (tall / 6.0).max(2.0);
+    let mut r = row().key("mark").gap(wide * 0.8).center_y().h(tall);
+    for (i, share) in crate::icon::BARS.into_iter().enumerate() {
+        r = r.child(el().key(format!("bar{i}")).size(wide, (tall * share).max(wide)).radius(wide / 2.0).fill(color));
     }
     r
 }
@@ -245,5 +254,6 @@ pub fn demo(phase: Phase, size: &str, theme: &str, view: &str) -> Capsule {
         hint: "⌃⇧".to_string(),
         tx: None,
         open_main: None,
+        expand: None,
     }
 }

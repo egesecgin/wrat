@@ -11,14 +11,16 @@ pub enum Pick {
     System,
     Both,
     Open,
+    Stage,
     Quit,
 }
 
-const ITEMS: [(&str, &str, Pick); 5] = [
+const ITEMS: [(&str, &str, Pick); 6] = [
     ("toggle", "Start or stop dictation", Pick::Toggle),
     ("system", "Record system audio", Pick::System),
     ("both", "Record mic + system audio", Pick::Both),
     ("open", "Open wrat", Pick::Open),
+    ("stage", "Show as a window", Pick::Stage),
     ("quit", "Quit wrat", Pick::Quit),
 ];
 
@@ -26,15 +28,16 @@ fn pick(id: &str) -> Option<Pick> {
     ITEMS.iter().find(|(i, ..)| *i == id).map(|(.., p)| *p)
 }
 
-/// wrat's mark, four bars of a spectrum, as straight-alpha RGBA. Black with
+/// wrat's mark, the icon's five bars, as straight-alpha RGBA. Black with
 /// alpha: macOS tints a template image itself for light and dark menu bars.
 fn icon(px: usize, ink: [f32; 3]) -> Vec<u8> {
     let mut c = Canvas::new(px, px);
     let u = px as f32 / 18.0;
-    for (i, tall) in [7.0f32, 14.0, 10.0, 5.0].into_iter().enumerate() {
-        let x = (2.5 + i as f32 * 3.6) * u;
+    for (i, share) in crate::icon::BARS.into_iter().enumerate() {
+        let tall = 14.0 * share;
+        let x = (2.0 + i as f32 * 3.0) * u;
         let y = (18.0 - tall) / 2.0 * u;
-        c.bar(x, y, x + 2.4 * u, y + tall * u, 1.2 * u, 1.0, |_| ink);
+        c.bar(x, y, x + 2.0 * u, y + tall * u, 1.0 * u, 1.0, |_| ink);
     }
     c.into_rgba()
 }
@@ -47,7 +50,7 @@ pub fn install(hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result<
     use tray_icon::{Icon, TrayIconBuilder};
     let menu = Menu::new();
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
-        if i == 3 || i == 4 {
+        if i == 3 || i == 5 {
             menu.append(&PredefinedMenuItem::separator()).map_err(|e| e.to_string())?;
         }
         let title = if i == 0 && !hint.is_empty() { format!("{title}   {hint}") } else { title.to_string() };
@@ -77,7 +80,7 @@ pub fn install(_hint: &str, on: impl Fn(Pick) + Send + Sync + 'static) -> Result
     use rune::tray::{Tray, TrayEvent, TrayIcon, TrayItem, TraySpec};
     let mut menu = Vec::new();
     for (i, (id, title, _)) in ITEMS.iter().enumerate() {
-        if i == 3 || i == 4 {
+        if i == 3 || i == 5 {
             menu.push(TrayItem::Separator);
         }
         menu.push(TrayItem::action(*id, *title));

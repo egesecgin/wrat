@@ -32,27 +32,11 @@ It's one small binary of about 3 MB. It also happens to be really nice to look a
 
 ## Two ways to run it
 
-The same wrat, with two faces. They share one engine room, one settings file and one history, so you can use either, or both.
+**In your terminal** (`wrat`, this repository). One 3.7 MB binary, twelve visualizers drawn in terminal cells, everything on the keyboard.
 
-**In your terminal** (`wrat`). The original: one 3.7 MB binary, twelve visualizers drawn in terminal cells, everything on the keyboard. This is what the rest of this page describes.
+**As an app** ([wrat-app](https://github.com/egesecgin/wrat-app)). A menu-bar item and a capsule that floats above your work, or a window you can put anywhere. It never takes focus, so the text is pasted straight into the app you were in.
 
-**As an app** (`Wrat.app`). No terminal at all: an item in your menu bar, and a small capsule that floats above whatever you're doing while you talk. It never takes focus, so the app you're dictating into stays the app you're typing in, and the text is pasted straight there. Shortcuts are recorded natively, so anything goes: ⌘ combinations, a bare ⌃⇧, or F18 on its own. Built on [Rune](https://github.com/anomalyco/rune).
-
-<p align="center">
-  <img src="docs/shots/capsule-states.png" width="560" alt="the capsule: six views, and what it says when it's done">
-</p>
-<p align="center">
-  <img src="docs/shots/window-home-dark.png" width="400" alt="the main window">
-  <img src="docs/shots/window-look-dark.png" width="400" alt="the look page">
-</p>
-
-```sh
-cd app && ./bundle.sh --install    # builds Wrat.app into ~/Applications
-```
-
-The app needs a newer Rust than the terminal build (`rustup` fetches it by itself, from `app/rust-toolchain.toml`) and a few minutes for its first build. It is about 22 MB and uses about 100 MB of memory, against 3.7 MB and 8 MB for the terminal one: that is the price of a GPU-drawn window. macOS is where it has been run; Windows and Linux are written for but not yet tested.
-
-If the terminal's hotkey daemon is running, it stays in charge of the keys and hands each press to the app while the app is open, so the two never both answer.
+Both are faces on `wrat-core`, which lives here in `crates/core`. They share one settings file and one history, so you can use either, or both. When both run, the terminal's hotkey daemon hands each press to the app.
 
 ## Why wrat?
 
@@ -219,6 +203,7 @@ Pick what fits; you can change any time in settings.
 | local | **Parakeet** | fastest on Apple Silicon | `uv tool install parakeet-mlx` |
 | local | **MLX Whisper** | Apple Silicon, any language | `uv tool install mlx-whisper` |
 | local | **whisper.cpp** | any computer | `brew install whisper-cpp` |
+| local | **Whistle** | instant, 18 MB, Apple Silicon | downloads in the app |
 | cloud | **Groq, OpenAI, Mistral, Fireworks, ElevenLabs, Deepgram** | no setup, weak laptops | your API key |
 
 whisper.cpp models download in the app, with a progress bar. The MLX engines fetch theirs on first use. The intro looks at your machine and tells you honestly whether local will be happy there.
@@ -265,7 +250,7 @@ Your files stay in `~/Library/Application Support/wrat/` on macOS, `~/.local/sha
 
 ## Under the hood
 
-Rust throughout. `wrat-core` does the work: `cpal` for audio, `realfft` for the spectrum, `ureq` for network calls, no async runtime. The terminal app adds [ratatui](https://ratatui.rs) and nothing else: no GUI toolkit, no image library. The native app adds Rune. The icon is drawn from geometry and the PNG encoder is about 50 lines.
+Rust throughout. `wrat-core` does the work: `cpal` for audio, `realfft` for the spectrum, `ureq` for network calls, no async runtime. The terminal app adds [ratatui](https://ratatui.rs) and nothing else: no GUI toolkit, no image library. The icon is drawn from geometry and the PNG encoder is about 50 lines.
 
 [ARCHITECTURE.md](ARCHITECTURE.md) has the module map, why each dependency is there, and the platform quirks that took the longest to figure out.
 

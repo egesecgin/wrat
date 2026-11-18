@@ -3,7 +3,9 @@
 //! the hotkeys are wrat-core, the same code the terminal app runs.
 
 mod capsule;
+mod icon;
 mod session;
+mod stage;
 mod studio;
 mod tray;
 mod viz;
@@ -37,18 +39,25 @@ fn hint(cfg: &Config) -> String {
     cfg.hotkey.as_deref().and_then(Combo::parse).map(|c| capsule::pretty(&c)).unwrap_or_default()
 }
 
-/// What the two halves that decide the capsule's visibility both need to know.
+/// What the pieces that decide what is on screen all need to know.
 struct Shown {
     desk: Desk,
+    /// A take is in some state other than idle.
     active: bool,
+    /// The capsule is on screen right now.
     visible: bool,
+    /// The stage window is open (then the capsule stays away).
+    stage: bool,
+    /// Show the capsule until then regardless: it just moved, and where it
+    /// landed is the whole point of having moved it.
+    peek: Option<std::time::Instant>,
 }
 
 fn run() {
     let cfg = Config::load();
     let first_run = Config::path().map(|p| !p.exists()).unwrap_or(false) || cfg.hotkeys().is_empty();
     let (tx, rx) = mpsc::channel::<Cmd>();
-    let (stage, graph, clock) = (Pixels::new(), Pixels::new(), LiveText::new("0:00"));
+    let (stage, graph, big, clock) = (Pixels::new(), Pixels::new(), Pixels::new(), LiveText::new("0:00"));
 
     let spec = AppSpec::<Studio> {
         min_size: Some((720.0, 520.0)),
@@ -95,17 +104,53 @@ fn run() {
             hint: hint(&cfg),
             tx: Some(tx.clone()),
             open_main: None,
+            expand: None,
         },
     );
 
-    let shown = Arc::new(Mutex::new(Shown { desk: cfg.desk.clone(), active: false, visible: false }));
+    // The stage: the same take, as a window you can put anywhere.
+    let stage_spec = AppSpec::<stage::Stage> {
+        min_size: Some((220.0, 170.0)),
+        on_key: Some(stage::on_key),
+        ..AppSpec::new("wrat", cfg.desk.stage, || unreachable!("the app supplies its own first state"), stage::view)
+    };
+    let stage_state = stage::Stage {
+        status: Status::default(),
+        pixels: big.clone(),
+        clock: clock.clone(),
+        view: cfg.desk.viz.clone(),
+        theme: cfg.theme.clone(),
+        hint: hint(&cfg),
+        tx: Some(tx.clone()),
+        graph: (0.0, 0.0),
+        size: cfg.desk.stage,
+        closed: None,
+    };
+    let stage_app = App::new(stage_spec)
+        .init(move || stage_state)
+        .keep_running()
+        .chrome(rune::Chrome { full_size_content: true, traffic_lights: Some((10.0, 8.0)), drag_regions: true })
+        .on_close(|s: &mut stage::Stage, _| {
+            if let Some(closed) = &s.closed {
+                closed(s.size);
+            }
+        });
+    let (stage_win, _) = app.window(rune::WindowSpec::from_app("stage", stage_app).options(rune::WindowOptions {
+        always_on_top: true,
+        visible: false,
+        min_size: Some((220.0, 170.0)),
+        ..Default::default()
+    }));
+
+    let shown = Arc::new(Mutex::new(Shown { desk: cfg.desk.clone(), active: false, visible: false, stage: false, peek: None }));
     // One place decides whether the capsule is on screen: while a take is in
     // any state but idle, or always if you asked for the idle pill.
     let sync = {
         let (shown, overlay) = (shown.clone(), overlay.clone());
         move || {
             let Ok(mut s) = shown.lock() else { return };
-            let want = s.active || s.desk.show == "always";
+            let peeking = s.peek.is_some_and(|until| std::time::Instant::now() < until);
+            let want = !s.stage && (s.active || s.desk.show == "always" || peeking);
             if want != s.visible {
                 s.visible = want;
                 if want {
@@ -126,37 +171,101 @@ fn run() {
         })
     };
 
-    // Settings changed in the window: restyle and re-place the capsule.
+    // The look changed (in the window, by a key on the stage, by surprise):
+    // restyle and re-place the capsule, open or shut the stage.
     let apply: Arc<dyn Fn(&Config) + Send + Sync> = {
-        let (shown, overlay, sync) = (shown.clone(), overlay.clone(), sync.clone());
+        let (shown, overlay, sync, stage_win, tx) = (shown.clone(), overlay.clone(), sync.clone(), stage_win.clone(), tx.clone());
         Arc::new(move |cfg: &Config| {
-            if let Ok(mut s) = shown.lock() {
-                s.desk = cfg.desk.clone();
-            }
+            let want_stage = cfg.desk.mode == "stage";
+            let (moved, stage_changed) = match shown.lock() {
+                Ok(mut s) => {
+                    let moved = (s.desk.edge != cfg.desk.edge || s.desk.align != cfg.desk.align || s.desk.size != cfg.desk.size) && !want_stage;
+                    let stage_changed = s.stage != want_stage;
+                    s.desk = cfg.desk.clone();
+                    s.stage = want_stage;
+                    if moved {
+                        s.peek = Some(std::time::Instant::now() + Duration::from_millis(1800));
+                    }
+                    (moved, stage_changed)
+                }
+                Err(_) => (false, false),
+            };
             overlay.resize(capsule_size(&cfg.desk.size));
             overlay.set_placement(Some(placement(&cfg.desk)));
-            let (size, theme, idle, hint) = (cfg.desk.size.clone(), cfg.theme.clone(), cfg.desk.show == "always", hint(cfg));
-            overlay.update(move |c: &mut Capsule, _| {
-                c.size = size;
-                c.theme = theme;
-                c.idle_pill = idle;
-                c.hint = hint;
+            let (size, theme, idle, hint_text, view) = (cfg.desk.size.clone(), cfg.theme.clone(), cfg.desk.show == "always", hint(cfg), cfg.desk.viz.clone());
+            overlay.update({
+                let (theme, hint_text) = (theme.clone(), hint_text.clone());
+                move |c: &mut Capsule, _| {
+                    c.size = size;
+                    c.theme = theme;
+                    c.idle_pill = idle;
+                    c.hint = hint_text;
+                }
             });
+            stage_win.update(move |s: &mut stage::Stage, _| {
+                s.theme = theme;
+                s.view = view;
+                s.hint = hint_text;
+            });
+            if stage_changed {
+                if want_stage {
+                    stage_win.show();
+                    // Reopened at the size it had: say so again, the layout
+                    // has nothing new to report.
+                    stage_win.update(|s: &mut stage::Stage, _| {
+                        if s.graph.0 > 0.0 {
+                            s.send(Cmd::Stage(Some(s.graph)));
+                        }
+                    });
+                } else {
+                    stage_win.hide();
+                    let _ = tx.send(Cmd::Stage(None));
+                }
+            }
             sync();
+            if moved {
+                // Take the peek away again once it has been seen.
+                let sync = sync.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(1900));
+                    sync();
+                });
+            }
         })
     };
+
+    // Change one thing about the look from outside the main window (the
+    // capsule's menu, the stage closing): it goes through the same door.
+    let set_mode: Arc<dyn Fn(&'static str, Option<(f32, f32)>) + Send + Sync> = {
+        let main = main.clone();
+        Arc::new(move |mode, stage_size| {
+            main.update(move |s: &mut Studio, _| {
+                s.cfg.refresh();
+                s.cfg.desk.mode = mode.to_string();
+                if let Some(size) = stage_size {
+                    s.cfg.desk.stage = size;
+                }
+                s.changed();
+            });
+        })
+    };
+    stage_win.update({
+        let set_mode = set_mode.clone();
+        move |s: &mut stage::Stage, _| s.closed = Some(Arc::new(move |size| set_mode("pill", Some(size))))
+    });
 
     session::spawn(
         rx,
         Outputs {
             publish: {
-                let (main, overlay, shown, sync) = (main.clone(), overlay.clone(), shown.clone(), sync.clone());
+                let (main, overlay, shown, sync, stage_win) = (main.clone(), overlay.clone(), shown.clone(), sync.clone(), stage_win.clone());
                 Box::new(move |status: Status| {
                     if let Ok(mut s) = shown.lock() {
                         s.active = status.phase != Phase::Idle;
                     }
-                    let for_capsule = status.clone();
+                    let (for_capsule, for_stage) = (status.clone(), status.clone());
                     overlay.update(move |c: &mut Capsule, _| c.status = for_capsule);
+                    stage_win.update(move |s: &mut stage::Stage, _| s.status = for_stage);
                     main.update(move |s: &mut Studio, _| s.status = status);
                     sync();
                 })
@@ -165,8 +274,18 @@ fn run() {
                 let main = main.clone();
                 Box::new(move || main.update(|s: &mut Studio, _| s.reload()))
             },
+            look_changed: {
+                let (main, apply) = (main.clone(), apply.clone());
+                Box::new(move |cfg: &Config| {
+                    apply(cfg);
+                    main.update(|s: &mut Studio, _| {
+                        s.cfg.refresh();
+                    });
+                })
+            },
             capsule: graph,
             stage,
+            big,
             clock,
         },
     );
@@ -177,11 +296,18 @@ fn run() {
         let (tx, open_main, apply, main_quit) = (tx.clone(), open_main.clone(), apply.clone(), main.clone());
         let hint = hint(&cfg);
         overlay.update({
-            let open_main = open_main.clone();
-            move |c: &mut Capsule, _| c.open_main = Some(open_main)
+            let (open_main, set_mode) = (open_main.clone(), set_mode.clone());
+            move |c: &mut Capsule, _| {
+                c.open_main = Some(open_main);
+                c.expand = Some(Arc::new(move || set_mode("stage", None)));
+            }
         });
+        let (first_look, me) = (cfg.clone(), main.clone());
         main.update(move |s: &mut Studio, _| {
             s.tx = Some(tx.clone());
+            s.me = Some(me);
+            // Opens the stage if that is how you left it.
+            apply(&first_look);
             s.apply = Some(apply);
             s.open_main = Some(open_main.clone());
             s.listen();
@@ -191,6 +317,7 @@ fn run() {
                 tray::Pick::System => drop(menu_tx.send(Cmd::Toggle(Some("desktop")))),
                 tray::Pick::Both => drop(menu_tx.send(Cmd::Toggle(Some("both")))),
                 tray::Pick::Open => open_main(),
+                tray::Pick::Stage => set_mode("stage", None),
                 tray::Pick::Quit => {
                     wrat_core::daemon::clear_app();
                     let _ = menu_tx.send(Cmd::Quit);
@@ -266,17 +393,21 @@ fn check(seconds: u64) -> i32 {
         Outputs {
             publish: Box::new(move |status| drop(seen_tx.send(status))),
             history_changed: Box::new(|| {}),
+            look_changed: Box::new(|_| {}),
             capsule: Pixels::new(),
             stage: Pixels::new(),
+            big: Pixels::new(),
             clock: LiveText::new("0:00"),
         },
     );
     let _ = tx.send(Cmd::Toggle(Some("desktop")));
     let started = std::time::Instant::now();
     let mut stopped = false;
+    let mut stopped_at = started;
     loop {
         if !stopped && started.elapsed() >= Duration::from_secs(seconds) {
             stopped = true;
+            stopped_at = std::time::Instant::now();
             let _ = tx.send(Cmd::Toggle(None));
         }
         let Ok(status) = seen.recv_timeout(Duration::from_millis(100)) else {
@@ -287,10 +418,18 @@ fn check(seconds: u64) -> i32 {
             continue;
         };
         match &status.phase {
-            Phase::Recording => println!("recording from {} ({})", status.device, status.source),
+            Phase::Recording if status.notice.is_none() => {
+                println!("recording from {} ({}), {} ms after the press", status.device, status.source, started.elapsed().as_millis())
+            }
+            Phase::Recording => {}
             Phase::Transcribing { polishing } => println!("{}", if *polishing { "cleaning up" } else { "transcribing" }),
             Phase::Done { pasted } => {
-                println!("done{}: {}", if *pasted { ", pasted" } else { ", on the clipboard" }, status.last.clone().unwrap_or_default());
+                println!(
+                    "done{} {} ms after stopping: {}",
+                    if *pasted { ", pasted" } else { ", on the clipboard" },
+                    stopped_at.elapsed().as_millis(),
+                    status.last.clone().unwrap_or_default()
+                );
                 if let Some(w) = &status.warning {
                     println!("note: {w}");
                 }
@@ -326,6 +465,11 @@ fn preview(what: &str) -> bool {
             rune::run(AppSpec::new("capsule", (size.0 + 28.0, size.1 + 28.0), preview_capsule, capsule::view));
             true
         }
+        Some("stage") => {
+            let size = (parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(360.0), parts.get(5).and_then(|v| v.parse().ok()).unwrap_or(300.0));
+            rune::run(AppSpec::new("wrat", size, preview_stage, stage::view));
+            true
+        }
         Some("studio") => {
             rune::run(AppSpec::new("wrat", (800.0, 620.0), preview_studio, studio::view));
             true
@@ -350,6 +494,19 @@ fn preview_capsule() -> Capsule {
     let view = parts.next().unwrap_or("wave").to_string();
     let theme = parts.next().unwrap_or("magma").to_string();
     capsule::demo(phase, &size, &theme, &view)
+}
+
+/// `stage:<phase>:<view>:<theme>:<width>:<height>`
+fn preview_stage() -> stage::Stage {
+    let spec = std::env::var("WRAT_PREVIEW").unwrap_or_default();
+    let parts: Vec<&str> = spec.split(':').collect();
+    let phase = match parts.get(1).copied().unwrap_or("recording") {
+        "copied" => Phase::Done { pasted: false },
+        "idle" => Phase::Idle,
+        _ => Phase::Recording,
+    };
+    let size = (parts.get(4).and_then(|v| v.parse().ok()).unwrap_or(360.0), parts.get(5).and_then(|v| v.parse().ok()).unwrap_or(300.0));
+    stage::demo(phase, parts.get(2).copied().unwrap_or("rings"), parts.get(3).copied().unwrap_or("magma"), size)
 }
 
 /// `studio:<tab>:<appearance>:<view>:<theme>`, with made-up content.
@@ -379,6 +536,15 @@ fn preview_studio() -> Studio {
         "cleanup" => studio::Tab::Cleanup,
         _ => studio::Tab::Home,
     };
+    if s.tab == studio::Tab::Cleanup {
+        s.cfg.polish.backend = "ollama".into();
+        s.cfg.polish.models.insert("ollama".into(), "gemma3:4b".into());
+        s.cfg.polish.style = "email".into();
+        s.polish_models = vec!["gemma3:4b".into(), "qwen3:8b".into()];
+        s.instructions = rune::TextEdit::new("British spelling. Sign off as Ege.");
+        s.cfg.polish.instructions = s.instructions.text.clone();
+        s.trial = Some(Ok("The meeting is on Tuesday at three. We need to bring the slides, the budget, and the contract.".into()));
+    }
     // Never the real history in a picture: a few lines that show the shape.
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let sample = |ago: u64, text: &str| wrat_core::history::Entry {
@@ -421,7 +587,16 @@ fn main() {
     #[cfg(target_os = "macos")]
     if let Some(i) = args.iter().position(|a| a == "--write-icon") {
         let out = args.get(i + 1).cloned().unwrap_or_else(|| "AppIcon.icns".into());
-        if let Err(e) = wrat_core::macapp::write_icon(std::path::Path::new(&out)) {
+        if out.ends_with(".png") {
+            // One size as a PNG, for looking at it.
+            let size = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(512);
+            if let Err(e) = wrat_core::icon::write_png(std::path::Path::new(&out), size, &icon::render(size)) {
+                eprintln!("wrat-app: {e}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        if let Err(e) = wrat_core::macapp::write_icns(std::path::Path::new(&out), &icon::render) {
             eprintln!("wrat-app: {e}");
             std::process::exit(1);
         }

@@ -30,6 +30,14 @@ pub enum Cmd {
     ConfigChanged,
     /// The main window is showing and wants a living preview.
     Preview(bool),
+    /// The stage window is open with a graph this many points across, or shut.
+    Stage(Option<(f32, f32)>),
+    /// A shortcut is being recorded in the window: hotkeys mean nothing until
+    /// it is done.
+    Hold(bool),
+    /// Step to the next view, or the next colours (the stage's keys).
+    NextView,
+    NextColors,
     Quit,
 }
 
@@ -78,9 +86,12 @@ impl Default for Status {
 pub struct Outputs {
     pub publish: Box<dyn Fn(Status) + Send>,
     pub history_changed: Box<dyn Fn() + Send>,
-    /// The capsule's graph and the main window's big one.
+    /// The session changed the look itself (surprise, the stage's keys).
+    pub look_changed: Box<dyn Fn(&Config) + Send>,
+    /// The capsule's graph, the main window's preview, the stage window's.
     pub capsule: Pixels,
     pub stage: Pixels,
+    pub big: Pixels,
     pub clock: LiveText,
 }
 
@@ -135,6 +146,39 @@ struct Session {
     preview: bool,
     demo: VecDeque<f32>,
     demo_t: f32,
+    /// The stage window's graph, in image pixels, while it is open.
+    stage_px: Option<(usize, usize)>,
+    /// The effect playing over the stage since a take landed.
+    done_fx: Option<(String, u32, Instant)>,
+    /// Keep drawing the stage until then: lets a view settle after a take
+    /// instead of freezing mid-motion, then costs nothing.
+    settle_stage: Option<Instant>,
+    silence: VecDeque<f32>,
+    /// Hotkeys are being ignored (see `Cmd::Hold`).
+    held: bool,
+}
+
+/// How long a done effect plays.
+const DONE_SECS: f32 = 0.9;
+
+/// A different number every call, well mixed.
+fn seed() -> u32 {
+    use std::sync::atomic::AtomicU32;
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    let n = CALLS.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(0);
+    let mut h = (t as u32) ^ ((t >> 32) as u32) ^ n.wrapping_mul(0x9E37_79B9);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7FEB_352D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846C_A68B);
+    h ^ (h >> 16)
+}
+
+/// Any entry of `names` but `current`.
+fn another<'a>(names: &[&'a str], current: &str, seed: u32) -> &'a str {
+    let others: Vec<&str> = names.iter().copied().filter(|n| *n != current).collect();
+    if others.is_empty() { names[0] } else { others[seed as usize % others.len()] }
 }
 
 impl Session {
@@ -158,6 +202,11 @@ impl Session {
             preview: false,
             demo: VecDeque::new(),
             demo_t: 0.0,
+            stage_px: None,
+            done_fx: None,
+            settle_stage: None,
+            silence: std::iter::repeat_n(0.0, 4096).collect(),
+            held: false,
         }
     }
 
@@ -165,7 +214,8 @@ impl Session {
         let mut last = Instant::now();
         loop {
             // Asleep unless something moves: an idle wrat costs nothing.
-            let wait = if self.capture.is_some() || self.preview {
+            let stage_moving = self.stage_px.is_some() && (self.done_fx.is_some() || self.settle_stage.is_some());
+            let wait = if self.capture.is_some() || self.preview || stage_moving {
                 Some(Duration::from_millis(16))
             } else if self.job.is_some() || self.settle_at.is_some() {
                 Some(Duration::from_millis(50))
@@ -199,6 +249,9 @@ impl Session {
 
     fn handle(&mut self, cmd: Cmd) -> bool {
         match cmd {
+            Cmd::Hold(on) => self.held = on,
+            // The keys being pressed right now are a shortcut being chosen.
+            Cmd::Fired(_) if self.held => {}
             Cmd::Fired(Fired::Press(source)) | Cmd::Toggle(source) => match self.status.phase {
                 Phase::Recording => self.stop(),
                 // Let it finish; a second take can wait two seconds.
@@ -222,6 +275,37 @@ impl Session {
                 if on && self.capture.is_none() {
                     self.signals[0].reset(16_000);
                 }
+            }
+            Cmd::Stage(size) => {
+                self.stage_px = size.map(|(w, h)| {
+                    // Twice the point size for a crisp image, but never more
+                    // pixels than a frame can afford: past that the GPU scales.
+                    let (mut w, mut h) = (w.max(40.0) * SCALE, h.max(40.0) * SCALE);
+                    let over = (w * h / 460_000.0).sqrt();
+                    if over > 1.0 {
+                        w /= over;
+                        h /= over;
+                    }
+                    (w as usize, h as usize)
+                });
+                self.settle_stage = Some(Instant::now() + Duration::from_millis(600));
+            }
+            Cmd::NextView | Cmd::NextColors => {
+                self.cfg.refresh();
+                if matches!(cmd, Cmd::NextView) {
+                    let ids: Vec<&str> = viz::VIEWS.iter().map(|(id, _)| *id).collect();
+                    let at = ids.iter().position(|id| *id == self.cfg.desk.viz).unwrap_or(0);
+                    self.cfg.desk.viz = ids[(at + 1) % ids.len()].to_string();
+                } else {
+                    let names: Vec<&str> = wrat_core::palette::PALETTES.iter().map(|p| p.name).collect();
+                    let at = names.iter().position(|n| *n == self.cfg.theme).unwrap_or(0);
+                    self.cfg.theme = names[(at + 1) % names.len()].to_string();
+                }
+                // Chosen by hand: it stays until you choose again.
+                self.cfg.randomize = false;
+                self.cfg.save();
+                (self.out.look_changed)(&self.cfg);
+                self.settle_stage = Some(Instant::now() + Duration::from_millis(900));
             }
             Cmd::Quit => {
                 self.capture = None;
@@ -251,6 +335,16 @@ impl Session {
     fn start(&mut self, pinned: Option<&'static str>) {
         // Another window, or the terminal app, may have changed the settings.
         self.cfg.refresh();
+        // Surprise: a view and colours you did not have last time.
+        if self.cfg.randomize {
+            let ids: Vec<&str> = viz::VIEWS.iter().map(|(id, _)| *id).collect();
+            let names: Vec<&str> = wrat_core::palette::PALETTES.iter().map(|p| p.name).collect();
+            self.cfg.desk.viz = another(&ids, &self.cfg.desk.viz, seed()).to_string();
+            self.cfg.theme = another(&names, &self.cfg.theme, seed()).to_string();
+            self.cfg.save();
+            (self.out.look_changed)(&self.cfg);
+        }
+        self.done_fx = None;
         self.command = pinned == Some("command");
         let source = match pinned {
             Some("desktop") => "desktop",
@@ -311,6 +405,7 @@ impl Session {
             return self.set_phase(Phase::Idle);
         }
         self.status.seconds = seconds;
+        self.settle_stage = Some(Instant::now() + Duration::from_millis(2500));
         let job = TakeJob::from_cfg(&self.cfg, wav, self.front.clone(), self.command);
         self.kept = job.archive.clone();
         let stage = self.stage.clone();
@@ -371,6 +466,18 @@ impl Session {
             let peak = viz::demo_voice(&mut self.demo, self.demo_t, dt, 16_000);
             self.signals[0].feed(&self.demo, peak, dt);
             self.draw_stage(1);
+            self.draw_big();
+        } else if self.stage_px.is_some() && (self.done_fx.is_some() || self.settle_stage.is_some()) {
+            // Nobody is talking: let the view come to rest, then stop drawing.
+            self.signals[0].feed(&self.silence, 0.0, dt);
+            self.draw_big();
+        }
+        if self.done_fx.as_ref().is_some_and(|(_, _, at)| at.elapsed().as_secs_f32() >= DONE_SECS) {
+            self.done_fx = None;
+            self.settle_stage = Some(Instant::now() + Duration::from_millis(400));
+        }
+        if self.settle_stage.is_some_and(|at| Instant::now() >= at) {
+            self.settle_stage = None;
         }
 
         if let Some(rx) = &self.job {
@@ -439,6 +546,12 @@ impl Session {
         self.status.raw = done.raw;
         self.status.warning = warning;
         self.command = false;
+        if self.cfg.desk.done != "off" {
+            let ids: Vec<&str> = viz::DONE_FX.iter().map(|(id, _)| *id).collect();
+            let roll = seed();
+            let fx = if ids.contains(&self.cfg.desk.done.as_str()) { self.cfg.desk.done.clone() } else { ids[roll as usize % ids.len()].to_string() };
+            self.done_fx = Some((fx, roll, Instant::now()));
+        }
         (self.out.history_changed)();
         self.set_phase(Phase::Done { pasted });
     }
@@ -469,6 +582,20 @@ impl Session {
         if self.preview {
             self.draw_stage(self.live);
         }
+        self.draw_big();
+    }
+
+    /// The stage window's graph, at whatever size the window is.
+    fn draw_big(&mut self) {
+        let Some((w, h)) = self.stage_px else { return };
+        let pal = wrat_core::palette::by_name(&self.cfg.theme);
+        let scale = SCALE.min(w as f32 / 180.0).max(1.0);
+        let mut rgba = viz::render(&self.cfg.desk.viz, &self.signals[0], pal, w, h, scale);
+        if let Some((fx, roll, at)) = &self.done_fx {
+            let over = viz::render_done(fx, (at.elapsed().as_secs_f32() / DONE_SECS).min(1.0), *roll, pal, w, h, scale);
+            composite(&mut rgba, &over);
+        }
+        self.out.big.set(w as u32, h as u32, rgba);
     }
 
     fn draw_stage(&mut self, live: usize) {
@@ -477,6 +604,22 @@ impl Session {
         let _ = live;
         let signal = &self.signals[0];
         self.out.stage.set(w as u32, h as u32, viz::render(&self.cfg.desk.viz, signal, pal, w, h, SCALE));
+    }
+}
+
+/// `top` over `bottom`, both straight-alpha RGBA of the same size.
+fn composite(bottom: &mut [u8], top: &[u8]) {
+    for (b, t) in bottom.chunks_exact_mut(4).zip(top.chunks_exact(4)) {
+        let ta = t[3] as u32;
+        if ta == 0 {
+            continue;
+        }
+        let ba = b[3] as u32 * (255 - ta) / 255;
+        let out = ta + ba;
+        for c in 0..3 {
+            b[c] = ((t[c] as u32 * ta + b[c] as u32 * ba) / out.max(1)) as u8;
+        }
+        b[3] = out.min(255) as u8;
     }
 }
 
