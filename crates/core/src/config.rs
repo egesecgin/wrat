@@ -100,6 +100,13 @@ pub struct Desk {
     /// What plays when a take lands: one of the app's done effects by name,
     /// "random", or "off".
     pub done: String,
+    /// Mic and system audio recorded together: one graph each, side by side,
+    /// instead of one graph of both.
+    pub split: bool,
+    /// A short sound when a take starts and when it stops.
+    pub sounds: bool,
+    /// Keep the capsule out of screen recordings and screen sharing.
+    pub private: bool,
 }
 
 impl Default for Desk {
@@ -114,6 +121,9 @@ impl Default for Desk {
             mode: "pill".into(),
             stage: (360.0, 300.0),
             done: "random".into(),
+            split: false,
+            sounds: false,
+            private: false,
         }
     }
 }
