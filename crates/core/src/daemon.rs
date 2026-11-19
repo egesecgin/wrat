@@ -201,11 +201,15 @@ fn stop_held() {
 // ── hotkey-instance handshake (shared with app.rs) ──────────────────────────
 
 fn wrat_dir() -> std::path::PathBuf {
-    let dir = dirs::data_dir()
-        .unwrap_or_else(std::env::temp_dir)
-        .join("wrat");
-    let _ = std::fs::create_dir_all(&dir);
-    dir
+    // Asked for many times a second by whoever watches for signals: make the
+    // folder once, not on every look.
+    static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("wrat");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
 }
 
 fn instance_path() -> std::path::PathBuf {
