@@ -101,10 +101,20 @@ impl TakeJob {
         // Archive first: transcoding to m4a shrinks speech ~5x, and the result
         // is also what gets uploaded, so long recordings can't trip the 25 MB
         // cloud cap the way raw WAV did (Groq answered 413).
+        //
+        // An engine on this machine has no upload to shrink, and several of
+        // them want exactly the wav that was recorded: handing those the m4a
+        // meant converting it straight back, slower and a little less
+        // accurate. They hear the original, and it goes once they are done.
+        let local = !engine::is_cloud(&engine_id);
         let source = match &archive {
             Some(m4a) if crate::media::transcode_m4a(&wav, m4a).is_ok() => {
-                let _ = std::fs::remove_file(&wav);
-                m4a.clone()
+                if local {
+                    wav.clone()
+                } else {
+                    let _ = std::fs::remove_file(&wav);
+                    m4a.clone()
+                }
             }
             // No encoder (Linux without ffmpeg): keep the wav itself rather
             // than silently keeping nothing while the temp file piles up.
@@ -132,6 +142,9 @@ impl TakeJob {
             }
             Err(e) => Err(e),
         };
+        if local && archive.as_ref().is_some_and(|m4a| m4a.exists()) {
+            let _ = std::fs::remove_file(&wav);
+        }
         let raw = match raw {
             Ok(text) => {
                 // Nothing is being kept and the words are safe: the working
