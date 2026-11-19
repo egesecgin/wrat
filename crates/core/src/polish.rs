@@ -17,7 +17,15 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 /// AI backends in settings order. "" means no rewrite.
-pub const BACKENDS: [&str; 8] = ["", "ollama", "mlx", "custom", "groq", "openai", "mistral", "fireworks"];
+pub const BACKENDS: [&str; 9] = ["", "ollama", "mlx", "custom", "groq", "openai", "xai", "mistral", "fireworks"];
+
+/// Hosted backends: they want an API key.
+pub fn needs_key(backend: &str) -> bool {
+    matches!(backend, "groq" | "openai" | "xai" | "mistral" | "fireworks")
+}
+
+/// Languages the rewrite can translate into.
+pub const TRANSLATE: [&str; 12] = ["English", "German", "French", "Spanish", "Italian", "Portuguese", "Dutch", "Polish", "Turkish", "Japanese", "Chinese", "Korean"];
 
 pub fn backend_label(id: &str) -> &'static str {
     match id {
@@ -27,6 +35,7 @@ pub fn backend_label(id: &str) -> &'static str {
         "custom" => "custom server",
         "groq" => "Groq (cloud)",
         "openai" => "OpenAI (cloud)",
+        "xai" => "xAI Grok (cloud)",
         "mistral" => "Mistral (cloud)",
         "fireworks" => "Fireworks (cloud)",
         _ => "unknown",
@@ -37,6 +46,7 @@ fn base_url(backend: &str, custom: &str) -> String {
     match backend {
         "groq" => "https://api.groq.com/openai/v1".into(),
         "openai" => "https://api.openai.com/v1".into(),
+        "xai" => "https://api.x.ai/v1".into(),
         "mistral" => "https://api.mistral.ai/v1".into(),
         "fireworks" => "https://api.fireworks.ai/inference/v1".into(),
         "ollama" => "http://localhost:11434/v1".into(),
@@ -58,6 +68,7 @@ pub fn default_model(backend: &str) -> &'static str {
         "mlx" => "mlx-community/gemma-4-e2b-it-4bit",
         "groq" => "llama-3.3-70b-versatile",
         "openai" => "gpt-4o-mini",
+        "xai" => "grok-4-fast",
         "mistral" => "mistral-small-latest",
         "fireworks" => "accounts/fireworks/models/llama-v3p3-70b-instruct",
         _ => "local-model",
@@ -92,6 +103,8 @@ pub struct Setup {
     pub model: String,
     pub style: String,
     pub instructions: String,
+    /// A language to translate the result into; empty keeps the speaker's.
+    pub translate: String,
     pub base_url: String,
     pub api_key: Option<String>,
 }
@@ -111,6 +124,7 @@ impl Setup {
             model: model_for(cfg, &p.backend),
             style,
             instructions: p.instructions.clone(),
+            translate: p.translate.clone(),
             base_url: p.base_url.clone(),
             api_key: cfg.api_key_for(&p.backend),
         }
@@ -325,10 +339,15 @@ fn system_prompt(setup: &Setup) -> String {
          - Remove filler words, false starts and stutters.\n\
          - Apply self-corrections: 'at two, actually three' becomes 'at three'.\n\
          - Spoken lists become numbered lists. Spoken punctuation ('comma', 'new line') is applied.\n\
-         - Keep the speaker's language and meaning. Never translate, summarize or add anything.\n\
-         - Keep any token like [[1]] exactly as it is.\n\
-         Output only the cleaned text: no preamble, no quotes, no tags.\n",
+         - Keep any token like [[1]] exactly as it is.\n",
     );
+    let translate = setup.translate.trim();
+    if translate.is_empty() {
+        p.push_str("- Keep the speaker's language and meaning. Never translate, summarize or add anything.\n");
+    } else {
+        p.push_str(&format!("- Write the result in {translate}, translating where the speaker used another language. Keep the meaning. Never summarize or add anything.\n"));
+    }
+    p.push_str("Output only the cleaned text: no preamble, no quotes, no tags.\n");
     p.push_str(&format!("\nStyle: {}\n", style_text(&setup.style)));
     if let Some(words) = vocabulary() {
         p.push_str(&format!("\nSpell these exactly when they occur: {words}\n"));

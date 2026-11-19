@@ -165,6 +165,8 @@ pub struct Polish {
     pub instructions: String,
     /// Base URL for the "custom" backend (any OpenAI-compatible server).
     pub base_url: String,
+    /// Translate every rewrite into this language; empty keeps the speaker's.
+    pub translate: String,
 }
 
 /// Recording sources, in settings order.
@@ -284,7 +286,12 @@ impl Config {
 
     /// API key for a cloud engine: its env var wins, config second.
     pub fn api_key_for(&self, engine: &str) -> Option<String> {
-        let env_key = crate::engine::cloud::provider(engine).map(|p| p.env_key)?;
+        let env_key = match crate::engine::cloud::provider(engine) {
+            Some(p) => p.env_key,
+            // Not a speech engine, but the clean-up can run on it.
+            None if engine == "xai" => "XAI_API_KEY",
+            None => return None,
+        };
         std::env::var(env_key)
             .ok()
             .filter(|k| !k.is_empty())
