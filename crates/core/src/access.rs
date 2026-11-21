@@ -159,10 +159,18 @@ pub fn open_pane(pane: Pane) {
 /// Forget every answer given to the app with this bundle id, so each
 /// permission can be asked for again from a clean slate.
 pub fn reset(bundle_id: &str) -> Result<(), String> {
+    reset_one("All", bundle_id)
+}
+
+/// Forget the answer for one permission ("Accessibility", "Microphone"). An
+/// entry left by an earlier build with another signature looks switched on in
+/// System Settings and does nothing; clearing it first makes the next ask
+/// start from a row that works.
+pub fn reset_one(service: &str, bundle_id: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
         let done = std::process::Command::new("/usr/bin/tccutil")
-            .args(["reset", "All", bundle_id])
+            .args(["reset", service, bundle_id])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -175,7 +183,7 @@ pub fn reset(bundle_id: &str) -> Result<(), String> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = bundle_id;
+        let _ = (service, bundle_id);
         Ok(())
     }
 }
