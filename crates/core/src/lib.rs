@@ -2,6 +2,7 @@
 //! clean-up, pasting, history, settings, the global-hotkey daemon. The terminal
 //! app (`crates/tui`) and the native app (`app/`) are two faces on this.
 
+pub mod access;
 pub mod audio;
 pub mod branding;
 pub mod clipboard;
