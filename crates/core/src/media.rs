@@ -32,6 +32,12 @@ pub fn ext_of(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Every extension `is_media` takes, audio first: for a file picker's filter
+/// and a bundle's document types.
+pub fn extensions() -> Vec<&'static str> {
+    AUDIO_EXTS.iter().chain(VIDEO_EXTS.iter()).copied().collect()
+}
+
 pub fn is_media(path: &Path) -> bool {
     let ext = ext_of(path);
     AUDIO_EXTS.contains(&ext.as_str()) || VIDEO_EXTS.contains(&ext.as_str())
@@ -172,7 +178,11 @@ fn convert(path: &Path, target_ext: &str) -> Result<PathBuf, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis())
         .unwrap_or(0);
-    let out = std::env::temp_dir().join(format!("wrat-file-{stamp}.{target_ext}"));
+    // Two conversions in the same millisecond (a queue of files, pieces of
+    // one) must not write the same file.
+    static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let out = std::env::temp_dir().join(format!("wrat-file-{stamp}-{}-{n}.{target_ext}", std::process::id()));
 
     if let Some(ffmpeg) = crate::engine::find_bin(&["ffmpeg"]) {
         let mut cmd = std::process::Command::new(ffmpeg);
@@ -230,6 +240,128 @@ pub fn is_temp_conversion(original: &Path, prepared: &Path) -> bool {
     original != prepared
 }
 
+/// The file's name as people see it in Finder.
+pub fn file_name(path: &Path) -> String {
+    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string())
+}
+
+/// Whether `path` is a file wrat can transcribe, as one plain line when not.
+pub fn check_file(path: &Path) -> Result<(), String> {
+    let name = file_name(path);
+    if path.is_dir() {
+        return Err(format!("{name} is a folder, not an audio or video file"));
+    }
+    if !is_media(path) {
+        return Err(format!("{name} is not an audio or video file"));
+    }
+    match std::fs::File::open(path) {
+        Ok(_) if path.is_file() => Ok(()),
+        _ => Err(format!("{name} could not be read")),
+    }
+}
+
+/// Seconds of audio per piece when a file is too long for one upload: at the
+/// 48 kbps m4a `convert` writes, ten minutes is about 3.6 MB.
+const CHUNK_SECS: u32 = 600;
+
+/// A media file made ready for an engine: the pieces to transcribe, in order,
+/// and the temporary files to delete once done.
+pub struct Prepared {
+    pub pieces: Vec<PathBuf>,
+    temp: Vec<PathBuf>,
+}
+
+impl Prepared {
+    /// Delete the temporary conversions; the original file is never touched.
+    pub fn cleanup(&self) {
+        for p in &self.temp {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Ready any audio or video file for `engine`. An engine on this machine
+/// gets what `prepare` gives a take. A cloud engine always gets a compressed
+/// upload under its size cap; a file too long for one upload is cut into
+/// pieces of ten minutes, each compressed, transcribed one after the other.
+pub fn prepare_file(path: &Path, engine: &str) -> Result<Prepared, String> {
+    prepare_file_with(path, engine, CLOUD_MAX_BYTES, CHUNK_SECS)
+}
+
+fn prepare_file_with(path: &Path, engine: &str, cap: u64, chunk_secs: u32) -> Result<Prepared, String> {
+    check_file(path)?;
+    let name = file_name(path);
+    let unreadable = |e: String| format!("{name} could not be read as audio ({})", e.lines().last().unwrap_or("").trim());
+    if !crate::engine::is_cloud(engine) {
+        let prepared = prepare(path, engine).map_err(unreadable)?;
+        let temp = if is_temp_conversion(path, &prepared) { vec![prepared.clone()] } else { Vec::new() };
+        return Ok(Prepared { pieces: vec![prepared], temp });
+    }
+    // Always squeezed to speech-sized m4a (16 kHz mono, 48 kbps): an upload
+    // is never raw PCM or a video track, and a file that does not decode is
+    // found here, before anything is sent.
+    let m4a = convert(path, "m4a").map_err(unreadable)?;
+    if std::fs::metadata(&m4a).map(|m| m.len()).unwrap_or(0) <= cap {
+        return Ok(Prepared { pieces: vec![m4a.clone()], temp: vec![m4a] });
+    }
+    let _ = std::fs::remove_file(&m4a);
+    // Too long for one upload even compressed: pieces, each its own upload.
+    let wav = convert(path, "wav").map_err(unreadable)?;
+    let cut = split_wav(&wav, chunk_secs);
+    let _ = std::fs::remove_file(&wav);
+    let cut = cut?;
+    let mut prepared = Prepared { pieces: Vec::new(), temp: Vec::new() };
+    for piece in cut {
+        let out = piece.with_extension("m4a");
+        let done = transcode_m4a(&piece, &out);
+        let _ = std::fs::remove_file(&piece);
+        if let Err(e) = done {
+            prepared.cleanup();
+            return Err(e);
+        }
+        prepared.temp.push(out.clone());
+        prepared.pieces.push(out);
+    }
+    Ok(prepared)
+}
+
+/// Cut a 16 kHz mono wav into pieces of `secs` seconds, next to it.
+fn split_wav(wav: &Path, secs: u32) -> Result<Vec<PathBuf>, String> {
+    let mut reader = hound::WavReader::open(wav).map_err(|e| format!("could not read the converted audio: {e}"))?;
+    let spec = reader.spec();
+    let per = (spec.sample_rate as usize * spec.channels as usize * secs.max(1) as usize).max(1);
+    let mut pieces = Vec::new();
+    let mut writer: Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>> = None;
+    let mut written = 0usize;
+    for sample in reader.samples::<i16>() {
+        let sample = sample.map_err(|e| format!("could not read the converted audio: {e}"))?;
+        if writer.is_none() || written == per {
+            if let Some(w) = writer.take() {
+                w.finalize().map_err(|e| e.to_string())?;
+            }
+            let path = wav.with_file_name(format!(
+                "{}-part{}.wav",
+                wav.file_stem().and_then(|s| s.to_str()).unwrap_or("wrat-file"),
+                pieces.len() + 1
+            ));
+            writer = Some(hound::WavWriter::create(&path, spec).map_err(|e| e.to_string())?);
+            pieces.push(path);
+            written = 0;
+        }
+        if let Some(w) = writer.as_mut() {
+            w.write_sample(sample).map_err(|e| e.to_string())?;
+        }
+        written += 1;
+    }
+    if let Some(w) = writer.take() {
+        w.finalize().map_err(|e| e.to_string())?;
+    }
+    if pieces.is_empty() {
+        return Err("the file has no audio".into());
+    }
+    Ok(pieces)
+}
+
 /// Transcode a finished recording to 16 kHz mono m4a at `dest`. Used to
 /// archive recordings compactly: speech lands around a fifth of the WAV size
 /// (~0.36 MB/min vs ~1.8), and every cloud engine accepts m4a directly.
@@ -269,7 +401,62 @@ pub fn transcode_m4a(src: &Path, dest: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::shell_words;
+    use super::*;
+
+    /// A few seconds of a tone as 16 kHz mono wav, in a fresh folder.
+    fn tone(name: &str, secs: u32) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wrat-media-test-{}-{name}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("{name}.wav"));
+        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..16_000 * secs {
+            w.write_sample(((i as f32 * 0.07).sin() * 8000.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+        path
+    }
+
+    #[test]
+    fn files_that_are_not_media_say_so_in_one_line() {
+        let dir = std::env::temp_dir().join(format!("wrat-media-test-{}-check", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let notes = dir.join("notes.pdf");
+        std::fs::write(&notes, b"%PDF").unwrap();
+        assert_eq!(check_file(&notes).unwrap_err(), "notes.pdf is not an audio or video file");
+        assert_eq!(check_file(&dir.join("gone.mp3")).unwrap_err(), "gone.mp3 could not be read");
+        assert!(check_file(&dir).unwrap_err().contains("folder"));
+        let bad = dir.join("broken.m4a");
+        std::fs::write(&bad, b"not audio at all").unwrap();
+        let e = prepare_file(&bad, "groq").err().expect("garbage is refused");
+        assert!(e.starts_with("broken.m4a could not be read as audio") || e.contains("broken.m4a"), "{e}");
+        assert!(!e.contains('\n'), "{e}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cloud engine never gets raw wav, and a file too long for one upload
+    /// goes up in compressed pieces that add up to all of it.
+    #[test]
+    fn a_cloud_upload_is_compressed_and_long_files_go_in_pieces() {
+        let wav = tone("cloud", 3);
+        let one = prepare_file(&wav, "groq").unwrap();
+        assert_eq!(one.pieces.len(), 1);
+        assert_eq!(ext_of(&one.pieces[0]), "m4a", "wav is compressed before it is sent");
+        assert!(std::fs::metadata(&one.pieces[0]).unwrap().len() < std::fs::metadata(&wav).unwrap().len());
+        one.cleanup();
+        assert!(!one.pieces[0].exists());
+        // A cap no single upload fits: one-second pieces.
+        let cut = prepare_file_with(&wav, "groq", 1, 1).unwrap();
+        assert_eq!(cut.pieces.len(), 3, "{:?}", cut.pieces);
+        assert!(cut.pieces.iter().all(|p| ext_of(p) == "m4a" && p.exists()));
+        cut.cleanup();
+        assert!(cut.pieces.iter().all(|p| !p.exists()));
+        assert!(wav.exists(), "the original is never touched");
+        // An engine on this machine hears the file as it is.
+        let local = prepare_file(&wav, "whispercpp").unwrap();
+        assert_eq!(local.pieces, vec![wav.clone()]);
+        let _ = std::fs::remove_dir_all(wav.parent().unwrap());
+    }
 
     #[test]
     fn dropped_names_are_unescaped_like_a_shell_would() {

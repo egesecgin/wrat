@@ -11,6 +11,12 @@ use std::sync::atomic::{AtomicU8, Ordering};
 pub const STAGE_TRANSCRIBING: u8 = 0;
 pub const STAGE_POLISHING: u8 = 1;
 
+/// A file is being converted (or cut into pieces) for the engine.
+pub const STAGE_CONVERTING: u8 = 2;
+
+/// What a cancelled `FileJob` returns.
+pub const CANCELLED: &str = "Cancelled";
+
 /// Takes shorter than this are a slipped finger, not dictation.
 pub const MIN_RECORDING_SECS: f32 = 0.4;
 
@@ -197,5 +203,142 @@ impl TakeJob {
         let (text, warning) = crate::polish::run(&raw, &setup);
         let raw = (text != raw).then_some(raw);
         Ok(TakeDone { text, raw, warning })
+    }
+}
+
+/// An audio or video file to transcribe (dropped, picked, opened with the
+/// app): the same engine, model and rewrite as a spoken take, on a file that
+/// is not wrat's own and is never moved or deleted.
+pub struct FileJob {
+    pub path: PathBuf,
+    pub engine: String,
+    pub model: String,
+    pub language: Option<String>,
+    pub api_key: Option<String>,
+    pub setup: crate::polish::Setup,
+}
+
+impl FileJob {
+    pub fn from_cfg(cfg: &Config, path: PathBuf) -> FileJob {
+        let engine = engine::resolve(cfg);
+        FileJob {
+            path,
+            model: cfg.model_for(&engine),
+            api_key: cfg.api_key_for(&engine),
+            language: cfg.language.clone(),
+            setup: crate::polish::Setup::from_cfg(cfg, None),
+            engine,
+        }
+    }
+
+    /// Blocking: call it from a worker thread. `stage` follows it through
+    /// converting, transcribing and rewriting; setting `cancel` stops it
+    /// before the next step (a step already running finishes on its own).
+    pub fn run(self, stage: &AtomicU8, cancel: &std::sync::atomic::AtomicBool) -> Result<TakeDone, String> {
+        self.run_with(stage, cancel, engine::transcribe)
+    }
+
+    /// `run`, with the engine call supplied: what the tests stand in for.
+    pub fn run_with(
+        self,
+        stage: &AtomicU8,
+        cancel: &std::sync::atomic::AtomicBool,
+        transcribe: impl Fn(&str, &Job) -> Result<String, String>,
+    ) -> Result<TakeDone, String> {
+        let cancelled = || cancel.load(Ordering::Relaxed);
+        let name = crate::media::file_name(&self.path);
+        stage.store(STAGE_CONVERTING, Ordering::Relaxed);
+        let prepared = crate::media::prepare_file(&self.path, &self.engine)?;
+        let hint = crate::polish::vocabulary();
+        let mut parts = Vec::new();
+        stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
+        for piece in &prepared.pieces {
+            if cancelled() {
+                break;
+            }
+            let job = Job {
+                wav: piece.clone(),
+                model: self.model.clone(),
+                language: self.language.clone(),
+                api_key: self.api_key.clone(),
+                hint: hint.clone(),
+            };
+            match transcribe(&self.engine, &job) {
+                Ok(text) => parts.push(engine::one_line(&text)),
+                Err(e) => {
+                    prepared.cleanup();
+                    return Err(format!("{name}: {}", engine::one_line(&e)));
+                }
+            }
+        }
+        prepared.cleanup();
+        if cancelled() {
+            return Err(CANCELLED.into());
+        }
+        let raw = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+        if raw.trim().is_empty() {
+            return Ok(TakeDone { text: raw, raw: None, warning: None });
+        }
+        stage.store(STAGE_POLISHING, Ordering::Relaxed);
+        let (text, warning) = crate::polish::run(&raw, &self.setup);
+        if cancelled() {
+            return Err(CANCELLED.into());
+        }
+        let raw = (text != raw).then_some(raw);
+        Ok(TakeDone { text, raw, warning })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Mutex;
+
+    fn tone(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wrat-take-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(format!("{name}.wav"));
+        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        for i in 0..16_000 {
+            w.write_sample(((i as f32 * 0.05).sin() * 6000.0) as i16).unwrap();
+        }
+        w.finalize().unwrap();
+        path
+    }
+
+    fn job(path: PathBuf, engine: &str) -> FileJob {
+        FileJob { path, engine: engine.into(), model: "m".into(), language: None, api_key: Some("k".into()), setup: crate::polish::Setup::from_cfg(&Config::default(), None) }
+    }
+
+    /// A file goes to the engine and its words come back; a cloud engine is
+    /// handed a compressed file, never the wav; the original stays.
+    #[test]
+    fn a_file_comes_back_as_its_words() {
+        let wav = tone("words");
+        let seen = Mutex::new(Vec::new());
+        let stage = AtomicU8::new(0);
+        let done = job(wav.clone(), "groq")
+            .run_with(&stage, &AtomicBool::new(false), |engine, job| {
+                seen.lock().unwrap().push((engine.to_string(), crate::media::ext_of(&job.wav), job.wav.exists()));
+                Ok("hello\nfrom a file".into())
+            })
+            .unwrap();
+        assert_eq!(done.text, "hello from a file");
+        assert_eq!(*seen.lock().unwrap(), vec![("groq".to_string(), "m4a".to_string(), true)]);
+        assert!(wav.exists());
+        // Cancelled before it starts: nothing reaches the engine.
+        let calls = Mutex::new(0);
+        let e = job(wav.clone(), "whispercpp").run_with(&stage, &AtomicBool::new(true), |_, _| {
+            *calls.lock().unwrap() += 1;
+            Ok(String::new())
+        });
+        assert_eq!(e.err().as_deref(), Some(CANCELLED));
+        assert_eq!(*calls.lock().unwrap(), 0);
+        // An engine error names the file, on one line.
+        let e = job(wav.clone(), "whispercpp").run_with(&stage, &AtomicBool::new(false), |_, _| Err("model\nmissing".into()));
+        assert_eq!(e.err().as_deref(), Some("words.wav: model missing"));
+        let _ = std::fs::remove_dir_all(wav.parent().unwrap());
     }
 }

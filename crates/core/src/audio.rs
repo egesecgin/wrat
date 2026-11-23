@@ -659,20 +659,20 @@ impl Capture {
 
         // The mic keeps its fall back to the default input: a device unplugged
         // since the config was written should not stop a recording.
-        let device = match preferred {
-            Some(name) => host
-                .input_devices()
-                .ok()
-                .and_then(|mut it| it.find(|d| device_name(d).as_deref() == Some(name)))
-                .or_else(|| host.default_input_device()),
-            None => host.default_input_device(),
-        }
-        .ok_or("no input device available")?;
+        let chosen = preferred.and_then(|name| {
+            host.input_devices().ok().and_then(|mut it| it.find(|d| device_name(d).as_deref() == Some(name)))
+        });
+        let device = chosen.or_else(|| host.default_input_device()).ok_or("no input device available")?;
         let (stream, rate) = open_stream(&device, shared.clone(), 0)?;
         capture.streams.push(stream);
         capture.rates[0] = rate;
         capture.device_name = device_name(&device).unwrap_or_else(|| "unknown".into());
         capture.labels = vec!["mic"];
+        // Recording from another microphone than the one chosen is worth a
+        // word: otherwise it looks as if the choice did nothing.
+        if let Some(name) = preferred.filter(|name| *name != capture.device_name) {
+            capture.warning = Some(format!("{name} is not connected, recording from {}", capture.device_name));
+        }
 
         // Best effort: the mic is already running, and throwing away a working
         // recording because the system half failed is worse than recording

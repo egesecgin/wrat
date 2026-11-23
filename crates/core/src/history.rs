@@ -32,6 +32,17 @@ impl Entry {
             collapsed
         }
     }
+
+    /// The name of the file this came from, when it was a transcribed file
+    /// rather than a take: its `audio` is then that file, wherever it lives,
+    /// and not a recording of wrat's own.
+    pub fn source_file(&self) -> Option<String> {
+        let audio = std::path::Path::new(self.audio.as_deref()?);
+        if audio.starts_with(recordings_dir()) {
+            return None;
+        }
+        Some(crate::media::file_name(audio))
+    }
 }
 
 pub fn file_path() -> Option<PathBuf> {
