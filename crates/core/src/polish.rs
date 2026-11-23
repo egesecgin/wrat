@@ -151,6 +151,33 @@ pub const STYLES: [(&str, &str, &str); 6] = [
     ("code", "code", "This is technical. Keep identifiers, file names, commands, camelCase and snake_case exactly, and put code in backticks."),
 ];
 
+/// How a style is shown to people, apart from the prompt text in `STYLES`
+/// (which is written to the model, in the first person).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StyleLabel {
+    /// The id in `STYLES` and in the config.
+    pub id: &'static str,
+    /// Display name, capitalised.
+    pub name: &'static str,
+    /// One plain line saying what it does.
+    pub blurb: &'static str,
+}
+
+/// One per entry of `STYLES`, in the same order.
+pub const STYLE_LABELS: [StyleLabel; 6] = [
+    StyleLabel { id: "clean", name: "Clean", blurb: "Your own words, with only the mistakes fixed" },
+    StyleLabel { id: "casual", name: "Casual", blurb: "Relaxed, like a chat message" },
+    StyleLabel { id: "formal", name: "Formal", blurb: "Polished and professional, no slang" },
+    StyleLabel { id: "email", name: "Email", blurb: "An email body, with a greeting and sign-off" },
+    StyleLabel { id: "notes", name: "Notes", blurb: "Short bullet points, one idea per line" },
+    StyleLabel { id: "code", name: "Code", blurb: "Keeps code, commands and names exactly as said" },
+];
+
+/// The display name and description for a style id, if it is a built-in one.
+pub fn style_label(id: &str) -> Option<&'static StyleLabel> {
+    STYLE_LABELS.iter().find(|l| l.id == id)
+}
+
 fn style_text(id: &str) -> &'static str {
     STYLES
         .iter()
@@ -542,7 +569,8 @@ fn chat_mlx(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
 }
 
 /// Lists read in the last few minutes, by backend and address.
-static MODELS: Mutex<Option<HashMap<String, (Instant, Vec<String>)>>> = Mutex::new(None);
+type ModelCache = HashMap<String, (Instant, Vec<String>)>;
+static MODELS: Mutex<Option<ModelCache>> = Mutex::new(None);
 const MODELS_FRESH: Duration = Duration::from_secs(15 * 60);
 
 /// Everything the AI backend can offer right now. A hosted backend that can't
@@ -701,6 +729,14 @@ pub fn command(instruction: &str, selection: &str, setup: &Setup) -> Result<Stri
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_style_has_a_label() {
+        let ids: Vec<&str> = super::STYLES.iter().map(|(id, ..)| *id).collect();
+        let labelled: Vec<&str> = super::STYLE_LABELS.iter().map(|l| l.id).collect();
+        assert_eq!(ids, labelled);
+        assert!(super::STYLE_LABELS.iter().all(|l| l.name.starts_with(char::is_uppercase) && !l.blurb.is_empty()));
+    }
+
     use super::*;
 
     #[test]

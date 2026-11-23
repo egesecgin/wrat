@@ -106,28 +106,27 @@ pub fn save_all(entries: &[Entry]) {
 
 /// Reveal a path in Finder (macOS), the file manager (Linux), or Explorer.
 pub fn reveal(path: &std::path::Path) {
+    use crate::child::spawn_detached;
+    use std::process::Command;
     #[cfg(target_os = "macos")]
     {
         // -R selects the file in its folder; on a directory it opens it.
         if path.is_dir() {
-            let _ = std::process::Command::new("open").arg(path).spawn();
+            let _ = spawn_detached(Command::new("open").arg(path));
         } else {
-            let _ = std::process::Command::new("open").arg("-R").arg(path).spawn();
+            let _ = spawn_detached(Command::new("open").arg("-R").arg(path));
         }
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+        let _ = spawn_detached(Command::new("xdg-open").arg(path));
     }
     #[cfg(target_os = "windows")]
     {
         if path.is_dir() {
-            let _ = std::process::Command::new("explorer").arg(path).spawn();
+            let _ = spawn_detached(Command::new("explorer").arg(path));
         } else {
-            let _ = std::process::Command::new("explorer")
-                .arg("/select,")
-                .arg(path)
-                .spawn();
+            let _ = spawn_detached(Command::new("explorer").arg("/select,").arg(path));
         }
     }
 }

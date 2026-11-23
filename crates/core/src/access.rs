@@ -19,7 +19,7 @@ pub enum Pane {
 }
 
 #[cfg(target_os = "macos")]
-mod mac {
+pub(crate) mod mac {
     use super::State;
     use std::ffi::c_void;
 
@@ -51,7 +51,9 @@ mod mac {
             key_callbacks: *const Opaque,
             value_callbacks: *const Opaque,
         ) -> *const c_void;
-        fn CFRelease(cf: *const c_void);
+        /// Declared once for the crate: two declarations with different
+        /// pointer types clash.
+        pub(crate) fn CFRelease(cf: *const c_void);
     }
 
     pub fn microphone() -> State {
@@ -146,11 +148,12 @@ pub fn open_pane(pane: Pane) {
             Pane::Accessibility => "Privacy_Accessibility",
             Pane::SystemAudio => "Privacy_ScreenCapture",
         };
-        let _ = std::process::Command::new("open")
-            .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        let _ = crate::child::spawn_detached(
+            std::process::Command::new("open")
+                .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
     }
     #[cfg(not(target_os = "macos"))]
     let _ = pane;
@@ -158,8 +161,21 @@ pub fn open_pane(pane: Pane) {
 
 /// Forget every answer given to the app with this bundle id, so each
 /// permission can be asked for again from a clean slate.
+///
+/// System audio is recorded by a helper bundle of its own
+/// (`systap::HELPER_ID`), and that permission is the helper's, so it is reset
+/// as well, when the helper exists (macOS knows nothing of it otherwise).
 pub fn reset(bundle_id: &str) -> Result<(), String> {
-    reset_one("All", bundle_id)
+    reset_one("All", bundle_id)?;
+    #[cfg(target_os = "macos")]
+    {
+        let helper = crate::systap::HELPER_ID;
+        let installed = crate::systap::helper_path().is_ok_and(|p| p.exists());
+        if bundle_id != helper && installed {
+            reset_one("All", helper).map_err(|e| format!("{e} for system audio ({helper})"))?;
+        }
+    }
+    Ok(())
 }
 
 /// Forget the answer for one permission ("Accessibility", "Microphone"). An

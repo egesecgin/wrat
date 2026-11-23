@@ -224,6 +224,12 @@ pub struct Onboard {
     pub hotkey_done: Option<String>, // summary of what happened
 }
 
+impl Default for Onboard {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Onboard {
     pub fn new() -> Onboard {
         Onboard {

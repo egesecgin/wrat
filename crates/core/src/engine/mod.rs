@@ -20,6 +20,28 @@ pub const ENGINES: [&str; 10] = [
     "deepgram",
 ];
 
+/// The engine to use when none is chosen yet: the first in `ENGINES` that can
+/// run right now (on-device first, then a cloud one with a key), else
+/// whisper.cpp, which has the best install story everywhere and whose install
+/// hint is then what the user sees.
+pub fn pick_default(cfg: &crate::config::Config) -> String {
+    ENGINES
+        .iter()
+        .find(|id| available(id, cfg.api_key_for(id).as_deref()).is_ok())
+        .map(|id| id.to_string())
+        .unwrap_or_else(|| "whispercpp".to_string())
+}
+
+/// The engine `cfg` means: its `engine` when that is one wrat knows, else
+/// `pick_default`. An empty `engine` (the default) means "pick for me".
+pub fn resolve(cfg: &crate::config::Config) -> String {
+    if ENGINES.contains(&cfg.engine.as_str()) {
+        cfg.engine.clone()
+    } else {
+        pick_default(cfg)
+    }
+}
+
 pub fn is_cloud(engine: &str) -> bool {
     cloud::provider(engine).is_some()
 }
@@ -76,9 +98,52 @@ pub fn default_model(engine: &str) -> &'static str {
     }
 }
 
-/// Ok(()) when the engine can run right now; Err(hint) with the install
-/// command / key instruction for this platform otherwise.
-pub fn available(engine: &str, api_key: Option<&str>) -> Result<(), String> {
+/// Why an engine can't run right now, laid out for a UI: a plain sentence,
+/// and apart from it what to do about it. `Display` joins them into one line
+/// for a terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Missing {
+    /// One or two plain sentences, e.g. "Parakeet MLX is not installed."
+    pub message: String,
+    /// A shell command that fixes it, to show on its own (and to copy), e.g.
+    /// "uv tool install parakeet-mlx". None when there is nothing to run.
+    pub command: Option<String>,
+    /// A web page that helps: where to get an API key, a download page.
+    pub url: Option<String>,
+}
+
+impl Missing {
+    pub fn new(message: impl Into<String>) -> Missing {
+        Missing { message: message.into(), command: None, url: None }
+    }
+
+    fn run(mut self, command: &str) -> Missing {
+        self.command = Some(command.to_string());
+        self
+    }
+
+    fn link(mut self, url: &str) -> Missing {
+        self.url = Some(url.to_string());
+        self
+    }
+}
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)?;
+        if let Some(cmd) = &self.command {
+            write!(f, " Run: {cmd}")?;
+        }
+        if let Some(url) = &self.url {
+            write!(f, " See {url}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Ok(()) when the engine can run right now; otherwise what is missing, with
+/// the install command or key instructions for this platform.
+pub fn check(engine: &str, api_key: Option<&str>) -> Result<(), Missing> {
     match engine {
         "mlx" => mlx::available(),
         "parakeet" => parakeet::available(),
@@ -89,12 +154,22 @@ pub fn available(engine: &str, api_key: Option<&str>) -> Result<(), String> {
                 if api_key.is_some() {
                     Ok(())
                 } else {
-                    Err(format!("needs an API key: set {} (get one at {})", p.env_key, p.key_url))
+                    Err(Missing::new(format!(
+                        "{} needs an API key. Add one in settings, or set {}.",
+                        p.label, p.env_key
+                    ))
+                    .link(p.key_url))
                 }
             }
-            None => Err(format!("unknown engine '{engine}'")),
+            None if engine.is_empty() => Err(Missing::new("No speech engine is chosen yet.")),
+            None => Err(Missing::new(format!("There is no speech engine called \"{engine}\"."))),
         },
     }
+}
+
+/// `check`, as one line of text (see `Missing`'s `Display`).
+pub fn available(engine: &str, api_key: Option<&str>) -> Result<(), String> {
+    check(engine, api_key).map_err(|m| m.to_string())
 }
 
 pub fn models(engine: &str) -> Vec<ModelInfo> {
@@ -349,4 +424,29 @@ fn fetch(url: &str, dest: &std::path::Path, dl: &Download) -> Result<(), String>
     }
     std::fs::rename(&tmp, dest).map_err(|e| format!("could not move file into place: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_engine_is_kept_and_an_empty_one_is_picked() {
+        let mut cfg = crate::config::Config::default();
+        cfg.engine = "groq".into();
+        assert_eq!(resolve(&cfg), "groq");
+        cfg.engine = String::new();
+        assert!(ENGINES.contains(&resolve(&cfg).as_str()));
+        cfg.engine = "nonsense".into();
+        assert!(ENGINES.contains(&resolve(&cfg).as_str()));
+    }
+
+    #[test]
+    fn missing_reads_as_one_line_and_keeps_its_parts() {
+        let m = Missing::new("Parakeet MLX is not installed.").run("uv tool install parakeet-mlx");
+        assert_eq!(m.to_string(), "Parakeet MLX is not installed. Run: uv tool install parakeet-mlx");
+        let key = check("groq", None).unwrap_err();
+        assert!(key.message.contains("API key") && key.command.is_none() && key.url.is_some());
+        assert!(check("groq", Some("k")).is_ok());
+    }
 }

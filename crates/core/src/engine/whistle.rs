@@ -5,6 +5,7 @@
 //!
 //! Seven languages (en, de, fr, es, it, nl, pl), detected automatically.
 
+use super::Missing;
 use super::{Job, ModelInfo, ModelStatus};
 use std::path::PathBuf;
 use std::process::Command;
@@ -34,14 +35,14 @@ fn weights() -> PathBuf {
     dir().join("whistle.cact")
 }
 
-pub fn available() -> Result<(), String> {
+pub fn available() -> Result<(), Missing> {
     if platform().is_none() {
-        return Err("Whistle runs on Apple Silicon Macs for now".into());
+        return Err(Missing::new("Whistle runs only on Macs with Apple Silicon for now."));
     }
     if runner().is_file() && weights().is_file() {
         Ok(())
     } else {
-        Err("pick the model to download it (18 MB)".into())
+        Err(Missing::new("The Whistle model is not downloaded yet. Pick it in the model list to download it (18 MB)."))
     }
 }
 
@@ -80,7 +81,7 @@ pub fn after_download() {
 }
 
 pub fn transcribe(job: &Job) -> Result<String, String> {
-    available()?;
+    available().map_err(|m| m.to_string())?;
     let output = Command::new(runner())
         .arg("--model")
         .arg(weights())

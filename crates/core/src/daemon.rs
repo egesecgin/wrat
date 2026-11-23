@@ -95,6 +95,12 @@ pub fn run() -> Result<(), String> {
     for note in &listener.skipped {
         eprintln!("wrat daemon: skipping {note}");
     }
+    {
+        let ptt = listener.push_to_talk_switch();
+        let _ = std::thread::Builder::new()
+            .name("wrat-config-watch".into())
+            .spawn(move || watch_config(cfg, ptt));
+    }
     if !listener.needs_event_loop {
         // Only modifier taps: their poll thread is all there is, and nothing
         // needs the main thread.
@@ -118,6 +124,61 @@ pub fn run() -> Result<(), String> {
     }
     #[allow(unreachable_code)]
     Ok(())
+}
+
+/// How often the daemon looks at the settings file: one stat, a read only
+/// when it changed.
+const CONFIG_WATCH: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Follow the settings while running, so changing a shortcut or hold-to-talk
+/// in the app or the terminal takes effect without a restart. Hold-to-talk
+/// flips in place; a changed set of hotkeys means registering again, which
+/// is done by starting this daemon afresh in the same process (see
+/// `restart_self`), the one way that is safe while macOS's event loop owns
+/// the main thread.
+fn watch_config(mut cfg: Config, ptt: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+    use std::sync::atomic::Ordering;
+    let bound = cfg.hotkeys();
+    loop {
+        std::thread::sleep(CONFIG_WATCH);
+        if !cfg.refresh() {
+            continue;
+        }
+        if let Some(why) = cfg.load_error() {
+            // A half-typed hand edit: keep what is registered until it parses.
+            eprintln!("wrat daemon: settings not reloaded: {why}");
+            continue;
+        }
+        let hold = cfg.push_to_talk();
+        if ptt.swap(hold, Ordering::Relaxed) != hold {
+            eprintln!("wrat daemon: hold-to-talk {}", if hold { "on" } else { "off" });
+        }
+        if cfg.hotkeys() != bound {
+            eprintln!("wrat daemon: hotkeys changed, registering them again");
+            restart_self();
+        }
+    }
+}
+
+/// Become a fresh daemon. On unix the process image is replaced, keeping the
+/// pid, so the service manager, the pidfile and `daemon_alive` see no change;
+/// the new image registers the hotkeys from the settings as they are now.
+fn restart_self() {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = std::process::Command::new(&exe).args(&args).exec();
+        eprintln!("wrat daemon: could not restart ({err}), keeping the old hotkeys");
+    }
+    #[cfg(not(unix))]
+    {
+        match std::process::Command::new(&exe).args(&args).spawn() {
+            Ok(_) => std::process::exit(0),
+            Err(e) => eprintln!("wrat daemon: could not restart ({e}), keeping the old hotkeys"),
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -153,11 +214,12 @@ fn request(source: Option<&str>) {
         push_signal(&Signal::Toggle(source.map(|s| s.to_string())));
         #[cfg(target_os = "macos")]
         {
-            let _ = std::process::Command::new("open")
-                .args(["-a", crate::onboard::terminal_app()])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+            let _ = crate::child::spawn_detached(
+                std::process::Command::new("open")
+                    .args(["-a", crate::onboard::terminal_app()])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null()),
+            );
         }
         return;
     }
@@ -174,9 +236,9 @@ fn request(source: Option<&str>) {
     }
     let cmd = launch_command();
     #[cfg(unix)]
-    let _ = std::process::Command::new("sh").args(["-c", &cmd]).spawn();
+    let _ = crate::child::spawn_detached(std::process::Command::new("sh").args(["-c", &cmd]));
     #[cfg(windows)]
-    let _ = std::process::Command::new("cmd").args(["/C", &cmd]).spawn();
+    let _ = crate::child::spawn_detached(std::process::Command::new("cmd").args(["/C", &cmd]));
 }
 
 /// Push-to-talk released: tell the instance to finish.
@@ -290,8 +352,7 @@ pub fn take_app_signals() -> Vec<crate::hotkeys::Fired> {
     if !path.exists() {
         return Vec::new();
     }
-    let Ok(text) = std::fs::read_to_string(&path) else { return Vec::new() };
-    let _ = std::fs::remove_file(&path);
+    let Some(text) = take_file(&path) else { return Vec::new() };
     text.lines()
         .filter_map(|line| match line.trim() {
             "release" => Some(Fired::Release),
@@ -302,6 +363,25 @@ pub fn take_app_signals() -> Vec<crate::hotkeys::Fired> {
             _ => None,
         })
         .collect()
+}
+
+/// Read a signal file and consume it. Reading and then removing lost any line
+/// the daemon appended in between (a push-to-talk release landing right after
+/// its press). Renaming first takes the file as one piece: later appends start
+/// a fresh file, and what was renamed is read and deleted at leisure.
+fn take_file(path: &std::path::Path) -> Option<String> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SERIAL: AtomicU32 = AtomicU32::new(0);
+    let name = path.file_name()?.to_string_lossy();
+    let taken = path.with_file_name(format!(
+        "{name}.{}-{}.taking",
+        std::process::id(),
+        SERIAL.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::rename(path, &taken).ok()?;
+    let text = std::fs::read_to_string(&taken).ok();
+    let _ = std::fs::remove_file(&taken);
+    text
 }
 
 /// What a hotkey asked the running instance to do.
@@ -345,11 +425,9 @@ pub fn take_signals() -> Vec<Signal> {
     if !mine {
         return Vec::new();
     }
-    let path = signal_path();
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Some(text) = take_file(&signal_path()) else {
         return Vec::new();
     };
-    let _ = std::fs::remove_file(&path);
     text.lines()
         .filter_map(|line| match line.trim() {
             "" => None,
@@ -494,4 +572,21 @@ fn ensure_single_instance() -> Result<(), String> {
 extern "C" {
     #[link_name = "kill"]
     fn libc_kill(pid: i32, sig: i32) -> i32;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn taking_a_signal_file_consumes_it_whole() {
+        let dir = std::env::temp_dir().join(format!("wrat-signal-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("signal");
+        std::fs::write(&path, "toggle\nstop\n").unwrap();
+        assert_eq!(super::take_file(&path).as_deref(), Some("toggle\nstop\n"));
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "the renamed copy is deleted too");
+        assert_eq!(super::take_file(&path), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

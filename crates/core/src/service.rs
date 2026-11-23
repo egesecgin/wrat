@@ -155,7 +155,7 @@ pub fn install() -> Result<String, String> {
                 "/f",
             ],
         )?;
-        let _ = std::process::Command::new(&exe).arg("daemon").spawn();
+        let _ = crate::child::spawn_detached(std::process::Command::new(&exe).arg("daemon"));
         Ok("daemon registered for startup (HKCU Run key) and started".into())
     }
 }

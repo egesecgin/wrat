@@ -161,7 +161,9 @@ impl Drop for SystemTap {
 /// this does, because a new binary is a new code identity to macOS (ad-hoc
 /// signed), and that means asking for the permission all over again.
 const HELPER_VERSION: &str = "1";
-const HELPER_ID: &str = "dev.wrat.audio";
+/// The helper's bundle id. The system-audio permission is granted to it, not
+/// to the app that started it, so a permissions reset has to name it too.
+pub const HELPER_ID: &str = "dev.wrat.audio";
 
 /// Global taps arrived in macOS 14.2.
 pub fn supported() -> bool {
@@ -181,7 +183,7 @@ pub fn supported() -> bool {
     })
 }
 
-fn helper_path() -> Result<PathBuf, String> {
+pub(crate) fn helper_path() -> Result<PathBuf, String> {
     Ok(dirs::data_dir()
         .ok_or("no data directory")?
         .join("wrat")

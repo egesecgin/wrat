@@ -111,20 +111,6 @@ fn shell_words(line: &str) -> Vec<String> {
     words
 }
 
-#[cfg(test)]
-mod tests {
-    use super::shell_words;
-
-    #[test]
-    fn dropped_names_are_unescaped_like_a_shell_would() {
-        assert_eq!(shell_words(r"/tmp/Meeting\ \(1\).m4a"), ["/tmp/Meeting (1).m4a"]);
-        assert_eq!(shell_words(r"/a/one.mp3 /a/two\ three.mp3"), ["/a/one.mp3", "/a/two three.mp3"]);
-        assert_eq!(shell_words("'/a/it''s.wav' \"/b/c d.wav\""), ["/a/its.wav", "/b/c d.wav"]);
-        assert_eq!(shell_words("'"), [""]);
-        assert!(shell_words("   ").is_empty());
-    }
-}
-
 /// Make `path` acceptable for `engine`. Returns the file to actually send,
 /// which is either the original or a fresh temp conversion (16 kHz mono).
 pub fn prepare(path: &Path, engine: &str) -> Result<PathBuf, String> {
@@ -279,4 +265,18 @@ pub fn transcode_m4a(src: &Path, dest: &Path) -> Result<(), String> {
         }
     }
     Err("could not transcode the recording to m4a".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shell_words;
+
+    #[test]
+    fn dropped_names_are_unescaped_like_a_shell_would() {
+        assert_eq!(shell_words(r"/tmp/Meeting\ \(1\).m4a"), ["/tmp/Meeting (1).m4a"]);
+        assert_eq!(shell_words(r"/a/one.mp3 /a/two\ three.mp3"), ["/a/one.mp3", "/a/two three.mp3"]);
+        assert_eq!(shell_words("'/a/it''s.wav' \"/b/c d.wav\""), ["/a/its.wav", "/b/c d.wav"]);
+        assert_eq!(shell_words("'"), [""]);
+        assert!(shell_words("   ").is_empty());
+    }
 }

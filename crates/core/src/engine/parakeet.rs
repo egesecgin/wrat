@@ -13,6 +13,7 @@
 //! first use, same as mlx_whisper, so the status here is Installed or
 //! AutoDownload and never NeedsDownload.
 
+use super::Missing;
 use super::{Job, ModelInfo, ModelStatus};
 use std::process::Command;
 
@@ -48,17 +49,17 @@ const CATALOG: [(&str, &str, &str); 5] = [
     ),
 ];
 
-pub fn available() -> Result<(), String> {
+pub fn available() -> Result<(), Missing> {
     if !(cfg!(target_os = "macos") && cfg!(target_arch = "aarch64")) {
-        return Err("Parakeet runs on MLX, so it needs an Apple Silicon Mac".into());
+        return Err(Missing::new("Parakeet runs on MLX, so it needs a Mac with Apple Silicon."));
     }
     if super::find_bin(&[BIN]).is_none() {
-        return Err("install with: uv tool install parakeet-mlx  (or: pip install parakeet-mlx)".into());
+        return Err(Missing::new("Parakeet MLX is not installed.").run("uv tool install parakeet-mlx"));
     }
     // parakeet-mlx decodes its input through ffmpeg, and unlike the whisper
     // CLIs it will not even take a plain wav without it.
     if super::find_bin(&["ffmpeg"]).is_none() {
-        return Err("parakeet-mlx also needs ffmpeg: brew install ffmpeg".into());
+        return Err(Missing::new("Parakeet MLX also needs ffmpeg to read audio.").run("brew install ffmpeg"));
     }
     Ok(())
 }

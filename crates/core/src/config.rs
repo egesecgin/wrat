@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const LANGS: [&str; 10] = [
     "auto", "en", "de", "fr", "es", "it", "pt", "nl", "ja", "zh",
@@ -72,6 +72,9 @@ pub struct Config {
     /// The file's modification time at that moment, for `refresh`.
     #[serde(skip)]
     seen: Option<std::time::SystemTime>,
+    /// Why the file could not be read, see `load_error`.
+    #[serde(skip)]
+    load_error: Option<String>,
 }
 
 /// The native app: where the capsule sits and what it shows. Kept apart from
@@ -92,10 +95,11 @@ pub struct Desk {
     pub show: String,
     /// "system", "dark" or "light".
     pub appearance: String,
-    /// "pill": the small capsule on the screen edge. "stage": a window of its
-    /// own that you can drag anywhere and resize, the graph filling it.
+    /// "pill": the small capsule on the screen edge. "stage": the larger
+    /// display, an overlay that shows the graph big while you talk.
     pub mode: String,
-    /// The stage window's size, in points, as you last left it.
+    /// The stage display's size, in points: one of the app's presets,
+    /// (280, 210), (380, 290) or (540, 400).
     pub stage: (f32, f32),
     /// What plays when a take lands: one of the app's done effects by name,
     /// "random", or "off".
@@ -119,7 +123,7 @@ impl Default for Desk {
             show: "recording".into(),
             appearance: "system".into(),
             mode: "pill".into(),
-            stage: (360.0, 300.0),
+            stage: (380.0, 290.0),
             done: "random".into(),
             split: false,
             sounds: false,
@@ -202,38 +206,77 @@ impl Config {
         dirs::config_dir().map(|d| d.join("wrat").join("config.json"))
     }
 
+    /// Read the settings file. A missing file gives the defaults. A file that
+    /// does not parse also gives the defaults, but says so in `load_error`,
+    /// and `save` will not write over it (see there).
     pub fn load() -> Config {
-        let path = Self::path();
-        let mut cfg: Config = path
-            .as_ref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        match Self::path() {
+            Some(path) => Self::load_from(&path),
+            None => Config::default(),
+        }
+    }
+
+    fn load_from(path: &Path) -> Config {
+        let seen = modified(path);
+        let mut cfg = match read(path) {
+            Read::Missing => Config::default(),
+            Read::Broken(why) => Config { load_error: Some(why), ..Config::default() },
+            Read::Good(cfg, _) => *cfg,
+        };
+        cfg.seen = seen;
+        cfg.rebase();
+        // The legacy key has moved into api_keys: take it off the disk too, so
+        // it stops being migrated (and kept in plain sight) on every load.
         if let Some(key) = cfg.groq_api_key.take() {
             cfg.api_keys.entry("groq".into()).or_insert(key);
+            cfg.save_to(path);
         }
-        cfg.seen = path.as_ref().and_then(|p| modified(p));
-        cfg.rebase();
         cfg
+    }
+
+    /// Why the settings file could not be read, when it could not: a syntax
+    /// error from a hand edit, say. The settings in use are then the last good
+    /// ones this process had (or the defaults, if it never had any). Meant to
+    /// be shown to the user as it is.
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     /// Treat the config as it stands as "what is on disk". Call it after
     /// applying command-line overrides, so `--engine x` lasts for that run
     /// instead of being written back by the next unrelated save.
     pub fn rebase(&mut self) {
+        // The legacy key is serialized only while it is still set, which is
+        // exactly when the file has it.
         self.baseline = serde_json::to_value(&*self).ok();
     }
 
     /// Pick up changes another wrat made (the app while the terminal is open,
     /// a second window, a hand edit). Cheap enough to call every second: one
     /// stat, and a read only when the file actually changed. True if it did.
+    ///
+    /// A file that no longer parses leaves the settings as they were (the last
+    /// good ones) and sets `load_error`; true is returned then as well, so the
+    /// caller redraws and can show it. The next good change clears it.
     pub fn refresh(&mut self) -> bool {
-        let Some(path) = Self::path() else { return false };
-        let now = modified(&path);
+        match Self::path() {
+            Some(path) => self.refresh_from(&path),
+            None => false,
+        }
+    }
+
+    fn refresh_from(&mut self, path: &Path) -> bool {
+        let now = modified(path);
         if now == self.seen {
             return false;
         }
-        *self = Config::load();
+        match read(path) {
+            Read::Broken(why) => {
+                self.seen = now;
+                self.load_error = Some(why);
+            }
+            _ => *self = Config::load_from(path),
+        }
         true
     }
 
@@ -246,17 +289,40 @@ impl Config {
     /// put back every setting changed elsewhere the moment it saved anything
     /// (and with "surprise me" on, it saves on every take). So: read the file as
     /// it is now, lay over it just the fields that differ from what this process
-    /// last saw, and write that.
+    /// last saw, and write that. What was written is then taken back in, so
+    /// changes the other programs made are in this copy too.
+    ///
+    /// A file that does not parse is never written over: it holds API keys
+    /// that a hand edit with one stray comma would otherwise lose for good. It
+    /// is moved aside to `config.json.bad` first, and `load_error` says where.
     pub fn save(&mut self) {
-        let Some(path) = Self::path() else { return };
+        if let Some(path) = Self::path() {
+            self.save_to(&path);
+        }
+    }
+
+    fn save_to(&mut self, path: &Path) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         let Ok(ours) = serde_json::to_value(&*self) else { return };
-        let mut disk: serde_json::Value = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or(serde_json::Value::Null);
+        let mut disk = match read(path) {
+            Read::Missing => serde_json::Value::Null,
+            Read::Good(_, value) => value,
+            Read::Broken(why) => {
+                let aside = set_aside_path(path);
+                if std::fs::rename(path, &aside).is_err() {
+                    // Could not keep a copy: then nothing gets written.
+                    self.load_error = Some(format!("{why}. Settings were not saved."));
+                    return;
+                }
+                self.load_error = Some(format!(
+                    "{why}. That file was moved to {} and a new one written from the settings in use.",
+                    aside.display()
+                ));
+                serde_json::Value::Null
+            }
+        };
         let base = self.baseline.take().unwrap_or(serde_json::Value::Null);
         merge_changes(&base, &ours, &mut disk);
         // Write-then-rename: the file holds API keys, and a crash halfway
@@ -278,13 +344,26 @@ impl Config {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         }
-        if std::fs::rename(&tmp, &path).is_err() {
+        if std::fs::rename(&tmp, path).is_err() {
             let _ = std::fs::remove_file(&tmp);
             self.baseline = Some(base);
             return;
         }
-        self.baseline = Some(ours);
-        self.seen = modified(&path);
+        // Take the merged file back in: it carries what the other programs
+        // changed since this copy was read. Advancing `seen` without doing so
+        // hid those changes from `refresh` for good.
+        match serde_json::from_value::<Config>(disk) {
+            Ok(mut merged) => {
+                merged.baseline = None;
+                merged.seen = None;
+                merged.load_error = self.load_error.take();
+                merged.groq_api_key = None;
+                *self = merged;
+                self.rebase();
+            }
+            Err(_) => self.baseline = Some(ours),
+        }
+        self.seen = modified(path);
     }
 
     pub fn model_for(&self, engine: &str) -> String {
@@ -299,10 +378,7 @@ impl Config {
         let env_key = match crate::engine::cloud::provider(engine) {
             Some(p) => p.env_key,
             // Not a speech engine, but the clean-up can run on it.
-            None => match crate::polish::backend(engine).map(|b| b.env_key).filter(|k| !k.is_empty()) {
-                Some(k) => k,
-                None => return None,
-            },
+            None => crate::polish::backend(engine).map(|b| b.env_key).filter(|k| !k.is_empty())?,
         };
         std::env::var(env_key)
             .ok()
@@ -361,8 +437,51 @@ impl Config {
     }
 }
 
-fn modified(path: &std::path::Path) -> Option<std::time::SystemTime> {
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// What is in the settings file.
+enum Read {
+    /// No file (or an empty one): nothing to lose.
+    Missing,
+    /// Parsed, as settings and as the raw value `save` merges into.
+    Good(Box<Config>, serde_json::Value),
+    /// There, but not settings: a syntax error, or a value of the wrong kind.
+    Broken(String),
+}
+
+fn read(path: &Path) -> Read {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Read::Missing,
+        Err(e) => return Read::Broken(format!("could not read {}: {e}", path.display())),
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Read::Missing;
+    }
+    let broken = |e: serde_json::Error| Read::Broken(format!("{} has an error: {e}", path.display()));
+    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => return broken(e),
+    };
+    match serde_json::from_value::<Config>(value.clone()) {
+        Ok(cfg) => Read::Good(Box::new(cfg), value),
+        Err(e) => broken(e),
+    }
+}
+
+/// Where a file that does not parse goes before a fresh one is written:
+/// `config.json.bad`, or with a number when an older one is already there.
+fn set_aside_path(path: &Path) -> PathBuf {
+    let first = path.with_extension("json.bad");
+    if !first.exists() {
+        return first;
+    }
+    (1..)
+        .map(|n| path.with_extension(format!("json.bad.{n}")))
+        .find(|p| !p.exists())
+        .unwrap_or(first)
 }
 
 /// Lay onto `disk` every value in `ours` that differs from `base`, going into
@@ -446,5 +565,113 @@ mod tests {
         let mut disk = json!({"viz": "bars", "from_the_future": {"x": 1}});
         merge_changes(&base, &ours, &mut disk);
         assert_eq!(disk, json!({"viz": "duo", "from_the_future": {"x": 1}}));
+    }
+
+    /// A fresh folder for one test's config file, never the real one.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("wrat-config-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("config.json")
+    }
+
+    /// Write `text` and give it a modification time clearly after the last
+    /// one, so `refresh` sees a change even on a coarse clock.
+    fn write_later(path: &Path, text: &str) {
+        let before = modified(path).unwrap_or(std::time::SystemTime::now());
+        std::fs::write(path, text).unwrap();
+        let f = std::fs::File::options().write(true).open(path).unwrap();
+        f.set_modified(before + std::time::Duration::from_secs(5)).unwrap();
+    }
+
+    fn on_disk(path: &Path) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_file_with_a_syntax_error_is_set_aside_not_overwritten() {
+        let path = scratch("broken");
+        let broken = r#"{"api_keys": {"groq": "secret"}, "viz": "bars",}"#;
+        std::fs::write(&path, broken).unwrap();
+        let mut cfg = Config::load_from(&path);
+        assert!(cfg.load_error().is_some());
+        assert!(cfg.api_keys.is_empty());
+        cfg.theme = "ice".into();
+        cfg.save_to(&path);
+        // The broken file, keys and all, is kept byte for byte.
+        let aside = path.with_extension("json.bad");
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), broken);
+        assert!(cfg.load_error().unwrap().contains("config.json.bad"));
+        // And what was written in its place parses.
+        assert_eq!(Config::load_from(&path).theme, "ice");
+        assert!(Config::load_from(&path).load_error().is_none());
+        // A second broken file does not replace the first one set aside.
+        std::fs::write(&path, "nope").unwrap();
+        let mut again = Config::load_from(&path);
+        again.save_to(&path);
+        assert_eq!(std::fs::read_to_string(&aside).unwrap(), broken);
+        assert_eq!(std::fs::read_to_string(path.with_extension("json.bad.1")).unwrap(), "nope");
+    }
+
+    #[test]
+    fn a_failed_refresh_keeps_the_last_good_settings() {
+        let path = scratch("refresh-broken");
+        std::fs::write(&path, r#"{"api_keys": {"groq": "k"}, "viz": "bars"}"#).unwrap();
+        let mut cfg = Config::load_from(&path);
+        assert_eq!(cfg.api_keys.get("groq").map(String::as_str), Some("k"));
+        write_later(&path, r#"{"api_keys": {"groq": "k"}, "viz": "rings""#);
+        assert!(cfg.refresh_from(&path));
+        assert_eq!(cfg.viz, "bars");
+        assert_eq!(cfg.api_keys.get("groq").map(String::as_str), Some("k"));
+        assert!(cfg.load_error().is_some());
+        // Unchanged since: no second read.
+        assert!(!cfg.refresh_from(&path));
+        // Saving now keeps the keys this process still holds.
+        cfg.theme = "ice".into();
+        cfg.save_to(&path);
+        let disk = on_disk(&path);
+        assert_eq!(disk["api_keys"]["groq"], "k");
+        assert_eq!(disk["theme"], "ice");
+        // Fixed by hand: picked up, error gone.
+        write_later(&path, r#"{"api_keys": {"groq": "k"}, "viz": "rings"}"#);
+        assert!(cfg.refresh_from(&path));
+        assert_eq!(cfg.viz, "rings");
+        assert!(cfg.load_error().is_none());
+    }
+
+    #[test]
+    fn after_a_save_other_writers_changes_are_still_seen() {
+        let path = scratch("save-then-refresh");
+        std::fs::write(&path, r#"{"viz": "bars", "theme": "ice"}"#).unwrap();
+        let mut app = Config::load_from(&path);
+        let mut tui = Config::load_from(&path);
+        // The terminal changes the theme; the app, still on its old copy,
+        // changes the view. The app's save takes the theme in.
+        tui.theme = "ember".into();
+        tui.save_to(&path);
+        app.viz = "rings".into();
+        app.save_to(&path);
+        assert_eq!(app.theme, "ember");
+        assert_eq!(app.viz, "rings");
+        // A change made after that save is seen by refresh.
+        write_later(&path, r#"{"viz": "rings", "theme": "moss"}"#);
+        assert!(app.refresh_from(&path));
+        assert_eq!(app.theme, "moss");
+        // And the app's next save does not put its older theme back.
+        app.randomize = true;
+        app.save_to(&path);
+        assert_eq!(on_disk(&path)["theme"], "moss");
+    }
+
+    #[test]
+    fn the_legacy_groq_key_leaves_the_file_once_migrated() {
+        let path = scratch("legacy");
+        std::fs::write(&path, r#"{"groq_api_key": "old", "viz": "bars"}"#).unwrap();
+        let cfg = Config::load_from(&path);
+        assert_eq!(cfg.api_keys.get("groq").map(String::as_str), Some("old"));
+        let disk = on_disk(&path);
+        assert!(disk.get("groq_api_key").is_none());
+        assert_eq!(disk["api_keys"]["groq"], "old");
+        assert_eq!(disk["viz"], "bars");
     }
 }

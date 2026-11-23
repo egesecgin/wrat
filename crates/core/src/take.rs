@@ -28,6 +28,9 @@ pub struct TakeJob {
     pub front: Option<String>,
     /// A spoken instruction for the selected text rather than dictation.
     pub command: bool,
+    /// Kept recordings older than this many days are deleted when the take
+    /// runs (0 keeps them forever), see `history::prune_recordings`.
+    pub keep_days: u32,
 }
 
 pub struct TakeDone {
@@ -72,13 +75,16 @@ impl TakeJob {
             }
             path
         });
+        // An unset engine means "pick for me", the same pick everywhere.
+        let engine = engine::resolve(cfg);
         TakeJob {
             wav,
             archive,
-            engine: cfg.engine.clone(),
-            model: cfg.model_for(&cfg.engine),
+            model: cfg.model_for(&engine),
+            api_key: cfg.api_key_for(&engine),
+            engine,
             language: cfg.language.clone(),
-            api_key: cfg.api_key_for(&cfg.engine),
+            keep_days: cfg.keep_days,
             setup: crate::polish::Setup::from_cfg(cfg, front.as_deref()),
             front,
             command,
@@ -95,7 +101,10 @@ impl TakeJob {
     /// Blocking: call it from a worker thread.
     pub fn run(self, stage: &AtomicU8) -> Result<TakeDone, String> {
         stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
-        let TakeJob { wav, archive, engine: engine_id, model, language, api_key, setup, front, command } = self;
+        let TakeJob { wav, archive, engine: engine_id, model, language, api_key, setup, front, command, keep_days } = self;
+        // Retention lives here so both front-ends enforce it alike. Off the UI
+        // thread, and before this take's own file is old enough to matter.
+        crate::history::prune_recordings(keep_days);
         // Whispered takes are quiet takes: lift them before the model hears them.
         crate::audio::lift_quiet_take(&wav);
         // Archive first: transcoding to m4a shrinks speech ~5x, and the result

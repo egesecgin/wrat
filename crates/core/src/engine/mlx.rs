@@ -2,6 +2,7 @@
 //! CLI (pip/pipx/uv installable) so we ship zero Python bindings. Models are
 //! Hugging Face repos that mlx_whisper fetches and caches on first use.
 
+use super::Missing;
 use super::{Job, ModelInfo, ModelStatus};
 use std::process::Command;
 
@@ -53,14 +54,14 @@ const CATALOG: [(&str, &str, &str); 9] = [
     ),
 ];
 
-pub fn available() -> Result<(), String> {
+pub fn available() -> Result<(), Missing> {
     if !(cfg!(target_os = "macos") && cfg!(target_arch = "aarch64")) {
-        return Err("MLX needs an Apple Silicon Mac, use whisper.cpp here".into());
+        return Err(Missing::new("MLX Whisper needs a Mac with Apple Silicon. Use whisper.cpp on this computer."));
     }
     if super::find_bin(&["mlx_whisper"]).is_some() {
         Ok(())
     } else {
-        Err("install with: pip install mlx-whisper  (or: uv tool install mlx-whisper)".into())
+        Err(Missing::new("MLX Whisper is not installed.").run("pip install mlx-whisper"))
     }
 }
 

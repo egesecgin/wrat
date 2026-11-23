@@ -184,11 +184,12 @@ pub const fn setup_hint() -> &'static str {
 /// Open the OS page where system-audio permission lives.
 pub fn open_audio_permission() {
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = crate::child::spawn_detached(
+        Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_AudioCapture")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
 }
 
 /// Open one of wrat's plain-text files in the default editor.
@@ -203,7 +204,7 @@ pub fn open_file(path: &std::path::Path) {
     let mut cmd = Command::new("xdg-open");
     #[cfg(target_os = "windows")]
     let mut cmd = Command::new("notepad");
-    let _ = cmd.arg(path).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let _ = crate::child::spawn_detached(cmd.arg(path).stdout(Stdio::null()).stderr(Stdio::null()));
 }
 
 // ── pasting from a native app (macOS) ───────────────────────────────────────
@@ -215,21 +216,18 @@ pub fn open_file(path: &std::path::Path) {
 /// May this process post key presses? Reads the current state, never prompts.
 #[cfg(target_os = "macos")]
 pub fn can_post_keys() -> bool {
-    #[link(name = "ApplicationServices", kind = "framework")]
-    extern "C" {
-        fn AXIsProcessTrusted() -> u8;
-    }
-    unsafe { AXIsProcessTrusted() != 0 }
+    crate::access::accessibility()
 }
 
 /// Open the Accessibility page, where that permission is granted.
 #[cfg(target_os = "macos")]
 pub fn open_accessibility_settings() {
-    let _ = Command::new("open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = crate::child::spawn_detached(
+        Command::new("open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
 }
 
 /// Press cmd+v in whatever app has focus, in-process. Needs Accessibility for
@@ -244,10 +242,7 @@ pub fn paste_here() -> Result<(), String> {
         fn CGEventSetFlags(event: *mut c_void, flags: u64);
         fn CGEventPost(tap: u32, event: *mut c_void);
     }
-    #[link(name = "CoreFoundation", kind = "framework")]
-    extern "C" {
-        fn CFRelease(obj: *mut c_void);
-    }
+    use crate::access::mac::CFRelease;
     const HID_STATE: i32 = 1; // kCGEventSourceStateHIDSystemState
     const SESSION_TAP: u32 = 1; // kCGSessionEventTap
     const COMMAND: u64 = 0x0010_0000; // kCGEventFlagMaskCommand

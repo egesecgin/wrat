@@ -40,12 +40,28 @@ type Handler = Arc<dyn Fn(Fired) + Send + Sync>;
 pub struct Listener {
     _manager: Option<GlobalHotKeyManager>,
     stop: Arc<AtomicBool>,
+    /// Hold-to-talk on or off, read on every release, so it can change while
+    /// the hotkeys stay registered.
+    ptt: Arc<AtomicBool>,
     /// Combos that could not be registered, with the reason, for a log line or
     /// a settings hint. The rest still work.
     pub skipped: Vec<String>,
     /// True when keyed hotkeys are registered: on macOS their events arrive
     /// through the application event loop, which the caller must be running.
     pub needs_event_loop: bool,
+}
+
+impl Listener {
+    /// Turn hold-to-talk on or off without registering anything again.
+    pub fn set_push_to_talk(&self, on: bool) {
+        self.ptt.store(on, Ordering::Relaxed);
+    }
+
+    /// The same switch, to flip from another thread (the listener itself
+    /// stays on the thread that made it).
+    pub fn push_to_talk_switch(&self) -> Arc<AtomicBool> {
+        self.ptt.clone()
+    }
 }
 
 impl Drop for Listener {
@@ -62,7 +78,7 @@ impl Drop for Listener {
 /// inside the event loop, so keep it short: send a message, return.
 pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Result<Listener, String> {
     let on: Handler = Arc::new(on);
-    let ptt = cfg.push_to_talk();
+    let ptt = Arc::new(AtomicBool::new(cfg.push_to_talk()));
     let mut taps: Vec<(Combo, Option<&'static str>, String)> = Vec::new();
     let mut wanted: Vec<(Want, Option<&'static str>)> = Vec::new();
     let mut keyed: Vec<(Combo, Option<&'static str>, String)> = Vec::new();
@@ -104,7 +120,7 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
         taps.clear();
     }
     if !taps.is_empty() {
-        let (on, stop) = (on.clone(), stop.clone());
+        let (on, stop, ptt) = (on.clone(), stop.clone(), ptt.clone());
         std::thread::spawn(move || modifier_poll_loop(wanted, ptt, on, stop));
     }
 
@@ -139,6 +155,7 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
         // to remember when each key went down, so the press times live behind
         // a lock.
         let held: std::sync::Mutex<Vec<(u32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+        let ptt = ptt.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             let Some(source) = sources.iter().find(|(id, _)| *id == event.id).map(|(_, s)| *s) else {
                 return;
@@ -155,14 +172,14 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
                     let since = held.lock().ok().and_then(|mut down| {
                         down.iter().position(|(id, _)| *id == event.id).map(|i| down.remove(i).1.elapsed())
                     });
-                    if ptt && since.map(|d| d >= PTT_HOLD).unwrap_or(false) {
+                    if ptt.load(Ordering::Relaxed) && since.map(|d| d >= PTT_HOLD).unwrap_or(false) {
                         on(Fired::Release);
                     }
                 }
             }
         }));
     }
-    Ok(Listener { _manager: manager, stop, skipped, needs_event_loop })
+    Ok(Listener { _manager: manager, stop, ptt, skipped, needs_event_loop })
 }
 
 /// What the watcher waits for: these modifiers held (exactly), and for a
@@ -441,9 +458,14 @@ pub fn combo_from_mask(mask: u64) -> Combo {
     }
 }
 
+/// How often the modifier keys are looked at with nothing held, and with a
+/// binding held.
+const POLL_IDLE: std::time::Duration = std::time::Duration::from_millis(16);
+const POLL_HELD: std::time::Duration = std::time::Duration::from_millis(2);
+
 fn modifier_poll_loop(
     wanted: Vec<(Want, Option<&'static str>)>,
-    ptt: bool,
+    ptt: Arc<AtomicBool>,
     on: Handler,
     stop: Arc<AtomicBool>,
 ) {
@@ -457,12 +479,11 @@ fn modifier_poll_loop(
     while !stop.load(Ordering::Relaxed) {
         // Poll gently when idle; tightly while a combo is held, so a real key
         // press during the hold (ctrl+shift+T, …) can't slip between polls and
-        // cause a false trigger.
-        std::thread::sleep(std::time::Duration::from_millis(if armed.is_some() {
-            2
-        } else {
-            8
-        }));
+        // cause a false trigger, and a push-to-talk release ends the take at
+        // once. Idle, this runs all day: 16 ms is half the wakeups of the old
+        // 8 ms, and still sees any deliberate tap (they last 50 ms and more),
+        // which only has to be noticed, not timed to the millisecond.
+        std::thread::sleep(if armed.is_some() { POLL_HELD } else { POLL_IDLE });
         let held = keys::modifiers().unwrap_or(0);
 
         if armed.is_none() {
@@ -508,7 +529,7 @@ fn modifier_poll_loop(
         } else if held != mask {
             // Extra modifier joined in, not our tap.
             dirty = true;
-        } else if ptt && !fired && !dirty && armed_at.elapsed() >= PTT_HOLD {
+        } else if ptt.load(Ordering::Relaxed) && !fired && !dirty && armed_at.elapsed() >= PTT_HOLD {
             // Still down past the hold threshold: start recording now and let
             // the release end it.
             fired = true;

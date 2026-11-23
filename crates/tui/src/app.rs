@@ -413,9 +413,7 @@ impl App {
             // Saved so the next launch can avoid repeating this one.
             cfg.save();
         }
-        if cfg.engine.is_empty() || !engine::ENGINES.contains(&cfg.engine.as_str()) {
-            cfg.engine = pick_default_engine(&cfg);
-        }
+        cfg.engine = engine::resolve(&cfg);
 
         // A source-pinning hotkey leaves its choice here before launching us,
         // and it has to be read before the mic opens.
@@ -1459,25 +1457,27 @@ impl App {
             return;
         }
         let terminal = crate::onboard::terminal_app();
-        let _ = std::process::Command::new("open")
-            .args(["-a", terminal])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        let _ = wrat_core::child::spawn_detached(
+            std::process::Command::new("open")
+                .args(["-a", terminal])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
         // AXRaise of "window 1" is only right for Terminal, where wrat owns
         // its window; elsewhere it would raise some other window of that app.
         if terminal != "Terminal" {
             return;
         }
-        let _ = std::process::Command::new("osascript")
-            .arg("-e")
-            .arg(
-                "tell application \"System Events\" to tell process \"Terminal\" \
-                 to perform action \"AXRaise\" of window 1",
-            )
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        let _ = wrat_core::child::spawn_detached(
+            std::process::Command::new("osascript")
+                .arg("-e")
+                .arg(
+                    "tell application \"System Events\" to tell process \"Terminal\" \
+                     to perform action \"AXRaise\" of window 1",
+                )
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
     }
 
     /// While recording, nudge the window back to the front of its own app's
@@ -1502,15 +1502,16 @@ impl App {
         if !self.ticks.is_multiple_of(60) {
             return;
         }
-        let _ = std::process::Command::new("osascript")
-            .arg("-e")
-            .arg(
-                "tell application \"System Events\" to tell process \"Terminal\" \
-                 to perform action \"AXRaise\" of window 1",
-            )
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
+        let _ = wrat_core::child::spawn_detached(
+            std::process::Command::new("osascript")
+                .arg("-e")
+                .arg(
+                    "tell application \"System Events\" to tell process \"Terminal\" \
+                     to perform action \"AXRaise\" of window 1",
+                )
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null()),
+        );
     }
 
     fn key_tucked(&mut self, code: KeyCode) {
@@ -2509,32 +2510,11 @@ fn needs_accessibility() -> bool {
     true
 }
 
-#[cfg(target_os = "macos")]
+/// Reads the current state only, never prompts (true off macOS, where there
+/// is no such permission).
 fn accessibility_granted() -> bool {
-    // AXIsProcessTrusted only reads the current TCC state, it never prompts.
-    // Declared as the C `Boolean` (a byte) rather than Rust's `bool`, whose
-    // only legal bit patterns are 0 and 1.
-    #[link(name = "ApplicationServices", kind = "framework")]
-    extern "C" {
-        fn AXIsProcessTrusted() -> u8;
-    }
-    unsafe { AXIsProcessTrusted() != 0 }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn accessibility_granted() -> bool {
-    true // no such permission elsewhere; the marker is macOS-only anyway
+    wrat_core::access::accessibility()
 }
 
 use wrat_core::take::new_recording_path;
 
-fn pick_default_engine(cfg: &Config) -> String {
-    for id in engine::ENGINES {
-        if engine::available(id, cfg.api_key_for(id).as_deref()).is_ok() {
-            return id.to_string();
-        }
-    }
-    // Nothing installed: default to whisper.cpp (best install story everywhere)
-    //, the UI will show the install hint.
-    "whispercpp".to_string()
-}

@@ -2,6 +2,7 @@
 //! CPU/CUDA/Vulkan elsewhere). Shells out to `whisper-cli`; ggml models are
 //! downloaded in-app from Hugging Face into the wrat data dir.
 
+use super::Missing;
 use super::{Job, ModelInfo, ModelStatus};
 use std::path::PathBuf;
 use std::process::Command;
@@ -24,18 +25,19 @@ const CATALOG: [(&str, &str); 13] = [
     ("large-v3", "~2.9 GB · multilingual · highest accuracy"),
 ];
 
-pub fn available() -> Result<(), String> {
+pub fn available() -> Result<(), Missing> {
     if super::find_bin(&BIN_NAMES).is_some() {
         return Ok(());
     }
-    let hint = if cfg!(target_os = "macos") {
-        "install with: brew install whisper-cpp"
+    Err(if cfg!(target_os = "macos") {
+        Missing::new("whisper.cpp is not installed.").run("brew install whisper-cpp")
     } else if cfg!(target_os = "windows") {
-        "grab whisper-cli from github.com/ggml-org/whisper.cpp releases, put it on PATH"
+        Missing::new("whisper.cpp is not installed. Download whisper-cli from its releases page and put it on your PATH.")
+            .link("https://github.com/ggml-org/whisper.cpp/releases")
     } else {
-        "install whisper.cpp (Arch: pacman -S whisper.cpp · or build from source)"
-    };
-    Err(hint.into())
+        Missing::new("whisper.cpp is not installed. Install it with your package manager (on Arch: pacman -S whisper.cpp) or build it from source.")
+            .link("https://github.com/ggml-org/whisper.cpp")
+    })
 }
 
 fn model_path(id: &str) -> PathBuf {
