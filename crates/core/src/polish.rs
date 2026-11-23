@@ -7,21 +7,56 @@
 //!   3. snippets   a spoken cue expands into saved text, verbatim
 //!   4. AI rewrite a chat model applies punctuation, self-corrections, lists and
 //!      your style and instructions. Local (Ollama, MLX, any OpenAI-compatible
-//!      server) or cloud (OpenAI, Groq, Mistral, Fireworks).
+//!      server) or cloud (Groq, Gemini, OpenRouter, NVIDIA, Mistral, OpenAI,
+//!      xAI, Fireworks).
 //!
 //! A failing rewrite never costs you the transcript: `run` falls back to the
 //! text it had, and reports why.
 
 use crate::config::Config;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// AI backends in settings order. "" means no rewrite.
-pub const BACKENDS: [&str; 9] = ["", "ollama", "mlx", "custom", "groq", "openai", "xai", "mistral", "fireworks"];
+pub const BACKENDS: [&str; 12] = ["", "ollama", "mlx", "custom", "groq", "gemini", "openrouter", "nvidia", "mistral", "openai", "xai", "fireworks"];
+
+/// What the settings screen shows about a backend.
+pub struct Backend {
+    pub id: &'static str,
+    /// Short name for a chip.
+    pub name: &'static str,
+    /// Usable at no cost: on this machine, or a hosted free tier.
+    pub free: bool,
+    /// Where to make an API key; empty when none is needed.
+    pub key_url: &'static str,
+    /// The variable that can hold its key instead of the settings file.
+    pub env_key: &'static str,
+}
+
+/// Every backend, in the order the settings screen shows them.
+pub const CATALOG: [Backend; 11] = [
+    Backend { id: "ollama", name: "Ollama", free: true, key_url: "", env_key: "" },
+    Backend { id: "mlx", name: "MLX", free: true, key_url: "", env_key: "" },
+    Backend { id: "groq", name: "Groq", free: true, key_url: "https://console.groq.com/keys", env_key: "GROQ_API_KEY" },
+    Backend { id: "gemini", name: "Gemini", free: true, key_url: "https://aistudio.google.com/apikey", env_key: "GEMINI_API_KEY" },
+    Backend { id: "openrouter", name: "OpenRouter", free: true, key_url: "https://openrouter.ai/settings/keys", env_key: "OPENROUTER_API_KEY" },
+    Backend { id: "nvidia", name: "NVIDIA", free: true, key_url: "https://build.nvidia.com/settings/api-keys", env_key: "NVIDIA_API_KEY" },
+    Backend { id: "mistral", name: "Mistral", free: true, key_url: "https://console.mistral.ai/api-keys", env_key: "MISTRAL_API_KEY" },
+    Backend { id: "openai", name: "OpenAI", free: false, key_url: "https://platform.openai.com/api-keys", env_key: "OPENAI_API_KEY" },
+    Backend { id: "xai", name: "xAI Grok", free: false, key_url: "https://console.x.ai", env_key: "XAI_API_KEY" },
+    Backend { id: "fireworks", name: "Fireworks", free: false, key_url: "https://app.fireworks.ai/account/api-keys", env_key: "FIREWORKS_API_KEY" },
+    Backend { id: "custom", name: "Custom server", free: true, key_url: "", env_key: "" },
+];
+
+pub fn backend(id: &str) -> Option<&'static Backend> {
+    CATALOG.iter().find(|b| b.id == id)
+}
 
 /// Hosted backends: they want an API key.
 pub fn needs_key(backend: &str) -> bool {
-    matches!(backend, "groq" | "openai" | "xai" | "mistral" | "fireworks")
+    self::backend(backend).is_some_and(|b| !b.key_url.is_empty())
 }
 
 /// Languages the rewrite can translate into.
@@ -38,6 +73,9 @@ pub fn backend_label(id: &str) -> &'static str {
         "xai" => "xAI Grok (cloud)",
         "mistral" => "Mistral (cloud)",
         "fireworks" => "Fireworks (cloud)",
+        "gemini" => "Gemini (cloud)",
+        "openrouter" => "OpenRouter (cloud)",
+        "nvidia" => "NVIDIA (cloud)",
         _ => "unknown",
     }
 }
@@ -49,6 +87,9 @@ fn base_url(backend: &str, custom: &str) -> String {
         "xai" => "https://api.x.ai/v1".into(),
         "mistral" => "https://api.mistral.ai/v1".into(),
         "fireworks" => "https://api.fireworks.ai/inference/v1".into(),
+        "gemini" => "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+        "openrouter" => "https://openrouter.ai/api/v1".into(),
+        "nvidia" => "https://integrate.api.nvidia.com/v1".into(),
         "ollama" => "http://localhost:11434/v1".into(),
         _ => {
             let url = custom.trim().trim_end_matches('/');
@@ -68,11 +109,36 @@ pub fn default_model(backend: &str) -> &'static str {
         "mlx" => "mlx-community/gemma-4-e2b-it-4bit",
         "groq" => "llama-3.3-70b-versatile",
         "openai" => "gpt-4o-mini",
-        "xai" => "grok-4-fast",
+        "xai" => "grok-4.20-0309-non-reasoning",
         "mistral" => "mistral-small-latest",
         "fireworks" => "accounts/fireworks/models/llama-v3p3-70b-instruct",
+        "gemini" => "gemini-3.5-flash-lite",
+        "openrouter" => "google/gemma-4-31b-it:free",
+        "nvidia" => "google/gemma-4-31b-it",
         _ => "local-model",
     }
+}
+
+/// What to offer when a hosted backend's list can't be read (no key yet, no
+/// network). Checked against each provider's model list in November 2026;
+/// the live list replaces it as soon as it loads.
+pub fn fallback_models(backend: &str) -> &'static [&'static str] {
+    match backend {
+        "groq" => &["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "openai/gpt-oss-120b"],
+        "gemini" => &["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"],
+        "openrouter" => &["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "nvidia/nemotron-3.5-lightning:free"],
+        "nvidia" => &["google/gemma-4-31b-it", "nvidia/nemotron-3.5-lightning-30b-a3b", "mistralai/mistral-large-4-1t-a52b"],
+        "mistral" => &["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest"],
+        "openai" => &["gpt-4o-mini"],
+        "xai" => &["grok-4.20-0309-non-reasoning", "grok-4.3"],
+        "fireworks" => &["accounts/fireworks/models/llama-v3p3-70b-instruct"],
+        _ => &[],
+    }
+}
+
+/// OpenRouter marks its no-cost models with this suffix.
+pub fn is_free_model(id: &str) -> bool {
+    id.ends_with(":free")
 }
 
 /// (id, label, what it tells the model).
@@ -475,8 +541,13 @@ fn chat_mlx(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
         .ok_or_else(|| "the model returned nothing".to_string())
 }
 
-/// Everything the AI backend can offer right now, best guess first. Empty when
-/// it can't be reached, in which case the typed-in name still works.
+/// Lists read in the last few minutes, by backend and address.
+static MODELS: Mutex<Option<HashMap<String, (Instant, Vec<String>)>>> = Mutex::new(None);
+const MODELS_FRESH: Duration = Duration::from_secs(15 * 60);
+
+/// Everything the AI backend can offer right now. A hosted backend that can't
+/// be read offers its last list, or a built-in one; a local one offers nothing,
+/// in which case the typed-in name still works. Blocks: call it off the UI thread.
 pub fn list_models(setup: &Setup) -> Vec<String> {
     if setup.backend.is_empty() {
         return Vec::new();
@@ -484,29 +555,68 @@ pub fn list_models(setup: &Setup) -> Vec<String> {
     if setup.backend == "mlx" {
         return hf_chat_models();
     }
+    // Keyed on whether there is a key, never on the key itself.
+    let cache_key = format!("{}|{}|{}", setup.backend, base_url(&setup.backend, &setup.base_url), setup.api_key.is_some());
+    let cached = MODELS.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(&cache_key).cloned()));
+    if let Some((at, ids)) = &cached {
+        if at.elapsed() < MODELS_FRESH {
+            return ids.clone();
+        }
+    }
+    match fetch_models(setup) {
+        Some(ids) if !ids.is_empty() => {
+            if let Ok(mut m) = MODELS.lock() {
+                m.get_or_insert_with(HashMap::new).insert(cache_key, (Instant::now(), ids.clone()));
+            }
+            ids
+        }
+        _ => cached
+            .map(|(_, ids)| ids)
+            .unwrap_or_else(|| fallback_models(&setup.backend).iter().map(|m| m.to_string()).collect()),
+    }
+}
+
+fn fetch_models(setup: &Setup) -> Option<Vec<String>> {
     let url = format!("{}/models", base_url(&setup.backend, &setup.base_url));
     let mut req = ureq::get(&url).timeout(Duration::from_secs(4));
     if let Some(key) = &setup.api_key {
         req = req.set("Authorization", &format!("Bearer {key}"));
     }
-    let Ok(resp) = req.call() else { return Vec::new() };
-    let Ok(raw) = resp.into_string() else { return Vec::new() };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
-        return Vec::new();
-    };
-    let is_chat = |id: &str| {
+    let raw = req.call().ok()?.into_string().ok()?;
+    let value = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    Some(chat_models(&value))
+}
+
+/// The chat models in an OpenAI-style `/models` answer, free ones first.
+fn chat_models(value: &serde_json::Value) -> Vec<String> {
+    let is_chat = |m: &serde_json::Value, id: &str| {
         let id = id.to_lowercase();
-        !["whisper", "embed", "tts", "transcribe", "audio", "guard", "moderation", "image", "dall", "realtime", "ocr"]
+        let named = !["whisper", "embed", "tts", "transcribe", "audio", "guard", "moderation", "image", "dall", "realtime", "ocr", "safety", "retriev", "rerank", "pii", "starcoder", "reward", "veo", "imagen", "lyria", "aqa", "topic-control"]
             .iter()
-            .any(|skip| id.contains(skip))
+            .any(|skip| id.contains(skip));
+        // OpenRouter says what goes in and out; text out is what a rewrite needs.
+        let text_out = m["architecture"]["output_modalities"]
+            .as_array()
+            .is_none_or(|out| out.iter().any(|o| o == "text") && out.len() == 1);
+        named && text_out
     };
-    let mut ids: Vec<String> = value["data"]
+    // Gemini names them "models/gemini-…"; the chat endpoint takes either.
+    let mut ids: Vec<(bool, String)> = value["data"]
         .as_array()
-        .map(|a| a.iter().filter_map(|m| m["id"].as_str().map(str::to_string)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|m| {
+                    let id = m["id"].as_str()?;
+                    let id = id.strip_prefix("models/").unwrap_or(id);
+                    let free = is_free_model(id) || (m["pricing"]["prompt"].as_str() == Some("0") && m["pricing"]["completion"].as_str() == Some("0"));
+                    is_chat(m, id).then(|| (!free, id.to_string()))
+                })
+                .collect()
+        })
         .unwrap_or_default();
-    ids.retain(|id| is_chat(id));
     ids.sort();
-    ids
+    ids.dedup();
+    ids.into_iter().map(|(_, id)| id).collect()
 }
 
 fn hf_chat_models() -> Vec<String> {
@@ -592,6 +702,27 @@ pub fn command(instruction: &str, selection: &str, setup: &Setup) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_lists_put_free_first_and_drop_what_cannot_chat() {
+        let answer = serde_json::json!({"data": [
+            {"id": "b/paid", "pricing": {"prompt": "0.1", "completion": "0.2"}, "architecture": {"output_modalities": ["text"]}},
+            {"id": "a/paid", "pricing": {"prompt": "0.1", "completion": "0.2"}},
+            {"id": "z/small:free", "pricing": {"prompt": "0", "completion": "0"}, "architecture": {"output_modalities": ["text"]}},
+            {"id": "x/painter:free", "architecture": {"output_modalities": ["image"]}},
+            {"id": "models/gemini-embedding-2"},
+            {"id": "models/gemini-3.5-flash-lite"},
+        ]});
+        assert_eq!(chat_models(&answer), ["z/small:free", "a/paid", "b/paid", "gemini-3.5-flash-lite"]);
+        // Every hosted backend has somewhere to get a key and something to offer offline.
+        for b in CATALOG.iter().filter(|b| needs_key(b.id)) {
+            assert!(b.key_url.starts_with("https://"), "{}", b.id);
+            assert!(fallback_models(b.id).contains(&default_model(b.id)), "{}", b.id);
+            assert_ne!(backend_label(b.id), "unknown");
+        }
+        assert_eq!(CATALOG.len() + 1, BACKENDS.len());
+        assert!(BACKENDS.iter().all(|id| id.is_empty() || backend(id).is_some()));
+    }
 
     #[test]
     fn fillers_go_and_sentences_stay_whole() {

@@ -299,8 +299,10 @@ impl Config {
         let env_key = match crate::engine::cloud::provider(engine) {
             Some(p) => p.env_key,
             // Not a speech engine, but the clean-up can run on it.
-            None if engine == "xai" => "XAI_API_KEY",
-            None => return None,
+            None => match crate::polish::backend(engine).map(|b| b.env_key).filter(|k| !k.is_empty()) {
+                Some(k) => k,
+                None => return None,
+            },
         };
         std::env::var(env_key)
             .ok()
