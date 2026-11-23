@@ -1085,6 +1085,10 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
                 "on →".into()
             },
         ),
+        opt(
+            "mic + desktop:",
+            if app.cfg.desk.split { "two graphs" } else { "one graph" }.into(),
+        ),
     ];
     debug_assert_eq!(option_rows.len(), OPTION_COUNT);
     draw_list(

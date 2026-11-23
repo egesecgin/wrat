@@ -43,6 +43,22 @@ fn surprise(cfg: &mut Config) {
     cfg.theme = ui::theme::PALETTES[t].name.to_string();
 }
 
+/// Mic and system summed into `out`, one graph's worth. The two may run at
+/// different rates: they are lined up by their place in the window, which is
+/// all a graph needs.
+fn mix_tracks(x: &VecDeque<f32>, y: &VecDeque<f32>, out: &mut VecDeque<f32>) {
+    let (n, m) = (x.len(), y.len());
+    out.clear();
+    if n == 0 {
+        out.extend(y.iter().copied());
+        return;
+    }
+    out.extend(x.iter().enumerate().map(|(i, v)| {
+        let other = if m == 0 { 0.0 } else { y[(i * m / n).min(m - 1)] };
+        (v + other).clamp(-1.0, 1.0)
+    }));
+}
+
 /// A little synthetic signal for previews: voiced syllables for the first
 /// graph, something busier and steadier (music-ish) for the second.
 fn demo_voice(buf: &mut VecDeque<f32>, tick: u32, pane: usize) -> f32 {
@@ -242,8 +258,8 @@ pub struct SettingsState {
 
 // source, language, quit-after-copy, keep, viz, theme, surprise, done-anim,
 // hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk,
-// hotkey (voice command), auto-paste, look, clean-up
-pub const OPTION_COUNT: usize = 16;
+// hotkey (voice command), auto-paste, look, clean-up, mic + desktop graphs
+pub const OPTION_COUNT: usize = 17;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -359,6 +375,8 @@ pub struct App {
     pulse: Option<Instant>,
     /// Fake voices for previews when there's no live signal to show.
     demo: [VecDeque<f32>; 2],
+    /// Mic and system summed into one signal, for the single combined graph.
+    mix: VecDeque<f32>,
     /// Look screen: selected row, and the preview's "two sources" toggle.
     pub look_sel: usize,
     pub look_both: bool,
@@ -446,14 +464,30 @@ impl App {
                 Err(e) => (None, Some(e)),
             }
         };
-        let rates = capture.as_ref().map(|c| c.rates).unwrap_or([16_000; 2]);
-
         let mut settings = SettingsState::empty();
         settings.refresh(&cfg);
+        let accessibility_hint = needs_accessibility();
+        App::assemble(cfg, capture, capture_error, settings, source_override, command_take, accessibility_hint, quick, setup)
+    }
+
+    /// The window's state from parts already in hand: no devices, files or
+    /// permissions touched, which is what lets a test build one.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble(
+        cfg: Config,
+        capture: Option<Capture>,
+        capture_error: Option<String>,
+        settings: SettingsState,
+        source_override: Option<String>,
+        command_take: bool,
+        accessibility_hint: bool,
+        quick: bool,
+        setup: bool,
+    ) -> App {
+        let rates = capture.as_ref().map(|c| c.rates).unwrap_or([16_000; 2]);
         let engine_missing = engine::available(&cfg.engine, cfg.api_key_for(&cfg.engine).as_deref()).err();
 
         let viz_modes = [VizMode::from_name(&cfg.viz), VizMode::from_second(&cfg.viz2)];
-        let accessibility_hint = needs_accessibility();
         App {
             cfg,
             capture,
@@ -498,6 +532,7 @@ impl App {
             batch: Vec::new(),
             pulse: None,
             demo: [VecDeque::new(), VecDeque::new()],
+            mix: VecDeque::new(),
             look_sel: 0,
             look_both: false,
             look_finish: None,
@@ -652,10 +687,12 @@ impl App {
         }
     }
 
-    /// True when two graphs are on screen.
+    /// True when two graphs are on screen: mic and system recorded together
+    /// and `desk.split` asks for one graph each. Otherwise they share one.
     pub fn two_panes(&self) -> bool {
-        self.capture.as_ref().map(|c| c.labels.len() == 2).unwrap_or(false)
-            || (self.look_both && self.previewing())
+        self.cfg.desk.split
+            && (self.capture.as_ref().map(|c| c.labels.len() == 2).unwrap_or(false)
+                || (self.look_both && self.previewing()))
     }
 
     /// Display label of a graph.
@@ -905,10 +942,19 @@ impl App {
             }
             self.rec_seconds = seconds;
             let raw = cap.level();
-            for (i, scene) in self.scenes.iter_mut().enumerate().take(live) {
-                let track = &cap.shared.tracks[i];
-                if let Ok(viz) = track.viz.lock() {
-                    scene.feed(&viz, track.level());
+            if live == 2 && !self.cfg.desk.split {
+                // Mic and system audio as one graph: what is heard, together.
+                let (a, b) = (&cap.shared.tracks[0], &cap.shared.tracks[1]);
+                if let (Ok(x), Ok(y)) = (a.viz.lock(), b.viz.lock()) {
+                    mix_tracks(&x, &y, &mut self.mix);
+                    self.scenes[0].feed(&self.mix, a.level().max(b.level()));
+                }
+            } else {
+                for (i, scene) in self.scenes.iter_mut().enumerate().take(live) {
+                    let track = &cap.shared.tracks[i];
+                    if let Ok(viz) = track.viz.lock() {
+                        scene.feed(&viz, track.level());
+                    }
                 }
             }
             if let Some(ob) = &mut self.onboard {
@@ -919,7 +965,7 @@ impl App {
         }
         // Previews always move, even with no mic and nothing to hear.
         if self.previewing() {
-            let wanted = if self.look_both { 2 } else { 1 };
+            let wanted = if self.look_both && self.cfg.desk.split { 2 } else { 1 };
             for pane in live..wanted {
                 let level = demo_voice(&mut self.demo[pane], self.ticks, pane);
                 self.scenes[pane].feed(&self.demo[pane], level);
@@ -1957,6 +2003,15 @@ impl App {
                         self.open_polish();
                         return;
                     }
+                    16 => {
+                        self.cfg.desk.split = !self.cfg.desk.split;
+                        self.pane = 0;
+                        self.settings.status = if self.cfg.desk.split {
+                            "mic + desktop: two graphs, one per source".into()
+                        } else {
+                            "mic + desktop: one graph of both".into()
+                        };
+                    }
                     // 8 main, 9 system audio, 10 mic+system, 12 voice command
                     slot => {
                         self.hotkey_slot = if slot == 12 { 3 } else { slot.saturating_sub(8) };
@@ -2518,3 +2573,42 @@ fn accessibility_granted() -> bool {
 
 use wrat_core::take::new_recording_path;
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The look screen's preview with mic + system: what a take of both draws.
+    fn preview_both(split: bool) -> String {
+        let mut cfg = Config::default();
+        cfg.desk.split = split;
+        cfg.look.split = "side".into();
+        let mut app = App::assemble(cfg, None, None, SettingsState::empty(), None, false, false, false, false);
+        app.screen = Screen::Look;
+        app.look_both = true;
+        let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
+        term.draw(|f| ui::draw_record_in(f, f.area(), &app, None)).unwrap();
+        term.backend().buffer().content().iter().map(|c| c.symbol()).collect()
+    }
+
+    #[test]
+    fn both_sources_draw_one_graph_unless_split() {
+        let one = preview_both(false);
+        assert!(!one.contains("mic ·") && !one.contains("system ·"), "split off drew two graphs");
+        let two = preview_both(true);
+        assert!(two.contains("mic ·") && two.contains("system ·"), "split on did not draw two graphs");
+    }
+
+    #[test]
+    fn mixing_sums_and_lines_up_tracks() {
+        let x: VecDeque<f32> = vec![0.5, 0.5, 0.9, 0.0].into();
+        let y: VecDeque<f32> = vec![0.25, 0.5].into();
+        let mut out = VecDeque::new();
+        mix_tracks(&x, &y, &mut out);
+        assert_eq!(out, VecDeque::from(vec![0.75, 0.75, 1.0, 0.5]));
+        mix_tracks(&VecDeque::new(), &y, &mut out);
+        assert_eq!(out, y);
+    }
+}

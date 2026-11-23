@@ -48,6 +48,7 @@ impl App {
             ("info line", on(l.info)),
             ("key hints", on(l.keys)),
             ("two sources", match l.split.as_str() {
+                _ if !self.cfg.desk.split => "one graph".to_string(),
                 "side" => "side by side".to_string(),
                 "stacked" => "stacked".to_string(),
                 _ => "auto".to_string(),
@@ -65,13 +66,13 @@ impl App {
             1 if self.cfg.randomize => "picking a view here turns surprise me off, so your pick stays",
             3 if self.cfg.randomize => "picking colors here turns surprise me off, so your pick stays",
             1 => "the graph while you record, try them all",
-            2 => "the second graph when recording mic + system (shown in this preview)",
+            2 => "the second graph when mic + system are shown as two graphs",
             3 => "the colors of every graph",
             4 => "big pixel digits, one small line, or no clock at all",
             5 => "the strip that jumps with your voice",
             6 => "microphone, engine and view names",
             7 => "the row of keys along the bottom; the keys still work when hidden",
-            8 => "how mic and system share the window when you record both",
+            8 => "mic + system as one graph, or two graphs and how they share the window",
             9 => "plays after every copy, p shows it again",
             10 if self.cfg.randomize => "on: every take rolls a new view and new colors, whatever is picked above",
             10 => "a new view and new colors for every take",
@@ -115,7 +116,18 @@ impl App {
             5 => self.cfg.look.meter = !self.cfg.look.meter,
             6 => self.cfg.look.info = !self.cfg.look.info,
             7 => self.cfg.look.keys = !self.cfg.look.keys,
-            8 => self.cfg.look.split = cycle(&["auto", "side", "stacked"], &self.cfg.look.split, dir).to_string(),
+            8 => {
+                // "one" is desk.split off; the rest are layouts of two graphs.
+                let now = if self.cfg.desk.split { self.cfg.look.split.as_str() } else { "one" };
+                match cycle(&["one", "auto", "side", "stacked"], now, dir) {
+                    "one" => self.cfg.desk.split = false,
+                    layout => {
+                        self.cfg.desk.split = true;
+                        self.cfg.look.split = layout.to_string();
+                    }
+                }
+                self.pane = 0;
+            }
             9 => {
                 let choices = ui::viz::finish_choices();
                 let names: Vec<&str> = choices.iter().map(String::as_str).collect();
