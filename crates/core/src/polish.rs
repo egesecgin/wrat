@@ -253,6 +253,27 @@ pub fn style_for<'a>(cfg: &'a Config, app: Option<&str>) -> &'a str {
     }
 }
 
+/// Whether a take is cleaned up by the AI rewrite: never without a backend;
+/// otherwise as `polish.clean` says, `marked` being whether the clean key
+/// was pressed during the take (it matters only with `CleanMode::Key`).
+/// Replacements and the dictionary apply to every take either way.
+pub fn cleans(cfg: &Config, marked: bool) -> bool {
+    if cfg.polish.backend.is_empty() {
+        return false;
+    }
+    match cfg.polish.clean {
+        crate::config::CleanMode::Always => true,
+        crate::config::CleanMode::Key => marked,
+        crate::config::CleanMode::Off => false,
+    }
+}
+
+/// The clean key means something right now: takes are cleaned only when it
+/// is pressed, and there is a rewrite to do it.
+pub fn clean_on_key(cfg: &Config) -> bool {
+    cfg.polish.clean == crate::config::CleanMode::Key && !cfg.polish.backend.is_empty()
+}
+
 /// What the capsule says a take into `app` will be written as: the style's
 /// name while a rewrite is on, nothing while it is off.
 pub fn style_shown(cfg: &Config, app: Option<&str>) -> Option<&'static str> {

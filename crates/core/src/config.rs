@@ -199,6 +199,42 @@ impl Default for Look {
     }
 }
 
+/// Which takes the AI rewrite cleans up, see `polish::cleans`. With no
+/// rewrite backend chosen, none are, whatever this says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CleanMode {
+    /// Only a take the clean key (`TakeKeys::clean`) was pressed during;
+    /// the others are pasted as they were said.
+    Key,
+    /// None: every take is pasted as it was said.
+    Off,
+    /// Every take: what wrat always did, and the default. A value this
+    /// version does not know reads as this.
+    #[default]
+    #[serde(other)]
+    Always,
+}
+
+impl CleanMode {
+    /// As the settings file spells it.
+    pub fn id(self) -> &'static str {
+        match self {
+            CleanMode::Always => "always",
+            CleanMode::Key => "key",
+            CleanMode::Off => "off",
+        }
+    }
+
+    pub fn from_id(id: &str) -> CleanMode {
+        match id {
+            "key" => CleanMode::Key,
+            "off" => CleanMode::Off,
+            _ => CleanMode::Always,
+        }
+    }
+}
+
 /// Clean-up applied to a dictated transcript before it reaches the clipboard.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -207,6 +243,9 @@ pub struct Polish {
     pub fillers: bool,
     /// AI rewrite backend: "" (off), or one of `polish::BACKENDS`.
     pub backend: String,
+    /// Which takes the rewrite cleans up: all, those marked with a key, or
+    /// none. Replacements and the dictionary apply either way.
+    pub clean: CleanMode,
     /// Chosen model per backend.
     pub models: HashMap<String, String>,
     /// Built-in style name, see `polish::STYLES`.

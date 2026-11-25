@@ -40,6 +40,12 @@ pub struct TakeJob {
     /// Kept recordings older than this many days are deleted when the take
     /// runs (0 keeps them forever), see `history::prune_recordings`.
     pub keep_days: u32,
+    /// Run the AI rewrite on the words. `from_cfg` sets it from the clean
+    /// mode for a take the clean key was not pressed during; with
+    /// `CleanMode::Key`, set it to `polish::cleans(cfg, true)` for one it
+    /// was. Off, the words go out as said, with replacements and the
+    /// dictionary applied. An Edit selection take rewrites regardless.
+    pub clean: bool,
 }
 
 pub struct TakeDone {
@@ -98,6 +104,7 @@ impl TakeJob {
             front,
             command,
             selection: None,
+            clean: crate::polish::cleans(cfg, false),
         }
     }
 
@@ -116,7 +123,7 @@ impl TakeJob {
     /// `run`, with the engine call supplied: what the tests stand in for.
     pub fn run_with(self, stage: &AtomicU8, transcribe: impl Fn(&str, &Job) -> Result<String, String>) -> Result<TakeDone, String> {
         stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
-        let TakeJob { wav, archive, engine: engine_id, model, language, api_key, setup, front, command, selection, keep_days } = self;
+        let TakeJob { wav, archive, engine: engine_id, model, language, api_key, mut setup, front, command, selection, keep_days, clean } = self;
         // Retention lives here so both front-ends enforce it alike. Off the UI
         // thread, and before this take's own file is old enough to matter.
         crate::history::prune_recordings(keep_days);
@@ -200,7 +207,14 @@ impl TakeJob {
         if raw.trim().is_empty() {
             return Ok(TakeDone { text: raw, raw: None, warning: None });
         }
-        stage.store(STAGE_POLISHING, Ordering::Relaxed);
+        // Not to be cleaned: everything but the rewrite still applies, and
+        // nothing says it is being cleaned up.
+        if !clean && !command {
+            setup.backend.clear();
+        }
+        if command || !setup.backend.is_empty() {
+            stage.store(STAGE_POLISHING, Ordering::Relaxed);
+        }
         if command {
             let selection = match selection {
                 Some(text) => text,
@@ -235,12 +249,18 @@ pub struct FileJob {
 impl FileJob {
     pub fn from_cfg(cfg: &Config, path: PathBuf) -> FileJob {
         let engine = engine::resolve(cfg);
+        let mut setup = crate::polish::Setup::from_cfg(cfg, None);
+        // A file has no take to press the clean key during: cleaned only
+        // when every take is.
+        if !crate::polish::cleans(cfg, false) {
+            setup.backend.clear();
+        }
         FileJob {
             path,
             model: cfg.model_for(&engine),
             api_key: cfg.api_key_for(&engine),
             language: cfg.language.clone(),
-            setup: crate::polish::Setup::from_cfg(cfg, None),
+            setup,
             engine,
         }
     }
@@ -370,6 +390,70 @@ mod tests {
         let mut edit = TakeJob::from_cfg(&cfg, tone("edit2"), None, true);
         edit.selection = Some("text".into());
         assert!(edit.run_with(&stage, |_: &str, _: &Job| Ok("shorter".into())).is_err());
+    }
+
+    /// Clean mode, all three ways, with a stand-in engine and a stand-in
+    /// rewrite server: Always rewrites every take; On a key rewrites only a
+    /// marked one; Off never does. Replacements and the dictionary apply to
+    /// every take, rewritten or not; with no backend it is Off whatever is set.
+    #[test]
+    fn a_take_is_cleaned_as_the_clean_mode_says() {
+        use crate::config::CleanMode;
+        use crate::polish::tests::{custom_setup, stand_in_server};
+        fn shout(_: &str, user: &str) -> String {
+            user.trim_start_matches("<transcript>").trim_end_matches("</transcript>").to_uppercase()
+        }
+        let (url, seen) = stand_in_server(shout);
+        let mut cfg = Config::default();
+        cfg.engine = "groq".into();
+        cfg.polish.backend = "custom".into();
+        cfg.polish.base_url = custom_setup(&url).base_url;
+        cfg.polish.dictionary = vec!["Supabase".into()];
+        crate::polish::set_replacement(&mut cfg.polish.replacements, "my link", "https://cal.com/ege");
+        let said = |_: &str, _: &Job| Ok("the supabass notes are at my link".to_string());
+        let stage = AtomicU8::new(0);
+        let take = |cfg: &Config, marked: bool| {
+            let mut job = TakeJob::from_cfg(cfg, tone("clean-mode"), None, false);
+            if marked {
+                job.clean = crate::polish::cleans(cfg, true);
+            }
+            let calls = seen.lock().unwrap().len();
+            let done = job.run_with(&stage, said).unwrap();
+            let sent = seen.lock().unwrap().len() > calls;
+            // Said to be cleaning up only when it is.
+            assert_eq!(stage.load(Ordering::Relaxed) == STAGE_POLISHING, sent);
+            (done.text, sent)
+        };
+        const RAW: &str = "the Supabase notes are at https://cal.com/ege";
+        const CLEANED: &str = "THE SUPABASS NOTES ARE AT https://cal.com/ege";
+        assert_eq!(cfg.polish.clean, CleanMode::Always, "the default");
+        assert_eq!(take(&cfg, false), (CLEANED.to_string(), true));
+        cfg.polish.clean = CleanMode::Key;
+        assert_eq!(take(&cfg, false), (RAW.to_string(), false), "not marked: raw, never sent");
+        assert_eq!(take(&cfg, true), (CLEANED.to_string(), true), "marked: cleaned");
+        cfg.polish.clean = CleanMode::Off;
+        assert_eq!(take(&cfg, false), (RAW.to_string(), false));
+        assert_eq!(take(&cfg, true), (RAW.to_string(), false), "a mark means nothing when off");
+        // No backend: nothing is cleaned in any mode.
+        cfg.polish.backend.clear();
+        for mode in [CleanMode::Always, CleanMode::Key] {
+            cfg.polish.clean = mode;
+            assert_eq!(take(&cfg, true), (RAW.to_string(), false), "{mode:?}");
+        }
+        assert!(!crate::polish::clean_on_key(&cfg), "no backend: the clean key means nothing");
+        // Edit selection rewrites whatever the mode.
+        cfg.polish.backend = "custom".into();
+        cfg.polish.clean = CleanMode::Off;
+        let mut edit = TakeJob::from_cfg(&cfg, tone("clean-edit"), None, true);
+        edit.selection = Some("text".into());
+        assert!(!edit.clean);
+        assert!(edit.run_with(&stage, |_: &str, _: &Job| Ok("shorter".into())).is_ok());
+        assert!(seen.lock().unwrap().last().unwrap().1.starts_with("Instruction: shorter"));
+        // A file follows the mode as a take nobody marked.
+        cfg.polish.clean = CleanMode::Key;
+        assert!(FileJob::from_cfg(&cfg, tone("clean-file")).setup.backend.is_empty());
+        cfg.polish.clean = CleanMode::Always;
+        assert_eq!(FileJob::from_cfg(&cfg, tone("clean-file")).setup.backend, "custom");
     }
 
     fn job(path: PathBuf, engine: &str) -> FileJob {
