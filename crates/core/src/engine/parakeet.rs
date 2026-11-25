@@ -14,40 +14,10 @@
 //! AutoDownload and never NeedsDownload.
 
 use super::Missing;
-use super::{Job, ModelInfo, ModelStatus};
+use super::Job;
 use std::process::Command;
 
 const BIN: &str = "parakeet-mlx";
-
-/// (hf repo, label, detail). Sizes are the real `model.safetensors` weights,
-/// measured from the Hugging Face API, not guessed from the parameter count.
-const CATALOG: [(&str, &str, &str); 5] = [
-    (
-        "mlx-community/parakeet-tdt-0.6b-v3",
-        "tdt-0.6b-v3",
-        "~2.5 GB · 25 european languages · recommended",
-    ),
-    (
-        "mlx-community/parakeet-tdt-0.6b-v2",
-        "tdt-0.6b-v2",
-        "~2.5 GB · english · fastest at this accuracy",
-    ),
-    (
-        "mlx-community/parakeet-tdt_ctc-110m",
-        "tdt_ctc-110m",
-        "~460 MB · english · tiny and instant",
-    ),
-    (
-        "mlx-community/parakeet-tdt-1.1b",
-        "tdt-1.1b",
-        "~4.3 GB · multilingual · highest accuracy",
-    ),
-    (
-        "mlx-community/parakeet-rnnt-0.6b",
-        "rnnt-0.6b",
-        "~2.5 GB · english · rnnt decoder",
-    ),
-];
 
 pub fn available() -> Result<(), Missing> {
     if !(cfg!(target_os = "macos") && cfg!(target_arch = "aarch64")) {
@@ -62,22 +32,6 @@ pub fn available() -> Result<(), Missing> {
         return Err(Missing::new("Parakeet MLX also needs ffmpeg to read audio.").run("brew install ffmpeg"));
     }
     Ok(())
-}
-
-pub fn models() -> Vec<ModelInfo> {
-    CATALOG
-        .iter()
-        .map(|(id, label, detail)| ModelInfo {
-            id: id.to_string(),
-            label: label.to_string(),
-            detail: detail.to_string(),
-            status: if super::hf_cached(id) {
-                ModelStatus::Installed
-            } else {
-                ModelStatus::AutoDownload
-            },
-        })
-        .collect()
 }
 
 pub fn transcribe(job: &Job) -> Result<String, String> {

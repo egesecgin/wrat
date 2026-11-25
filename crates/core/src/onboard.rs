@@ -270,6 +270,19 @@ pub fn install_command(engine: &str) -> Option<(String, Vec<String>)> {
                 None
             }
         }
+        "parakeet" => {
+            if crate::engine::find_bin(&["parakeet-mlx"]).is_some() {
+                // Installed; what is left is ffmpeg, which it reads audio with.
+                crate::engine::find_bin(&["brew"]).map(|_| ("brew".into(), vec!["install".into(), "ffmpeg".into()]))
+            } else if crate::engine::find_bin(&["uv"]).is_some() {
+                Some(("uv".into(), vec!["tool".into(), "install".into(), "parakeet-mlx".into()]))
+            } else if crate::engine::find_bin(&["pipx"]).is_some() {
+                Some(("pipx".into(), vec!["install".into(), "parakeet-mlx".into()]))
+            } else {
+                None
+            }
+        }
+        "whispercpp" if crate::engine::WHISPER_LINKED => None,
         "whispercpp" => {
             if cfg!(target_os = "macos") && crate::engine::find_bin(&["brew"]).is_some() {
                 Some(("brew".into(), vec!["install".into(), "whisper-cpp".into()]))

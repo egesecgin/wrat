@@ -69,6 +69,8 @@ pub struct Config {
     pub desk: Desk,
     /// Looking for and installing new versions, see `Updates`.
     pub updates: Updates,
+    /// The native app's first-run setup was finished or skipped.
+    pub setup_done: bool,
     /// What this config looked like when it was last read or written. `save`
     /// writes only what differs from it, see there.
     #[serde(skip)]
