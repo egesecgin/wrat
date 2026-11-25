@@ -23,17 +23,27 @@ pub fn trim_log() {
     #[cfg(target_os = "macos")]
     {
         let Ok(path) = log_path() else { return };
-        let Ok(meta) = std::fs::metadata(&path) else { return };
+        let Ok(meta) = std::fs::metadata(&path) else {
+            return;
+        };
         if meta.len() <= 256 * 1024 {
             return;
         }
         if let Ok(bytes) = std::fs::read(&path) {
             let keep = &bytes[bytes.len().saturating_sub(64 * 1024)..];
-            let start = keep.iter().position(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
+            let start = keep
+                .iter()
+                .position(|b| *b == b'\n')
+                .map(|i| i + 1)
+                .unwrap_or(0);
             // In place, not write-then-rename: launchd holds this file open in
             // append mode and would keep writing to the renamed-away inode.
             use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new().write(true).truncate(true).open(&path) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(&path)
+            {
                 let _ = f.write_all(&keep[start..]);
             }
         }
@@ -103,7 +113,11 @@ pub fn install() -> Result<String, String> {
         // So give it a moment, and a few tries.
         let mut started = Err(String::new());
         for attempt in 0..8 {
-            std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 { 150 } else { 400 }));
+            std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 {
+                150
+            } else {
+                400
+            }));
             started = launchctl(&[
                 "bootstrap",
                 &format!("gui/{}", uid()),
@@ -133,7 +147,10 @@ pub fn install() -> Result<String, String> {
         }
         std::fs::write(&unit_path, unit).map_err(|e| e.to_string())?;
         run("systemctl", &["--user", "daemon-reload"])?;
-        run("systemctl", &["--user", "enable", "--now", "wrat-daemon.service"])?;
+        run(
+            "systemctl",
+            &["--user", "enable", "--now", "wrat-daemon.service"],
+        )?;
         Ok(format!(
             "daemon installed & started via systemd user unit ({})",
             unit_path.display()
@@ -170,7 +187,10 @@ pub fn uninstall() -> Result<String, String> {
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let _ = run("systemctl", &["--user", "disable", "--now", "wrat-daemon.service"]);
+        let _ = run(
+            "systemctl",
+            &["--user", "disable", "--now", "wrat-daemon.service"],
+        );
         let _ = std::fs::remove_file(systemd_unit_path()?);
         let _ = run("systemctl", &["--user", "daemon-reload"]);
         Ok("daemon stopped and systemd unit removed".into())
@@ -187,7 +207,10 @@ pub fn uninstall() -> Result<String, String> {
                 "/f",
             ],
         )?;
-        Ok("startup entry removed (running daemon exits on next reboot or kill it manually)".into())
+        Ok(
+            "startup entry removed (running daemon exits on next reboot or kill it manually)"
+                .into(),
+        )
     }
 }
 
@@ -237,9 +260,7 @@ pub fn is_installed() -> bool {
 /// always debuggable: `tail ~/Library/Application Support/wrat/daemon.log`.
 #[cfg(target_os = "macos")]
 fn log_path() -> Result<PathBuf, String> {
-    let dir = dirs::data_dir()
-        .ok_or("no data directory")?
-        .join("wrat");
+    let dir = dirs::data_dir().ok_or("no data directory")?.join("wrat");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("daemon.log"))
 }
@@ -247,7 +268,10 @@ fn log_path() -> Result<PathBuf, String> {
 #[cfg(target_os = "macos")]
 fn agent_plist_path() -> Result<PathBuf, String> {
     dirs::home_dir()
-        .map(|h| h.join("Library/LaunchAgents").join(format!("{MAC_LABEL}.plist")))
+        .map(|h| {
+            h.join("Library/LaunchAgents")
+                .join(format!("{MAC_LABEL}.plist"))
+        })
         .ok_or("no home directory".into())
 }
 

@@ -147,7 +147,8 @@ fn one_edit<T: PartialEq>(a: &[T], b: &[T]) -> bool {
     let (ra, rb) = (&a[same..], &b[same..]);
     if a.len() == b.len() {
         // Changed, or swapped with the next one.
-        ra[1..] == rb[1..] || (ra.len() >= 2 && ra[0] == rb[1] && ra[1] == rb[0] && ra[2..] == rb[2..])
+        ra[1..] == rb[1..]
+            || (ra.len() >= 2 && ra[0] == rb[1] && ra[1] == rb[0] && ra[2..] == rb[2..])
     } else {
         // One more letter in the longer.
         ra == &rb[1..]
@@ -161,7 +162,10 @@ fn typo_of<T: PartialEq + Copy>(term: &[T], word: &[T]) -> bool {
         return false;
     }
     let n = term.len();
-    one_edit(term, word) || [n - 1, n, n + 1].iter().any(|&k| k < word.len() && one_edit(term, &word[..k]))
+    one_edit(term, word)
+        || [n - 1, n, n + 1]
+            .iter()
+            .any(|&k| k < word.len() && one_edit(term, &word[..k]))
 }
 
 /// How well folded `word` matches folded `term`.
@@ -178,7 +182,11 @@ fn word_level(term: &str, word: &str) -> u8 {
         let (t, w): (Vec<char>, Vec<char>) = (term.chars().collect(), word.chars().collect());
         typo_of(&t, &w)
     };
-    if typo { TYPO } else { 0 }
+    if typo {
+        TYPO
+    } else {
+        0
+    }
 }
 
 // ── the query ───────────────────────────────────────────────────────────────
@@ -188,7 +196,10 @@ enum Term {
     Word(String),
     /// Words that must come in this order. `open`: the closing quote has not
     /// been typed, so the last word may still be growing.
-    Phrase { words: Vec<String>, open: bool },
+    Phrase {
+        words: Vec<String>,
+        open: bool,
+    },
 }
 
 /// What was typed into the search field, ready to match.
@@ -245,13 +256,22 @@ impl Query {
         let mut marks: Vec<Range<usize>> = Vec::new();
         for term in &self.terms {
             match term {
-                Term::Word(t) => marks.extend(found.iter().filter(|(_, w)| word_level(t, w) > 0).map(|(r, _)| r.clone())),
+                Term::Word(t) => marks.extend(
+                    found
+                        .iter()
+                        .filter(|(_, w)| word_level(t, w) > 0)
+                        .map(|(r, _)| r.clone()),
+                ),
                 Term::Phrase { words, open } => {
                     let k = words.len();
                     for start in 0..found.len().saturating_sub(k - 1) {
                         let fits = words.iter().enumerate().all(|(j, p)| {
                             let w = &found[start + j].1;
-                            if *open && j + 1 == k { w.starts_with(p.as_str()) } else { w == p }
+                            if *open && j + 1 == k {
+                                w.starts_with(p.as_str())
+                            } else {
+                                w == p
+                            }
                         });
                         if fits {
                             marks.push(found[start].0.start..found[start + k - 1].0.end);
@@ -420,14 +440,22 @@ impl Index {
         if many {
             self.sorted = (0..self.vocab.len() as u32).collect();
             let vocab = &self.vocab;
-            self.sorted.sort_unstable_by(|a, b| vocab[*a as usize].cmp(&vocab[*b as usize]));
+            self.sorted
+                .sort_unstable_by(|a, b| vocab[*a as usize].cmp(&vocab[*b as usize]));
             self.order = (0..self.docs.len() as u32).collect();
             let docs = &self.docs;
-            self.order.sort_by(|a, b| docs[*b as usize].timestamp.cmp(&docs[*a as usize].timestamp).then(b.cmp(a)));
+            self.order.sort_by(|a, b| {
+                docs[*b as usize]
+                    .timestamp
+                    .cmp(&docs[*a as usize].timestamp)
+                    .then(b.cmp(a))
+            });
         } else {
             for id in fresh as u32..self.vocab.len() as u32 {
                 let word = &self.vocab[id as usize];
-                let at = self.sorted.partition_point(|&o| self.vocab[o as usize] < *word);
+                let at = self
+                    .sorted
+                    .partition_point(|&o| self.vocab[o as usize] < *word);
                 self.sorted.insert(at, id);
             }
         }
@@ -461,7 +489,11 @@ impl Index {
             }
             seq.push(word);
         });
-        let doc = Doc { words: seq.into(), timestamp: entry.timestamp, file: entry.source_file().is_some() };
+        let doc = Doc {
+            words: seq.into(),
+            timestamp: entry.timestamp,
+            file: entry.source_file().is_some(),
+        };
         // Newest first; a take is nearly always the newest there is.
         let at = self.order.partition_point(|&o| {
             let other = self.docs[o as usize].timestamp;
@@ -496,8 +528,11 @@ impl Index {
 
     /// The ids of the words that start with `prefix`.
     fn starting(&self, prefix: &str) -> &[u32] {
-        let lo = self.sorted.partition_point(|&id| *self.vocab[id as usize] < *prefix);
-        let hi = lo + self.sorted[lo..].partition_point(|&id| self.vocab[id as usize].starts_with(prefix));
+        let lo = self
+            .sorted
+            .partition_point(|&id| *self.vocab[id as usize] < *prefix);
+        let hi = lo
+            + self.sorted[lo..].partition_point(|&id| self.vocab[id as usize].starts_with(prefix));
         &self.sorted[lo..hi]
     }
 
@@ -540,7 +575,14 @@ impl Index {
         // The ids each place in the phrase may be.
         let mut allowed: Vec<Vec<u32>> = Vec::with_capacity(k);
         for (j, p) in phrase.iter().enumerate() {
-            let mut ids = if open && j + 1 == k { self.starting(p).to_vec() } else { self.ids.get(p.as_str()).map(|&id| vec![id]).unwrap_or_default() };
+            let mut ids = if open && j + 1 == k {
+                self.starting(p).to_vec()
+            } else {
+                self.ids
+                    .get(p.as_str())
+                    .map(|&id| vec![id])
+                    .unwrap_or_default()
+            };
             ids.sort_unstable();
             if ids.is_empty() {
                 return;
@@ -548,11 +590,18 @@ impl Index {
             allowed.push(ids);
         }
         // Look only where the rarest of the exact words is.
-        let rarest = allowed.iter().filter(|ids| ids.len() == 1).map(|ids| ids[0]).min_by_key(|&id| self.postings[id as usize].len());
+        let rarest = allowed
+            .iter()
+            .filter(|ids| ids.len() == 1)
+            .map(|ids| ids[0])
+            .min_by_key(|&id| self.postings[id as usize].len());
         let candidates: Vec<u32> = match rarest {
             Some(id) => self.postings[id as usize].clone(),
             None => {
-                let mut all: Vec<u32> = allowed[k - 1].iter().flat_map(|&id| self.postings[id as usize].iter().copied()).collect();
+                let mut all: Vec<u32> = allowed[k - 1]
+                    .iter()
+                    .flat_map(|&id| self.postings[id as usize].iter().copied())
+                    .collect();
                 all.sort_unstable();
                 all.dedup();
                 all
@@ -560,7 +609,13 @@ impl Index {
         };
         for doc in candidates {
             let seq = &self.docs[doc as usize].words;
-            if seq.len() >= k && seq.windows(k).any(|win| win.iter().zip(&allowed).all(|(w, ids)| ids.binary_search(w).is_ok())) {
+            if seq.len() >= k
+                && seq.windows(k).any(|win| {
+                    win.iter()
+                        .zip(&allowed)
+                        .all(|(w, ids)| ids.binary_search(w).is_ok())
+                })
+            {
                 levels[doc as usize] = START;
             }
         }
@@ -580,7 +635,10 @@ impl Index {
         };
         if query.terms.is_empty() {
             let ids: Vec<u32> = self.order.iter().copied().filter(|&id| keep(id)).collect();
-            return Hits { exact: ids.len(), ids };
+            return Hits {
+                exact: ids.len(),
+                ids,
+            };
         }
         let n = self.docs.len();
         let mut all = vec![u8::MAX; n];
@@ -693,10 +751,14 @@ pub fn local(timestamp: u64) -> Local {
 pub fn day_start(timestamp: u64, days_back: u64) -> u64 {
     let l = local(timestamp);
     let into = u64::from(l.hour * 3600 + l.minute * 60 + l.second);
-    timestamp.saturating_sub(into).saturating_sub(days_back * 86_400)
+    timestamp
+        .saturating_sub(into)
+        .saturating_sub(days_back * 86_400)
 }
 
-const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /// "Today 14:32", "Yesterday 09:05", "Mon 17 Nov 14:32", "3 Mar 2025 08:10".
@@ -709,15 +771,28 @@ pub fn date_time(timestamp: u64, now: u64) -> String {
     } else if day(timestamp) == day_start(now, 1) {
         format!("Yesterday {clock}")
     } else if at.year == today.year {
-        format!("{} {} {} {clock}", WEEKDAYS[at.weekday as usize % 7], at.day, MONTHS[(at.month as usize + 11) % 12])
+        format!(
+            "{} {} {} {clock}",
+            WEEKDAYS[at.weekday as usize % 7],
+            at.day,
+            MONTHS[(at.month as usize + 11) % 12]
+        )
     } else {
-        format!("{} {} {} {clock}", at.day, MONTHS[(at.month as usize + 11) % 12], at.year)
+        format!(
+            "{} {} {} {clock}",
+            at.day,
+            MONTHS[(at.month as usize + 11) % 12],
+            at.year
+        )
     }
 }
 
 /// Seconds since 1970, now.
 pub fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -725,12 +800,24 @@ mod tests {
     use super::*;
 
     fn entry(text: &str, timestamp: u64) -> Entry {
-        Entry { text: text.into(), timestamp, engine: "parakeet".into(), model: String::new(), audio: None }
+        Entry {
+            text: text.into(),
+            timestamp,
+            engine: "parakeet".into(),
+            model: String::new(),
+            audio: None,
+        }
     }
 
     /// Texts oldest first, a minute apart; ids are their places.
     fn index(texts: &[&str]) -> Index {
-        Index::build(texts.iter().enumerate().map(|(i, t)| entry(t, 1_700_000_000 + i as u64 * 60)).collect())
+        Index::build(
+            texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| entry(t, 1_700_000_000 + i as u64 * 60))
+                .collect(),
+        )
     }
 
     fn find(index: &Index, typed: &str) -> Vec<u32> {
@@ -740,15 +827,25 @@ mod tests {
     #[test]
     fn folding_drops_case_and_accents() {
         assert_eq!(fold("Café CRÈME Ünïcödé"), "cafe creme unicode");
-        assert_eq!(fold("Straße Æsir Øre İstanbul ışık şğç"), "strasse aesir ore istanbul isik sgc");
+        assert_eq!(
+            fold("Straße Æsir Øre İstanbul ışık şğç"),
+            "strasse aesir ore istanbul isik sgc"
+        );
         // Accents written as separate marks.
         assert_eq!(folded_words("Cafe\u{301} na\u{308}ive"), ["cafe", "naive"]);
-        assert_eq!(folded_words("don't, l’heure; e-mail 3.5"), ["dont", "lheure", "e", "mail", "3", "5"]);
+        assert_eq!(
+            folded_words("don't, l’heure; e-mail 3.5"),
+            ["dont", "lheure", "e", "mail", "3", "5"]
+        );
     }
 
     #[test]
     fn case_and_accents_never_matter() {
-        let ix = index(&["The CAFÉ on the corner", "nothing here", "Señor Müller called"]);
+        let ix = index(&[
+            "The CAFÉ on the corner",
+            "nothing here",
+            "Señor Müller called",
+        ]);
         assert_eq!(find(&ix, "cafe"), [0]);
         assert_eq!(find(&ix, "Café"), [0]);
         assert_eq!(find(&ix, "café"), [0]);
@@ -758,7 +855,11 @@ mod tests {
 
     #[test]
     fn every_word_must_match_in_any_order() {
-        let ix = index(&["budget for the meeting", "meeting about lunch", "the budget is late"]);
+        let ix = index(&[
+            "budget for the meeting",
+            "meeting about lunch",
+            "the budget is late",
+        ]);
         assert_eq!(find(&ix, "meeting budget"), [0]);
         assert_eq!(find(&ix, "budget meeting"), [0]);
         assert_eq!(find(&ix, "budget"), [2, 0]);
@@ -768,15 +869,31 @@ mod tests {
     #[test]
     fn words_match_the_start_of_words_and_inside_from_three_letters() {
         let ix = index(&["a notebook", "the books", "bo diddley"]);
-        assert_eq!(find(&ix, "book"), [1, 0], "the start of a word first, then inside one");
+        assert_eq!(
+            find(&ix, "book"),
+            [1, 0],
+            "the start of a word first, then inside one"
+        );
         assert_eq!(find(&ix, "bo"), [2, 1], "two letters only match the start");
     }
 
     #[test]
     fn quoted_phrases_match_those_words_in_that_order() {
-        let ix = index(&["send the report to Anna", "the report, send it to Anna", "send the reports"]);
-        assert_eq!(find(&ix, "\"send the report\""), [0], "whole words once the quote is closed");
-        assert_eq!(find(&ix, "\"send the report"), [2, 0], "still typing: the last word may grow");
+        let ix = index(&[
+            "send the report to Anna",
+            "the report, send it to Anna",
+            "send the reports",
+        ]);
+        assert_eq!(
+            find(&ix, "\"send the report\""),
+            [0],
+            "whole words once the quote is closed"
+        );
+        assert_eq!(
+            find(&ix, "\"send the report"),
+            [2, 0],
+            "still typing: the last word may grow"
+        );
         assert_eq!(find(&ix, "\"send report\""), Vec::<u32>::new());
         assert_eq!(find(&ix, "anna \"the report\""), [1, 0]);
         // Punctuation between the words is no matter.
@@ -785,7 +902,12 @@ mod tests {
 
     #[test]
     fn a_typo_in_a_long_word_still_finds_it_after_the_exact_matches() {
-        let ix = index(&["the meeting is at three", "meetings all day", "a quick note", "mediating"]);
+        let ix = index(&[
+            "the meeting is at three",
+            "meetings all day",
+            "a quick note",
+            "mediating",
+        ]);
         // Letter swapped, missing, extra, changed.
         assert_eq!(find(&ix, "meetign"), [1, 0]);
         assert_eq!(find(&ix, "meting"), [1, 0]);
@@ -805,7 +927,11 @@ mod tests {
     #[test]
     fn exact_matches_come_first_then_the_newest() {
         // Oldest first: 0 is an exact match, 1 a typo, 2 an exact match.
-        let ix = index(&["planning the budget", "plannign it later", "the planning is done"]);
+        let ix = index(&[
+            "planning the budget",
+            "plannign it later",
+            "the planning is done",
+        ]);
         let hits = ix.search(&Query::parse("planning"), &Filter::default());
         assert_eq!(hits.ids, [2, 0, 1]);
         assert_eq!(hits.exact, 2);
@@ -829,13 +955,26 @@ mod tests {
         from_file.audio = Some("/Users/x/Movies/talk.mp4".into());
         let ix = Index::build(vec![from_file, entry("notes spoken later", 1_700_100_000)]);
         let q = Query::parse("notes");
-        let spoken = Filter { origin: Some(Origin::Spoken), ..Filter::default() };
-        let files = Filter { origin: Some(Origin::File), ..Filter::default() };
-        let recent = Filter { since: Some(1_700_050_000), ..Filter::default() };
+        let spoken = Filter {
+            origin: Some(Origin::Spoken),
+            ..Filter::default()
+        };
+        let files = Filter {
+            origin: Some(Origin::File),
+            ..Filter::default()
+        };
+        let recent = Filter {
+            since: Some(1_700_050_000),
+            ..Filter::default()
+        };
         assert_eq!(ix.search(&q, &spoken).ids, [1]);
         assert_eq!(ix.search(&q, &files).ids, [0]);
         assert_eq!(ix.search(&q, &recent).ids, [1]);
-        assert_eq!(ix.search(&Query::parse(""), &Filter::default()).ids, [1, 0], "no words: everything, newest first");
+        assert_eq!(
+            ix.search(&Query::parse(""), &Filter::default()).ids,
+            [1, 0],
+            "no words: everything, newest first"
+        );
     }
 
     #[test]
@@ -846,7 +985,10 @@ mod tests {
         assert_eq!(find(&ix, "zebra"), [2, 1]);
         assert_eq!(find(&ix, "zeb"), [2, 1]);
         assert_eq!(find(&ix, "zebar"), [2, 1]);
-        assert_eq!(ix.newest().next().map(|e| e.text.as_str()), Some("another zebra"));
+        assert_eq!(
+            ix.newest().next().map(|e| e.text.as_str()),
+            Some("another zebra")
+        );
     }
 
     #[test]
@@ -855,27 +997,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("history.jsonl");
-        let line = |text: &str, t: u64| format!("{}\n", serde_json::to_string(&entry(text, t)).unwrap());
+        let line =
+            |text: &str, t: u64| format!("{}\n", serde_json::to_string(&entry(text, t)).unwrap());
         std::fs::write(&path, line("alpha one", 1) + &line("beta two", 2)).unwrap();
         let mut ix = Index::new();
         assert!(ix.refresh_from(&path));
         assert_eq!(ix.len(), 2);
         assert!(!ix.refresh_from(&path), "nothing new: nothing to do");
         // A take lands, and half of the next line is still being written.
-        let mut f = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
         use std::io::Write;
         write!(f, "{}{{\"text\": \"half", line("gamma three", 3)).unwrap();
         drop(f);
         assert!(ix.refresh_from(&path));
         assert_eq!(ix.len(), 3);
-        assert_eq!(ix.search(&Query::parse("gamma"), &Filter::default()).ids, [2]);
+        assert_eq!(
+            ix.search(&Query::parse("gamma"), &Filter::default()).ids,
+            [2]
+        );
         // A delete writes a new, shorter file in its place.
         let tmp = dir.join("new.jsonl");
         std::fs::write(&tmp, line("beta two", 2)).unwrap();
         std::fs::rename(&tmp, &path).unwrap();
         assert!(ix.refresh_from(&path));
         assert_eq!(ix.len(), 1);
-        assert!(ix.search(&Query::parse("alpha"), &Filter::default()).ids.is_empty());
+        assert!(ix
+            .search(&Query::parse("alpha"), &Filter::default())
+            .ids
+            .is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -883,13 +1035,94 @@ mod tests {
     /// minutes apart, from a fixed seed.
     pub fn generated(n: usize) -> Vec<Entry> {
         const WORDS: &[&str] = &[
-            "the", "a", "and", "to", "of", "we", "I", "you", "it", "is", "that", "for", "on", "with", "this", "be", "can", "should", "need",
-            "meeting", "budget", "release", "Thursday", "Tuesday", "morning", "afternoon", "report", "slides", "contract", "client", "email",
-            "Anna", "Ben", "Chloé", "Zoë", "Müller", "café", "naïve", "résumé", "deadline", "project", "audio", "capsule", "display", "window",
-            "shortcut", "history", "search", "keyboard", "microphone", "recording", "transcript", "engine", "model", "settings", "theme",
-            "remember", "tomorrow", "yesterday", "quickly", "please", "maybe", "actually", "important", "question", "answer", "notes",
-            "groceries", "milk", "bread", "coffee", "dentist", "appointment", "flight", "hotel", "invoice", "payment", "review", "draft",
-            "international", "configuration", "performance", "benchmark", "refactor", "database", "interface", "experience", "everything",
+            "the",
+            "a",
+            "and",
+            "to",
+            "of",
+            "we",
+            "I",
+            "you",
+            "it",
+            "is",
+            "that",
+            "for",
+            "on",
+            "with",
+            "this",
+            "be",
+            "can",
+            "should",
+            "need",
+            "meeting",
+            "budget",
+            "release",
+            "Thursday",
+            "Tuesday",
+            "morning",
+            "afternoon",
+            "report",
+            "slides",
+            "contract",
+            "client",
+            "email",
+            "Anna",
+            "Ben",
+            "Chloé",
+            "Zoë",
+            "Müller",
+            "café",
+            "naïve",
+            "résumé",
+            "deadline",
+            "project",
+            "audio",
+            "capsule",
+            "display",
+            "window",
+            "shortcut",
+            "history",
+            "search",
+            "keyboard",
+            "microphone",
+            "recording",
+            "transcript",
+            "engine",
+            "model",
+            "settings",
+            "theme",
+            "remember",
+            "tomorrow",
+            "yesterday",
+            "quickly",
+            "please",
+            "maybe",
+            "actually",
+            "important",
+            "question",
+            "answer",
+            "notes",
+            "groceries",
+            "milk",
+            "bread",
+            "coffee",
+            "dentist",
+            "appointment",
+            "flight",
+            "hotel",
+            "invoice",
+            "payment",
+            "review",
+            "draft",
+            "international",
+            "configuration",
+            "performance",
+            "benchmark",
+            "refactor",
+            "database",
+            "interface",
+            "experience",
+            "everything",
         ];
         let mut seed: u64 = 0x2545_F491_4F6C_DD1D;
         let mut next = move || {
@@ -929,21 +1162,53 @@ mod tests {
     #[test]
     #[ignore]
     fn search_speed() {
-        let n: usize = std::env::var("WRAT_BENCH_ENTRIES").ok().and_then(|v| v.parse().ok()).unwrap_or(50_000);
+        let n: usize = std::env::var("WRAT_BENCH_ENTRIES")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(50_000);
         let entries = generated(n);
         let dir = std::env::temp_dir().join(format!("wrat-search-bench-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("history.jsonl");
-        let body: String = entries.iter().map(|e| serde_json::to_string(e).unwrap() + "\n").collect();
+        let body: String = entries
+            .iter()
+            .map(|e| serde_json::to_string(e).unwrap() + "\n")
+            .collect();
         std::fs::write(&path, &body).unwrap();
         let started = std::time::Instant::now();
         let mut ix = Index::new();
         ix.refresh_from(&path);
         let build = started.elapsed();
-        println!("{n} entries, {:.1} MB, {} distinct words: read and indexed in {:.0} ms", body.len() as f64 / 1e6, ix.words(), build.as_secs_f64() * 1000.0);
+        println!(
+            "{n} entries, {:.1} MB, {} distinct words: read and indexed in {:.0} ms",
+            body.len() as f64 / 1e6,
+            ix.words(),
+            build.as_secs_f64() * 1000.0
+        );
         let all = Filter::default();
-        let week = Filter { since: Some(1_600_000_000 + n as u64 * 300 - 7 * 86_400), ..Filter::default() };
-        for typed in ["m", "me", "mee", "meet", "meeti", "meeting", "meeting bud", "meeting budget", "budget meeting thursday", "\"the budget\"", "\"budget for", "meetign", "internatinal", "cafe", "zzzz", "the", "a"] {
+        let week = Filter {
+            since: Some(1_600_000_000 + n as u64 * 300 - 7 * 86_400),
+            ..Filter::default()
+        };
+        for typed in [
+            "m",
+            "me",
+            "mee",
+            "meet",
+            "meeti",
+            "meeting",
+            "meeting bud",
+            "meeting budget",
+            "budget meeting thursday",
+            "\"the budget\"",
+            "\"budget for",
+            "meetign",
+            "internatinal",
+            "cafe",
+            "zzzz",
+            "the",
+            "a",
+        ] {
             let q = Query::parse(typed);
             let runs = 30;
             let mut took: Vec<f64> = (0..runs)
@@ -959,8 +1224,14 @@ mod tests {
             println!("{typed:>26}: median {:.3} ms, worst {:.3} ms, {} hits ({} exact), {filtered} in the last week", took[runs / 2], took[runs - 1], hits.ids.len(), hits.exact);
         }
         let t = std::time::Instant::now();
-        ix.push(entry("one more take about the budget", 1_600_000_000 + n as u64 * 300 + 60));
-        println!("adding one entry: {:.3} ms", t.elapsed().as_secs_f64() * 1000.0);
+        ix.push(entry(
+            "one more take about the budget",
+            1_600_000_000 + n as u64 * 300 + 60,
+        ));
+        println!(
+            "adding one entry: {:.3} ms",
+            t.elapsed().as_secs_f64() * 1000.0
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -989,6 +1260,9 @@ mod tests {
         assert_eq!(local(midnight + 86_400 * 7).weekday, m.weekday);
         assert!(date_time(t, t + 60).starts_with("Today "));
         assert!(date_time(midnight - 60, t).starts_with("Yesterday "));
-        assert_eq!(date_time(t, t + 400 * 86_400), format!("{} Nov 2025 {:02}:{:02}", l.day, l.hour, l.minute));
+        assert_eq!(
+            date_time(t, t + 400 * 86_400),
+            format!("{} Nov 2025 {:02}:{:02}", l.day, l.hour, l.minute)
+        );
     }
 }

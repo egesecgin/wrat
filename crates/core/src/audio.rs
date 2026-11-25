@@ -118,7 +118,10 @@ fn is_loopback_name(name: &str) -> bool {
 
 /// First installed loopback-ish *input*, if any.
 pub fn find_loopback() -> Option<String> {
-    list_devices().ok()?.into_iter().find(|d| is_loopback_name(d))
+    list_devices()
+        .ok()?
+        .into_iter()
+        .find(|d| is_loopback_name(d))
 }
 
 /// cpal 0.17 deprecates `Device::name()` in favour of `description()`, but a
@@ -179,7 +182,9 @@ pub fn resolve_system(explicit: Option<&str>) -> Result<SystemInput, String> {
         devices.and_then(|mut it| it.find(|d| device_name(d).as_deref() == Some(name)))
     };
     let all = || -> Option<Box<dyn Iterator<Item = cpal::Device>>> {
-        host.devices().ok().map(|d| Box::new(d) as Box<dyn Iterator<Item = cpal::Device>>)
+        host.devices()
+            .ok()
+            .map(|d| Box::new(d) as Box<dyn Iterator<Item = cpal::Device>>)
     };
     if let Some(name) = explicit {
         if let Some(found) = named(name, all()) {
@@ -190,7 +195,10 @@ pub fn resolve_system(explicit: Option<&str>) -> Result<SystemInput, String> {
     if let Some(out) = &output {
         let name = device_name(out).unwrap_or_default();
         if out.supports_input() && is_loopback_name(&name) {
-            return Ok(SystemInput::Device(out.clone(), format!("{name} (loopback)")));
+            return Ok(SystemInput::Device(
+                out.clone(),
+                format!("{name} (loopback)"),
+            ));
         }
     }
 
@@ -234,20 +242,48 @@ fn linux_monitor_command() -> Option<Vec<String>> {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     if crate::engine::find_bin(&["parec"]).is_some() {
         return Some(v(&[
-            "parec", "-d", "@DEFAULT_MONITOR@", "--raw", "--format=float32le", "--rate=16000",
-            "--channels=1", "--latency-msec=50",
+            "parec",
+            "-d",
+            "@DEFAULT_MONITOR@",
+            "--raw",
+            "--format=float32le",
+            "--rate=16000",
+            "--channels=1",
+            "--latency-msec=50",
         ]));
     }
     if crate::engine::find_bin(&["pw-cat"]).is_some() {
         return Some(v(&[
-            "pw-cat", "--record", "--raw", "-P", "{ stream.capture.sink=true }", "--rate", "16000",
-            "--channels", "1", "--format", "f32", "-",
+            "pw-cat",
+            "--record",
+            "--raw",
+            "-P",
+            "{ stream.capture.sink=true }",
+            "--rate",
+            "16000",
+            "--channels",
+            "1",
+            "--format",
+            "f32",
+            "-",
         ]));
     }
     if crate::engine::find_bin(&["ffmpeg"]).is_some() {
         return Some(v(&[
-            "ffmpeg", "-loglevel", "quiet", "-f", "pulse", "-i", "@DEFAULT_MONITOR@", "-ac", "1",
-            "-ar", "16000", "-f", "f32le", "-",
+            "ffmpeg",
+            "-loglevel",
+            "quiet",
+            "-f",
+            "pulse",
+            "-i",
+            "@DEFAULT_MONITOR@",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "f32le",
+            "-",
         ]));
     }
     None
@@ -372,18 +408,26 @@ struct Feeder {
 
 impl Feeder {
     fn new(shared: Arc<Shared>, track: usize, rate: u32) -> Feeder {
-        Feeder { shared, track, resampler: Resampler::new(rate) }
+        Feeder {
+            shared,
+            track,
+            resampler: Resampler::new(rate),
+        }
     }
 
     fn push(&mut self, samples: impl Iterator<Item = f32>) {
         let shared = self.shared.clone();
         let track = &shared.tracks[self.track];
         let is_system = shared.system_track == Some(self.track);
-        let Ok(mut viz) = track.viz.lock() else { return };
+        let Ok(mut viz) = track.viz.lock() else {
+            return;
+        };
         let mut peak = 0.0f32;
         let mut heard = false;
         if self.track == 0 {
-            let Ok(mut writer) = shared.writer.lock() else { return };
+            let Ok(mut writer) = shared.writer.lock() else {
+                return;
+            };
             let mixing = shared.mixing.load(Ordering::Relaxed);
             let mut written = 0u64;
             for mono in samples {
@@ -506,7 +550,12 @@ where
 }
 
 /// Pump f32le mono 16 kHz from `pipe` into a track until EOF or `stop`.
-fn pump(mut pipe: impl Read + Send + 'static, shared: Arc<Shared>, track: usize, stop: Arc<AtomicBool>) {
+fn pump(
+    mut pipe: impl Read + Send + 'static,
+    shared: Arc<Shared>,
+    track: usize,
+    stop: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
         let mut feeder = Feeder::new(shared.clone(), track, RECORD_RATE);
         let mut buf = [0u8; 4096];
@@ -564,7 +613,10 @@ fn start_system(
     track: usize,
     stop: Arc<AtomicBool>,
 ) -> Result<SystemRunning, String> {
-    let mut running = SystemRunning { rate: RECORD_RATE, ..Default::default() };
+    let mut running = SystemRunning {
+        rate: RECORD_RATE,
+        ..Default::default()
+    };
     match input {
         SystemInput::Device(device, label) => {
             let (stream, rate) = open_stream(&device, shared, track)?;
@@ -580,7 +632,10 @@ fn start_system(
                 .stderr(std::process::Stdio::null())
                 .spawn()
                 .map_err(|e| format!("could not run {}: {e}", cmd[0]))?;
-            let out = child.stdout.take().ok_or("no stdout from the capture command")?;
+            let out = child
+                .stdout
+                .take()
+                .ok_or("no stdout from the capture command")?;
             pump(out, shared, track, stop);
             running.child = Some(child);
             running.label = format!("{} (monitor)", cmd[0]);
@@ -663,9 +718,13 @@ impl Capture {
         // The mic keeps its fall back to the default input: a device unplugged
         // since the config was written should not stop a recording.
         let chosen = preferred.and_then(|name| {
-            host.input_devices().ok().and_then(|mut it| it.find(|d| device_name(d).as_deref() == Some(name)))
+            host.input_devices()
+                .ok()
+                .and_then(|mut it| it.find(|d| device_name(d).as_deref() == Some(name)))
         });
-        let device = chosen.or_else(|| host.default_input_device()).ok_or("no input device available")?;
+        let device = chosen
+            .or_else(|| host.default_input_device())
+            .ok_or("no input device available")?;
         let (stream, rate) = open_stream(&device, shared.clone(), 0)?;
         capture.streams.push(stream);
         capture.rates[0] = rate;
@@ -674,7 +733,10 @@ impl Capture {
         // Recording from another microphone than the one chosen is worth a
         // word: otherwise it looks as if the choice did nothing.
         if let Some(name) = preferred.filter(|name| *name != capture.device_name) {
-            capture.warning = Some(format!("{name} is not connected, recording from {}", capture.device_name));
+            capture.warning = Some(format!(
+                "{name} is not connected, recording from {}",
+                capture.device_name
+            ));
         }
 
         // Best effort: the mic is already running, and throwing away a working
@@ -705,8 +767,14 @@ impl Capture {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let spec = hound::WavSpec { channels: 1, sample_rate: RECORD_RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-        let writer = hound::WavWriter::create(path, spec).map_err(|e| format!("could not create the recording file: {e}"))?;
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: RECORD_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let writer = hound::WavWriter::create(path, spec)
+            .map_err(|e| format!("could not create the recording file: {e}"))?;
         let shared = Arc::new(Shared {
             tracks: [Track::new(), Track::new()],
             writer: Mutex::new(Some(writer)),
@@ -888,7 +956,10 @@ pub fn check_system(seconds: u32) -> Result<(), String> {
         }
         loudest = loudest.max(peak);
         let bars = "#".repeat((peak * 40.0) as usize);
-        println!("{second:>3}s  {:<8} {bars}", format!("{:?}", cap.system_state()).to_lowercase());
+        println!(
+            "{second:>3}s  {:<8} {bars}",
+            format!("{:?}", cap.system_state()).to_lowercase()
+        );
     }
     let state = cap.system_state();
     let error = cap.error();
@@ -897,7 +968,9 @@ pub fn check_system(seconds: u32) -> Result<(), String> {
     println!();
     match (state, error) {
         (_, Some(e)) => println!("problem: {e}"),
-        (SystemState::Live, _) => println!("working: heard audio, peak level {:.0}%.", loudest * 100.0),
+        (SystemState::Live, _) => {
+            println!("working: heard audio, peak level {:.0}%.", loudest * 100.0)
+        }
         (SystemState::Waiting, _) if cfg!(target_os = "macos") => {
             println!("still waiting: macOS is asking for permission, click Allow for Wrat Audio, then run this again.")
         }
@@ -917,7 +990,9 @@ pub fn check_system(seconds: u32) -> Result<(), String> {
 pub fn lift_quiet_take(path: &Path) {
     const TARGET: f32 = 0.7;
     const MAX_GAIN: f32 = 12.0;
-    let Ok(mut reader) = hound::WavReader::open(path) else { return };
+    let Ok(mut reader) = hound::WavReader::open(path) else {
+        return;
+    };
     let spec = reader.spec();
     let samples: Vec<i16> = reader.samples::<i16>().filter_map(Result::ok).collect();
     drop(reader);
@@ -927,7 +1002,9 @@ pub fn lift_quiet_take(path: &Path) {
         return;
     }
     let gain = (TARGET / peak).min(MAX_GAIN);
-    let Ok(mut writer) = hound::WavWriter::create(path, spec) else { return };
+    let Ok(mut writer) = hound::WavWriter::create(path, spec) else {
+        return;
+    };
     for s in samples {
         let _ = writer.write_sample((s as f32 * gain).clamp(-32768.0, 32767.0) as i16);
     }
@@ -947,7 +1024,12 @@ mod tests {
         let voice: Vec<f32> = (0..1600).map(|i| (i as f32 * 0.07).sin() * 0.4).collect();
         let cap = Capture::stand_in(&path, voice.clone()).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
-        assert!(cap.seconds() > 0.1 && cap.level() > 0.1, "{} s at {}", cap.seconds(), cap.level());
+        assert!(
+            cap.seconds() > 0.1 && cap.level() > 0.1,
+            "{} s at {}",
+            cap.seconds(),
+            cap.level()
+        );
         assert_eq!(cap.labels, ["mic"]);
         let (wav, seconds) = cap.finish().unwrap();
         let r = hound::WavReader::open(&wav).unwrap();
@@ -962,10 +1044,20 @@ mod tests {
     fn quiet_takes_get_lifted_and_loud_ones_left_alone() {
         let path = std::env::temp_dir().join(format!("wrat-lift-{}.wav", std::process::id()));
         let peak_after = |amp: f32| {
-            write_wav(&path, &(0..8000).map(|i| (i as f32 * 0.1).sin() * amp).collect::<Vec<_>>()).unwrap();
+            write_wav(
+                &path,
+                &(0..8000)
+                    .map(|i| (i as f32 * 0.1).sin() * amp)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
             lift_quiet_take(&path);
             let mut r = hound::WavReader::open(&path).unwrap();
-            r.samples::<i16>().map(|s| s.unwrap().unsigned_abs()).max().unwrap() as f32 / 32767.0
+            r.samples::<i16>()
+                .map(|s| s.unwrap().unsigned_abs())
+                .max()
+                .unwrap() as f32
+                / 32767.0
         };
         assert!((peak_after(0.1) - 0.7).abs() < 0.02);
         assert!((peak_after(0.9) - 0.9).abs() < 0.02);
@@ -994,7 +1086,11 @@ mod tests {
         let (out, seconds) = cap.finish().unwrap();
         assert!(seconds > 0.5, "only {seconds}s recorded");
         let mut reader = hound::WavReader::open(&out).unwrap();
-        let peak = reader.samples::<i16>().map(|s| s.unwrap().unsigned_abs()).max().unwrap();
+        let peak = reader
+            .samples::<i16>()
+            .map(|s| s.unwrap().unsigned_abs())
+            .max()
+            .unwrap();
         assert!(peak > 500, "the file is silent (peak {peak})");
         let _ = std::fs::remove_file(&out);
 
@@ -1008,11 +1104,21 @@ mod tests {
             assert_eq!(cap.labels, vec!["mic", "system"]);
             std::thread::sleep(std::time::Duration::from_millis(1200));
             assert_eq!(cap.system_state(), SystemState::Live);
-            assert!(cap.shared.tracks[1].level() > 0.01, "the system graph got nothing");
+            assert!(
+                cap.shared.tracks[1].level() > 0.01,
+                "the system graph got nothing"
+            );
             let (out, _) = cap.finish().unwrap();
             let mut reader = hound::WavReader::open(&out).unwrap();
-            let peak = reader.samples::<i16>().map(|s| s.unwrap().unsigned_abs()).max().unwrap();
-            assert!(peak > 300, "system audio didn't reach the mix (peak {peak})");
+            let peak = reader
+                .samples::<i16>()
+                .map(|s| s.unwrap().unsigned_abs())
+                .max()
+                .unwrap();
+            assert!(
+                peak > 300,
+                "system audio didn't reach the mix (peak {peak})"
+            );
             let _ = std::fs::remove_file(out);
         }
         std::env::remove_var("WRAT_SYSTEM_CMD");
@@ -1026,7 +1132,10 @@ mod tests {
             for i in 0..rate * 2 {
                 r.push((i as f32 * 0.01).sin(), |_| n += 1);
             }
-            assert!(n.abs_diff(RECORD_RATE * 2) <= 2, "{rate} Hz gave {n} samples");
+            assert!(
+                n.abs_diff(RECORD_RATE * 2) <= 2,
+                "{rate} Hz gave {n} samples"
+            );
         }
     }
 }

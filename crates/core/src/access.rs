@@ -57,10 +57,13 @@ pub(crate) mod mac {
     }
 
     pub fn microphone() -> State {
-        let Some(class) = objc2::runtime::AnyClass::get(c"AVCaptureDevice") else { return State::NotAsked };
+        let Some(class) = objc2::runtime::AnyClass::get(c"AVCaptureDevice") else {
+            return State::NotAsked;
+        };
         // AVMediaTypeAudio.
         let audio = objc2_foundation::NSString::from_str("soun");
-        let status: isize = unsafe { objc2::msg_send![class, authorizationStatusForMediaType: &*audio] };
+        let status: isize =
+            unsafe { objc2::msg_send![class, authorizationStatusForMediaType: &*audio] };
         match status {
             3 => State::Allowed,
             0 => State::NotAsked,
@@ -115,7 +118,9 @@ pub fn reduce_motion() -> bool {
     {
         use objc2::msg_send;
         use objc2::runtime::{AnyClass, AnyObject, Bool};
-        let Some(class) = AnyClass::get(c"NSWorkspace") else { return false };
+        let Some(class) = AnyClass::get(c"NSWorkspace") else {
+            return false;
+        };
         unsafe {
             let workspace: *mut AnyObject = msg_send![class, sharedWorkspace];
             if workspace.is_null() {
@@ -143,8 +148,14 @@ pub fn ask_accessibility() -> bool {
 /// it (and list this app under that permission). Returns at once.
 fn touch(source: &'static str, hold: std::time::Duration) {
     std::thread::spawn(move || {
-        let path = std::env::temp_dir().join(format!("wrat-access-{}-{source}.wav", std::process::id()));
-        if let Ok(capture) = crate::audio::Capture::start_with(None, &path, crate::audio::Source::from_name(source), None) {
+        let path =
+            std::env::temp_dir().join(format!("wrat-access-{}-{source}.wav", std::process::id()));
+        if let Ok(capture) = crate::audio::Capture::start_with(
+            None,
+            &path,
+            crate::audio::Source::from_name(source),
+            None,
+        ) {
             std::thread::sleep(hold);
             drop(capture);
         }
@@ -171,7 +182,9 @@ pub fn open_pane(pane: Pane) {
         };
         let _ = crate::child::spawn_detached(
             std::process::Command::new("open")
-                .arg(format!("x-apple.systempreferences:com.apple.preference.security?{anchor}"))
+                .arg(format!(
+                    "x-apple.systempreferences:com.apple.preference.security?{anchor}"
+                ))
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null()),
         );

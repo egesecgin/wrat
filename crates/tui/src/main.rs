@@ -7,12 +7,12 @@ mod update_cmd;
 // style path in the UI keeps reading the way it always has.
 #[cfg(not(target_os = "macos"))]
 pub(crate) use wrat_core::desktop_entry;
+pub(crate) use wrat_core::{
+    audio, clipboard, config, daemon, dsp, engine, history, media, onboard, paste, polish, scene,
+    service,
+};
 #[cfg(target_os = "macos")]
 pub(crate) use wrat_core::{macapp, systap};
-pub(crate) use wrat_core::{
-    audio, clipboard, config, daemon, dsp, engine, history, media, onboard, paste, polish,
-    scene, service,
-};
 
 use std::process::exit;
 
@@ -150,7 +150,9 @@ fn main() {
                     "install" => service::install(),
                     "uninstall" => service::uninstall(),
                     "restart" => service::restart(),
-                    other => Err(format!("unknown service action '{other}' (install|uninstall|restart)")),
+                    other => Err(format!(
+                        "unknown service action '{other}' (install|uninstall|restart)"
+                    )),
                 };
                 match result {
                     Ok(msg) => println!("{msg}"),
@@ -163,10 +165,10 @@ fn main() {
             }
             "app" => {
                 let action = args.next().unwrap_or_default();
-                #[cfg(target_os = "macos")]
-                use macapp as target;
                 #[cfg(not(target_os = "macos"))]
                 use desktop_entry as target;
+                #[cfg(target_os = "macos")]
+                use macapp as target;
                 let result = match action.as_str() {
                     "install" => target::install(),
                     "uninstall" => target::uninstall(),
@@ -201,7 +203,8 @@ fn main() {
     }
 
     let mut cfg = config::Config::load();
-    let overridden = engine_o.is_some() || model_o.is_some() || device_o.is_some() || lang_o.is_some();
+    let overridden =
+        engine_o.is_some() || model_o.is_some() || device_o.is_some() || lang_o.is_some();
     if let Some(e) = engine_o {
         cfg.engine = e;
     }

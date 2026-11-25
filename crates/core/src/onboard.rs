@@ -79,7 +79,10 @@ impl Combo {
             if !s.is_empty() {
                 s.push('+');
             }
-            let said = SIDED.iter().find(|(name, ..)| *name == self.key).map(|(_, said, _)| *said);
+            let said = SIDED
+                .iter()
+                .find(|(name, ..)| *name == self.key)
+                .map(|(_, said, _)| *said);
             s.push_str(said.unwrap_or(&self.key));
         }
         s
@@ -149,7 +152,10 @@ impl Combo {
 
     /// The single physical modifier key this shortcut is, if it is one.
     pub fn sided(&self) -> Option<&'static str> {
-        SIDED.iter().find(|(name, ..)| *name == self.key).map(|(name, ..)| *name)
+        SIDED
+            .iter()
+            .find(|(name, ..)| *name == self.key)
+            .map(|(name, ..)| *name)
     }
 }
 
@@ -258,7 +264,10 @@ pub fn install_command(engine: &str) -> Option<(String, Vec<String>)> {
     match engine {
         "mlx" => {
             if crate::engine::find_bin(&["uv"]).is_some() {
-                Some(("uv".into(), vec!["tool".into(), "install".into(), "mlx-whisper".into()]))
+                Some((
+                    "uv".into(),
+                    vec!["tool".into(), "install".into(), "mlx-whisper".into()],
+                ))
             } else if crate::engine::find_bin(&["pipx"]).is_some() {
                 Some(("pipx".into(), vec!["install".into(), "mlx-whisper".into()]))
             } else if crate::engine::find_bin(&["pip3"]).is_some() {
@@ -273,9 +282,13 @@ pub fn install_command(engine: &str) -> Option<(String, Vec<String>)> {
         "parakeet" => {
             if crate::engine::find_bin(&["parakeet-mlx"]).is_some() {
                 // Installed; what is left is ffmpeg, which it reads audio with.
-                crate::engine::find_bin(&["brew"]).map(|_| ("brew".into(), vec!["install".into(), "ffmpeg".into()]))
+                crate::engine::find_bin(&["brew"])
+                    .map(|_| ("brew".into(), vec!["install".into(), "ffmpeg".into()]))
             } else if crate::engine::find_bin(&["uv"]).is_some() {
-                Some(("uv".into(), vec!["tool".into(), "install".into(), "parakeet-mlx".into()]))
+                Some((
+                    "uv".into(),
+                    vec!["tool".into(), "install".into(), "parakeet-mlx".into()],
+                ))
             } else if crate::engine::find_bin(&["pipx"]).is_some() {
                 Some(("pipx".into(), vec!["install".into(), "parakeet-mlx".into()]))
             } else {
@@ -483,9 +496,16 @@ fn launch_command_for(hotkey: bool) -> String {
             _ => {}
         }
         // Terminal.app (and iTerm) fallback: TCC-free .command launch.
-        let script_name = if hotkey { "launch.command" } else { "launch-app.command" };
+        let script_name = if hotkey {
+            "launch.command"
+        } else {
+            "launch-app.command"
+        };
         if let Some(script) = write_mac_launch_script(&wrat, script_name) {
-            return format!("open -a Terminal {}", shell_quote(&script.display().to_string()));
+            return format!(
+                "open -a Terminal {}",
+                shell_quote(&script.display().to_string())
+            );
         }
         format!("open -a Terminal {exe}")
     } else {
@@ -813,7 +833,12 @@ pub fn write_target(target: &HotkeyTarget) -> Result<String, String> {
     let existing = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("could not read {} ({e}), left it untouched", path.display())),
+        Err(e) => {
+            return Err(format!(
+                "could not read {} ({e}), left it untouched",
+                path.display()
+            ))
+        }
     };
     if existing.contains(MARKER) {
         return Err("already configured, snippet copied to clipboard instead".into());
@@ -824,8 +849,13 @@ pub fn write_target(target: &HotkeyTarget) -> Result<String, String> {
     let block = format!("\n{MARKER}\n{}\n", target.snippet);
     let mut content = existing;
     content.push_str(&block);
-    std::fs::write(path, content).map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    Ok(format!("written to {}, {}", path.display(), target.reload_hint))
+    std::fs::write(path, content)
+        .map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    Ok(format!(
+        "written to {}, {}",
+        path.display(),
+        target.reload_hint
+    ))
 }
 
 #[cfg(test)]

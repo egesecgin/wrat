@@ -63,7 +63,9 @@ pub fn run(args: Vec<String>) -> i32 {
             },
             "--json" => json = true,
             "--" => words.extend(args.by_ref()),
-            flag if flag.starts_with('-') && flag.len() > 1 => return usage(&format!("unknown option {flag}")),
+            flag if flag.starts_with('-') && flag.len() > 1 => {
+                return usage(&format!("unknown option {flag}"))
+            }
             word => words.push(word.to_string()),
         }
     }
@@ -72,16 +74,28 @@ pub fn run(args: Vec<String>) -> i32 {
     let index = Index::load();
     let hits = index.search(&query, &filter);
     let total = hits.ids.len();
-    let shown: Vec<_> = hits.ids.iter().take(limit.unwrap_or(usize::MAX)).filter_map(|&id| index.get(id)).collect();
+    let shown: Vec<_> = hits
+        .ids
+        .iter()
+        .take(limit.unwrap_or(usize::MAX))
+        .filter_map(|&id| index.get(id))
+        .collect();
 
     if let Some(n) = copy {
         let Some(entry) = shown.get(n - 1) else {
-            eprintln!("wrat history: there is no entry {n} ({} shown)", shown.len());
+            eprintln!(
+                "wrat history: there is no entry {n} ({} shown)",
+                shown.len()
+            );
             return 1;
         };
         return match wrat_core::clipboard::copy(&entry.text) {
             Ok(()) => {
-                println!("Copied entry {n} ({}, {} characters)", search::date_time(entry.timestamp, now), entry.text.chars().count());
+                println!(
+                    "Copied entry {n} ({}, {} characters)",
+                    search::date_time(entry.timestamp, now),
+                    entry.text.chars().count()
+                );
                 0
             }
             Err(e) => {
@@ -107,7 +121,10 @@ pub fn run(args: Vec<String>) -> i32 {
                 })
             })
             .collect();
-        println!("{}", serde_json::to_string_pretty(&list).unwrap_or_default());
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&list).unwrap_or_default()
+        );
         return 0;
     }
 
@@ -125,13 +142,20 @@ pub fn run(args: Vec<String>) -> i32 {
             Some(name) => format!("from {name}"),
             None => "Spoken".to_string(),
         };
-        let head = format!("{:>3}  {}  ·  {from}", n + 1, search::date_time(entry.timestamp, now));
+        let head = format!(
+            "{:>3}  {}  ·  {from}",
+            n + 1,
+            search::date_time(entry.timestamp, now)
+        );
         if color {
             println!("\x1b[2m{head}\x1b[0m");
         } else {
             println!("{head}");
         }
-        println!("     {}", marked(&entry.text, &query.highlights(&entry.text), color));
+        println!(
+            "     {}",
+            marked(&entry.text, &query.highlights(&entry.text), color)
+        );
         println!();
     }
     if shown.len() < total {
@@ -150,7 +174,11 @@ pub fn run(args: Vec<String>) -> i32 {
 /// `text` on one line, with the matched stretches set off: bold and coloured
 /// on a terminal, between [ ] when piped.
 fn marked(text: &str, ranges: &[std::ops::Range<usize>], color: bool) -> String {
-    let (on, off) = if color { ("\x1b[1;33m", "\x1b[0m") } else { ("[", "]") };
+    let (on, off) = if color {
+        ("\x1b[1;33m", "\x1b[0m")
+    } else {
+        ("[", "]")
+    };
     let mut out = String::with_capacity(text.len() + ranges.len() * 8);
     let mut at = 0;
     for r in ranges {
@@ -177,7 +205,13 @@ mod tests {
     fn matches_are_set_off_and_lines_are_joined() {
         let text = "Send the\nCafé report";
         let q = Query::parse("cafe");
-        assert_eq!(marked(text, &q.highlights(text), false), "Send the [Café] report");
-        assert_eq!(marked(text, &q.highlights(text), true), "Send the \x1b[1;33mCafé\x1b[0m report");
+        assert_eq!(
+            marked(text, &q.highlights(text), false),
+            "Send the [Café] report"
+        );
+        assert_eq!(
+            marked(text, &q.highlights(text), true),
+            "Send the \x1b[1;33mCafé\x1b[0m report"
+        );
     }
 }

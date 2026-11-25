@@ -61,9 +61,13 @@ pub fn run() -> Result<(), String> {
     }
     let mut bindings: Vec<Binding> = Vec::new();
     for (text, source) in bound {
-        let combo = Combo::parse(&text)
-            .ok_or_else(|| format!("could not parse hotkey '{text}'"))?;
-        bindings.push(Binding { combo, source, text });
+        let combo =
+            Combo::parse(&text).ok_or_else(|| format!("could not parse hotkey '{text}'"))?;
+        bindings.push(Binding {
+            combo,
+            source,
+            text,
+        });
     }
 
     if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_none() {
@@ -79,7 +83,11 @@ pub fn run() -> Result<(), String> {
     boot("single-instance-ok");
 
     for b in &bindings {
-        let how = if b.combo.is_modifier_only() { "modifier tap" } else { "key" };
+        let how = if b.combo.is_modifier_only() {
+            "modifier tap"
+        } else {
+            "key"
+        };
         match b.source {
             Some(src) => eprintln!("wrat daemon: listening for {} ({how}, {src})", b.text),
             None => eprintln!("wrat daemon: listening for {} ({how})", b.text),
@@ -153,7 +161,10 @@ fn watch_config(mut cfg: Config, ptt: std::sync::Arc<std::sync::atomic::AtomicBo
         }
         let hold = cfg.push_to_talk();
         if ptt.swap(hold, Ordering::Relaxed) != hold {
-            eprintln!("wrat daemon: hold-to-talk {}", if hold { "on" } else { "off" });
+            eprintln!(
+                "wrat daemon: hold-to-talk {}",
+                if hold { "on" } else { "off" }
+            );
         }
         if cfg.hotkeys() != bound {
             eprintln!("wrat daemon: hotkeys changed, registering them again");
@@ -166,7 +177,9 @@ fn watch_config(mut cfg: Config, ptt: std::sync::Arc<std::sync::atomic::AtomicBo
 /// pid, so the service manager, the pidfile and `daemon_alive` see no change;
 /// the new image registers the hotkeys from the settings as they are now.
 fn restart_self() {
-    let Ok(exe) = std::env::current_exe() else { return };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     #[cfg(unix)]
     {
@@ -274,7 +287,9 @@ fn wrat_dir() -> std::path::PathBuf {
     // folder once, not on every look.
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("wrat");
+        let dir = dirs::data_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("wrat");
         let _ = std::fs::create_dir_all(&dir);
         dir
     })
@@ -337,7 +352,8 @@ fn app_alive() -> bool {
 pub fn daemon_alive() -> bool {
     #[cfg(unix)]
     {
-        pid_in(wrat_dir().join("daemon.pid")).is_some_and(|pid| pid != std::process::id() as i32 && is_wrat(pid))
+        pid_in(wrat_dir().join("daemon.pid"))
+            .is_some_and(|pid| pid != std::process::id() as i32 && is_wrat(pid))
     }
     #[cfg(not(unix))]
     {
@@ -347,7 +363,11 @@ pub fn daemon_alive() -> bool {
 
 fn push_app_signal(line: &str) {
     use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(app_signal_path()) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(app_signal_path())
+    {
         let _ = f.write_all(line.as_bytes());
     }
 }
@@ -358,7 +378,9 @@ pub fn take_app_signals() -> Vec<crate::hotkeys::Fired> {
     if !path.exists() {
         return Vec::new();
     }
-    let Some(text) = take_file(&path) else { return Vec::new() };
+    let Some(text) = take_file(&path) else {
+        return Vec::new();
+    };
     parse_app_signals(&text)
 }
 
@@ -599,7 +621,11 @@ mod tests {
         std::fs::write(&path, "toggle\nstop\n").unwrap();
         assert_eq!(super::take_file(&path).as_deref(), Some("toggle\nstop\n"));
         assert!(!path.exists());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "the renamed copy is deleted too");
+        assert_eq!(
+            std::fs::read_dir(&dir).unwrap().count(),
+            0,
+            "the renamed copy is deleted too"
+        );
         assert_eq!(super::take_file(&path), None);
         let _ = std::fs::remove_dir_all(&dir);
     }

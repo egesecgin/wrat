@@ -24,7 +24,9 @@ fn bundle_path() -> Result<PathBuf, String> {
 }
 
 fn apps_dir() -> Result<PathBuf, String> {
-    Ok(dirs::home_dir().ok_or("no home directory")?.join("Applications"))
+    Ok(dirs::home_dir()
+        .ok_or("no home directory")?
+        .join("Applications"))
 }
 
 /// A launcher from before the rename, still sitting at `Wrat.app`. Only ever
@@ -32,7 +34,9 @@ fn apps_dir() -> Result<PathBuf, String> {
 fn old_launcher() -> Option<PathBuf> {
     let path = apps_dir().ok()?.join("Wrat.app");
     let plist = std::fs::read_to_string(path.join("Contents/Info.plist")).ok()?;
-    plist.contains(&format!("<string>{BUNDLE_ID}</string>")).then_some(path)
+    plist
+        .contains(&format!("<string>{BUNDLE_ID}</string>"))
+        .then_some(path)
 }
 
 pub fn install() -> Result<String, String> {
@@ -43,7 +47,8 @@ pub fn install() -> Result<String, String> {
     let contents = bundle.join("Contents");
     let macos_dir = contents.join("MacOS");
     let resources = contents.join("Resources");
-    std::fs::create_dir_all(&macos_dir).map_err(|e| format!("could not create {macos_dir:?}: {e}"))?;
+    std::fs::create_dir_all(&macos_dir)
+        .map_err(|e| format!("could not create {macos_dir:?}: {e}"))?;
     std::fs::create_dir_all(&resources)
         .map_err(|e| format!("could not create {resources:?}: {e}"))?;
 
@@ -139,7 +144,10 @@ pub fn write_icns(out_icns: &Path, render: &dyn Fn(usize) -> Vec<[u8; 4]>) -> Re
     for (size, name) in SIZES {
         crate::icon::write_png(&iconset.join(format!("{name}.png")), size, &render(size))?;
     }
-    run("iconutil", &["-c", "icns", path_str(&iconset), "-o", path_str(out_icns)])?;
+    run(
+        "iconutil",
+        &["-c", "icns", path_str(&iconset), "-o", path_str(out_icns)],
+    )?;
     let _ = std::fs::remove_dir_all(&tmp);
     Ok(())
 }
@@ -156,7 +164,10 @@ fn run(bin: &str, args: &[&str]) -> Result<(), String> {
     if out.status.success() {
         Ok(())
     } else {
-        Err(format!("{bin} failed: {}", String::from_utf8_lossy(&out.stderr)))
+        Err(format!(
+            "{bin} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ))
     }
 }
 
@@ -186,7 +197,9 @@ pub mod open_files {
         // nil-safe and returns autoreleased objects, released with the pool.
         autoreleasepool(|_| unsafe {
             let list: *mut AnyObject = msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT];
-            let Some(list) = list.as_ref() else { return Vec::new() };
+            let Some(list) = list.as_ref() else {
+                return Vec::new();
+            };
             let n: isize = msg_send![list, numberOfItems];
             let items: Vec<&AnyObject> = if n >= 1 {
                 (1..=n)
@@ -231,7 +244,12 @@ pub mod open_files {
             let class = AnyClass::get(NAME).or_else(|| {
                 let mut builder = ClassBuilder::new(NAME, NSObject::class())?;
                 // SAFETY: matches `handleOpenDocuments:withReplyEvent:` (two objects, void).
-                unsafe { builder.add_method(sel!(handleOpenDocuments:withReplyEvent:), handle as extern "C" fn(_, _, _, _)) };
+                unsafe {
+                    builder.add_method(
+                        sel!(handleOpenDocuments:withReplyEvent:),
+                        handle as extern "C" fn(_, _, _, _),
+                    )
+                };
                 Some(builder.register())
             });
             let Some(class) = class else { return 0 };
@@ -250,11 +268,16 @@ pub mod open_files {
         if HOOK.set(Box::new(hook)).is_err() {
             return false;
         }
-        let Some(handler) = handler() else { return false };
+        let Some(handler) = handler() else {
+            return false;
+        };
         // SAFETY: Foundation calls, with the handler alive for the process.
         autoreleasepool(|_| unsafe {
-            let manager: *mut AnyObject = msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
-            let Some(manager) = manager.as_ref() else { return false };
+            let manager: *mut AnyObject =
+                msg_send![class!(NSAppleEventManager), sharedAppleEventManager];
+            let Some(manager) = manager.as_ref() else {
+                return false;
+            };
             let _: () = msg_send![manager, setEventHandler: handler, andSelector: sel!(handleOpenDocuments:withReplyEvent:),
                 forEventClass: CORE, andEventID: OPEN_DOCUMENTS];
             true
@@ -270,7 +293,8 @@ pub mod open_files {
             for p in paths {
                 let s = NSString::from_str(&p.to_string_lossy());
                 let url: *mut AnyObject = msg_send![class!(NSURL), fileURLWithPath: &*s];
-                let item: *mut AnyObject = msg_send![class!(NSAppleEventDescriptor), descriptorWithFileURL: url];
+                let item: *mut AnyObject =
+                    msg_send![class!(NSAppleEventDescriptor), descriptorWithFileURL: url];
                 let _: () = msg_send![list, insertDescriptor: item, atIndex: 0isize];
             }
             let event: *mut AnyObject = msg_send![class!(NSAppleEventDescriptor), appleEventWithEventClass: CORE, eventID: OPEN_DOCUMENTS,
@@ -286,14 +310,22 @@ pub mod open_files {
 
         #[test]
         fn an_open_documents_event_names_its_files() {
-            let paths = vec![PathBuf::from("/tmp/a talk.m4a"), PathBuf::from("/tmp/b.mp4")];
+            let paths = vec![
+                PathBuf::from("/tmp/a talk.m4a"),
+                PathBuf::from("/tmp/b.mp4"),
+            ];
             let event = event_for(&paths);
             assert_eq!(files_of(&event), paths);
             // The handler AppKit calls hands them on.
             let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let into = seen.clone();
             let _ = HOOK.set(Box::new(move |files| into.lock().unwrap().extend(files)));
-            handle(&event, sel!(handleOpenDocuments:withReplyEvent:), objc2::rc::Retained::as_ptr(&event) as *mut _, std::ptr::null_mut());
+            handle(
+                &event,
+                sel!(handleOpenDocuments:withReplyEvent:),
+                objc2::rc::Retained::as_ptr(&event) as *mut _,
+                std::ptr::null_mut(),
+            );
             assert_eq!(*seen.lock().unwrap(), paths);
         }
     }

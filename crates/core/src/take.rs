@@ -64,7 +64,11 @@ pub fn new_recording_path() -> PathBuf {
     // restart right after a too-short take): both wrote the same file.
     static SERIAL: AtomicU32 = AtomicU32::new(0);
     let n = SERIAL.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("wrat-rec-{}-{}-{n}.wav", stamp(), std::process::id()))
+    std::env::temp_dir().join(format!(
+        "wrat-rec-{}-{}-{n}.wav",
+        stamp(),
+        std::process::id()
+    ))
 }
 
 fn stamp() -> u64 {
@@ -111,7 +115,9 @@ impl TakeJob {
     /// or the wav when there was no encoder.
     pub fn kept(archive: Option<&PathBuf>) -> Option<PathBuf> {
         let m4a = archive?;
-        [m4a.clone(), m4a.with_extension("wav")].into_iter().find(|p| p.exists())
+        [m4a.clone(), m4a.with_extension("wav")]
+            .into_iter()
+            .find(|p| p.exists())
     }
 
     /// Blocking: call it from a worker thread.
@@ -120,9 +126,26 @@ impl TakeJob {
     }
 
     /// `run`, with the engine call supplied: what the tests stand in for.
-    pub fn run_with(self, stage: &AtomicU8, transcribe: impl Fn(&str, &Job) -> Result<String, String>) -> Result<TakeDone, String> {
+    pub fn run_with(
+        self,
+        stage: &AtomicU8,
+        transcribe: impl Fn(&str, &Job) -> Result<String, String>,
+    ) -> Result<TakeDone, String> {
         stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
-        let TakeJob { wav, archive, engine: engine_id, model, language, api_key, mut setup, front, command, selection, keep_days, clean } = self;
+        let TakeJob {
+            wav,
+            archive,
+            engine: engine_id,
+            model,
+            language,
+            api_key,
+            mut setup,
+            front,
+            command,
+            selection,
+            keep_days,
+            clean,
+        } = self;
         // Retention lives here so both front-ends enforce it alike. Off the UI
         // thread, and before this take's own file is old enough to matter.
         crate::history::prune_recordings(keep_days);
@@ -163,7 +186,13 @@ impl TakeJob {
         // converts (e.g. m4a -> wav for whisper-cli) when it doesn't.
         let raw = match crate::media::prepare(&source, &engine_id) {
             Ok(prepared) => {
-                let job = Job { wav: prepared.clone(), model, language, api_key, hint };
+                let job = Job {
+                    wav: prepared.clone(),
+                    model,
+                    language,
+                    api_key,
+                    hint,
+                };
                 let out = transcribe(&engine_id, &job);
                 if crate::media::is_temp_conversion(&source, &prepared) {
                     let _ = std::fs::remove_file(&prepared);
@@ -190,20 +219,29 @@ impl TakeJob {
             Err(e) if archive.is_none() => {
                 let dir = crate::history::ensure_recordings_dir();
                 let rescued = dir.join(format!("wrat-unsent-{}.wav", stamp()));
-                return Err(if std::fs::rename(&wav, &rescued).is_ok() || std::fs::copy(&wav, &rescued).is_ok() {
-                    let _ = std::fs::remove_file(&wav);
-                    format!("{e}. Your recording is safe: {}", rescued.display())
-                } else {
-                    e
-                });
+                return Err(
+                    if std::fs::rename(&wav, &rescued).is_ok()
+                        || std::fs::copy(&wav, &rescued).is_ok()
+                    {
+                        let _ = std::fs::remove_file(&wav);
+                        format!("{e}. Your recording is safe: {}", rescued.display())
+                    } else {
+                        e
+                    },
+                );
             }
             Err(e) => {
-                let kept = Self::kept(archive.as_ref()).map(|p| format!(". Your recording is safe: {}", p.display()));
+                let kept = Self::kept(archive.as_ref())
+                    .map(|p| format!(". Your recording is safe: {}", p.display()));
                 return Err(format!("{e}{}", kept.unwrap_or_default()));
             }
         };
         if raw.trim().is_empty() {
-            return Ok(TakeDone { text: raw, raw: None, warning: None });
+            return Ok(TakeDone {
+                text: raw,
+                raw: None,
+                warning: None,
+            });
         }
         // Not to be cleaned: everything but the rewrite still applies, and
         // nothing says it is being cleaned up.
@@ -217,12 +255,18 @@ impl TakeJob {
             let selection = match selection {
                 Some(text) => text,
                 None => {
-                    let app = front.as_deref().ok_or("voice commands start from the app you're editing in")?;
+                    let app = front
+                        .as_deref()
+                        .ok_or("voice commands start from the app you're editing in")?;
                     crate::paste::copy_selection(app)?
                 }
             };
             let text = crate::polish::command(&raw, &selection, &setup)?;
-            return Ok(TakeDone { text, raw: None, warning: None });
+            return Ok(TakeDone {
+                text,
+                raw: None,
+                warning: None,
+            });
         }
         // A failed clean-up keeps the plain transcript: it's what you said, and
         // the warning says why it wasn't polished.
@@ -266,7 +310,11 @@ impl FileJob {
     /// Blocking: call it from a worker thread. `stage` follows it through
     /// converting, transcribing and rewriting; setting `cancel` stops it
     /// before the next step (a step already running finishes on its own).
-    pub fn run(self, stage: &AtomicU8, cancel: &std::sync::atomic::AtomicBool) -> Result<TakeDone, String> {
+    pub fn run(
+        self,
+        stage: &AtomicU8,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<TakeDone, String> {
         self.run_with(stage, cancel, engine::transcribe)
     }
 
@@ -307,9 +355,17 @@ impl FileJob {
         if cancelled() {
             return Err(CANCELLED.into());
         }
-        let raw = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" ");
+        let raw = parts
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
         if raw.trim().is_empty() {
-            return Ok(TakeDone { text: raw, raw: None, warning: None });
+            return Ok(TakeDone {
+                text: raw,
+                raw: None,
+                warning: None,
+            });
         }
         stage.store(STAGE_POLISHING, Ordering::Relaxed);
         let (text, warning) = crate::polish::run(&raw, &self.setup);
@@ -338,7 +394,12 @@ pub fn destination(cfg: &Config) -> String {
         parts.push(format!("text → {to}"));
     }
     if parts.is_empty() {
-        return if cfg!(target_os = "macos") { "on this Mac" } else { "on this computer" }.to_string();
+        return if cfg!(target_os = "macos") {
+            "on this Mac"
+        } else {
+            "on this computer"
+        }
+        .to_string();
     }
     parts.join(" · ")
 }
@@ -353,10 +414,16 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("wrat-take-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("{name}.wav"));
-        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
         let mut w = hound::WavWriter::create(&path, spec).unwrap();
         for i in 0..16_000 {
-            w.write_sample(((i as f32 * 0.05).sin() * 6000.0) as i16).unwrap();
+            w.write_sample(((i as f32 * 0.05).sin() * 6000.0) as i16)
+                .unwrap();
         }
         w.finalize().unwrap();
         path
@@ -371,11 +438,21 @@ mod tests {
         fn answer(system: &str, user: &str) -> String {
             if system.starts_with("You edit text") {
                 // "Instruction: make it shorter\n<text>…</text>"
-                let text = user.split("<text>").nth(1).unwrap_or("").trim_end_matches("</text>");
+                let text = user
+                    .split("<text>")
+                    .nth(1)
+                    .unwrap_or("")
+                    .trim_end_matches("</text>");
                 return text.split(',').next().unwrap_or("").to_string() + ".";
             }
-            let said = user.trim_start_matches("<transcript>").trim_end_matches("</transcript>");
-            if system.contains("Format as an email body") { format!("Hi,\n\n{said}") } else { said.to_string() }
+            let said = user
+                .trim_start_matches("<transcript>")
+                .trim_end_matches("</transcript>");
+            if system.contains("Format as an email body") {
+                format!("Hi,\n\n{said}")
+            } else {
+                said.to_string()
+            }
         }
         let (url, seen) = stand_in_server(answer);
         let mut cfg = Config::default();
@@ -383,7 +460,11 @@ mod tests {
         cfg.polish.backend = "custom".into();
         cfg.polish.base_url = custom_setup(&url).base_url;
         cfg.polish.dictionary = vec!["Supabase".into()];
-        crate::polish::set_replacement(&mut cfg.polish.replacements, "my link", "https://cal.com/ege");
+        crate::polish::set_replacement(
+            &mut cfg.polish.replacements,
+            "my link",
+            "https://cal.com/ege",
+        );
         crate::polish::add_app_rule(&mut cfg.polish.apps, "com.apple.mail", "Mail");
         cfg.polish.apps[0].style = "email".into();
         let heard = Mutex::new(Vec::new());
@@ -394,14 +475,28 @@ mod tests {
         let stage = AtomicU8::new(0);
         let take = TakeJob::from_cfg(&cfg, tone("take"), Some("com.apple.mail".into()), false);
         let done = take.run_with(&stage, engine).unwrap();
-        assert_eq!(done.text, "Hi,\n\nthe supabase notes are at https://cal.com/ege");
-        assert_eq!(done.raw.as_deref(), Some("the supabase notes are at my link"));
-        assert_eq!(heard.lock().unwrap()[0].as_deref(), Some("Supabase"), "the engine was told the dictionary");
-        assert!(seen.lock().unwrap()[0].0.contains("Spell these exactly when they occur: Supabase"));
+        assert_eq!(
+            done.text,
+            "Hi,\n\nthe supabase notes are at https://cal.com/ege"
+        );
+        assert_eq!(
+            done.raw.as_deref(),
+            Some("the supabase notes are at my link")
+        );
+        assert_eq!(
+            heard.lock().unwrap()[0].as_deref(),
+            Some("Supabase"),
+            "the engine was told the dictionary"
+        );
+        assert!(seen.lock().unwrap()[0]
+            .0
+            .contains("Spell these exactly when they occur: Supabase"));
         // Edit selection: the spoken words are the instruction.
         let mut edit = TakeJob::from_cfg(&cfg, tone("edit"), Some("com.apple.mail".into()), true);
         edit.selection = Some("We can meet on Friday, or on Monday if Friday is full".into());
-        let done = edit.run_with(&stage, |_: &str, _: &Job| Ok("make it shorter".into())).unwrap();
+        let done = edit
+            .run_with(&stage, |_: &str, _: &Job| Ok("make it shorter".into()))
+            .unwrap();
         assert_eq!(done.text, "We can meet on Friday.");
         let (_, user) = seen.lock().unwrap().last().cloned().unwrap();
         assert_eq!(user, "Instruction: make it shorter\n<text>We can meet on Friday, or on Monday if Friday is full</text>");
@@ -409,7 +504,9 @@ mod tests {
         cfg.polish.backend.clear();
         let mut edit = TakeJob::from_cfg(&cfg, tone("edit2"), None, true);
         edit.selection = Some("text".into());
-        assert!(edit.run_with(&stage, |_: &str, _: &Job| Ok("shorter".into())).is_err());
+        assert!(edit
+            .run_with(&stage, |_: &str, _: &Job| Ok("shorter".into()))
+            .is_err());
     }
 
     /// Clean mode, all three ways, with a stand-in engine and a stand-in
@@ -421,7 +518,9 @@ mod tests {
         use crate::config::CleanMode;
         use crate::polish::tests::{custom_setup, stand_in_server};
         fn shout(_: &str, user: &str) -> String {
-            user.trim_start_matches("<transcript>").trim_end_matches("</transcript>").to_uppercase()
+            user.trim_start_matches("<transcript>")
+                .trim_end_matches("</transcript>")
+                .to_uppercase()
         }
         let (url, seen) = stand_in_server(shout);
         let mut cfg = Config::default();
@@ -429,7 +528,11 @@ mod tests {
         cfg.polish.backend = "custom".into();
         cfg.polish.base_url = custom_setup(&url).base_url;
         cfg.polish.dictionary = vec!["Supabase".into()];
-        crate::polish::set_replacement(&mut cfg.polish.replacements, "my link", "https://cal.com/ege");
+        crate::polish::set_replacement(
+            &mut cfg.polish.replacements,
+            "my link",
+            "https://cal.com/ege",
+        );
         let said = |_: &str, _: &Job| Ok("the supabass notes are at my link".to_string());
         let stage = AtomicU8::new(0);
         let take = |cfg: &Config, marked: bool| {
@@ -449,35 +552,71 @@ mod tests {
         assert_eq!(cfg.polish.clean, CleanMode::Always, "the default");
         assert_eq!(take(&cfg, false), (CLEANED.to_string(), true));
         cfg.polish.clean = CleanMode::Key;
-        assert_eq!(take(&cfg, false), (RAW.to_string(), false), "not marked: raw, never sent");
-        assert_eq!(take(&cfg, true), (CLEANED.to_string(), true), "marked: cleaned");
+        assert_eq!(
+            take(&cfg, false),
+            (RAW.to_string(), false),
+            "not marked: raw, never sent"
+        );
+        assert_eq!(
+            take(&cfg, true),
+            (CLEANED.to_string(), true),
+            "marked: cleaned"
+        );
         cfg.polish.clean = CleanMode::Off;
         assert_eq!(take(&cfg, false), (RAW.to_string(), false));
-        assert_eq!(take(&cfg, true), (RAW.to_string(), false), "a mark means nothing when off");
+        assert_eq!(
+            take(&cfg, true),
+            (RAW.to_string(), false),
+            "a mark means nothing when off"
+        );
         // No backend: nothing is cleaned in any mode.
         cfg.polish.backend.clear();
         for mode in [CleanMode::Always, CleanMode::Key] {
             cfg.polish.clean = mode;
             assert_eq!(take(&cfg, true), (RAW.to_string(), false), "{mode:?}");
         }
-        assert!(!crate::polish::clean_on_key(&cfg), "no backend: the clean key means nothing");
+        assert!(
+            !crate::polish::clean_on_key(&cfg),
+            "no backend: the clean key means nothing"
+        );
         // Edit selection rewrites whatever the mode.
         cfg.polish.backend = "custom".into();
         cfg.polish.clean = CleanMode::Off;
         let mut edit = TakeJob::from_cfg(&cfg, tone("clean-edit"), None, true);
         edit.selection = Some("text".into());
         assert!(!edit.clean);
-        assert!(edit.run_with(&stage, |_: &str, _: &Job| Ok("shorter".into())).is_ok());
-        assert!(seen.lock().unwrap().last().unwrap().1.starts_with("Instruction: shorter"));
+        assert!(edit
+            .run_with(&stage, |_: &str, _: &Job| Ok("shorter".into()))
+            .is_ok());
+        assert!(seen
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .1
+            .starts_with("Instruction: shorter"));
         // A file follows the mode as a take nobody marked.
         cfg.polish.clean = CleanMode::Key;
-        assert!(FileJob::from_cfg(&cfg, tone("clean-file")).setup.backend.is_empty());
+        assert!(FileJob::from_cfg(&cfg, tone("clean-file"))
+            .setup
+            .backend
+            .is_empty());
         cfg.polish.clean = CleanMode::Always;
-        assert_eq!(FileJob::from_cfg(&cfg, tone("clean-file")).setup.backend, "custom");
+        assert_eq!(
+            FileJob::from_cfg(&cfg, tone("clean-file")).setup.backend,
+            "custom"
+        );
     }
 
     fn job(path: PathBuf, engine: &str) -> FileJob {
-        FileJob { path, engine: engine.into(), model: "m".into(), language: None, api_key: Some("k".into()), setup: crate::polish::Setup::from_cfg(&Config::default(), None) }
+        FileJob {
+            path,
+            engine: engine.into(),
+            model: "m".into(),
+            language: None,
+            api_key: Some("k".into()),
+            setup: crate::polish::Setup::from_cfg(&Config::default(), None),
+        }
     }
 
     /// A file goes to the engine and its words come back; a cloud engine is
@@ -489,12 +628,19 @@ mod tests {
         let stage = AtomicU8::new(0);
         let done = job(wav.clone(), "groq")
             .run_with(&stage, &AtomicBool::new(false), |engine, job| {
-                seen.lock().unwrap().push((engine.to_string(), crate::media::ext_of(&job.wav), job.wav.exists()));
+                seen.lock().unwrap().push((
+                    engine.to_string(),
+                    crate::media::ext_of(&job.wav),
+                    job.wav.exists(),
+                ));
                 Ok("hello\nfrom a file".into())
             })
             .unwrap();
         assert_eq!(done.text, "hello from a file");
-        assert_eq!(*seen.lock().unwrap(), vec![("groq".to_string(), "m4a".to_string(), true)]);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![("groq".to_string(), "m4a".to_string(), true)]
+        );
         assert!(wav.exists());
         // Cancelled before it starts: nothing reaches the engine.
         let calls = Mutex::new(0);
@@ -505,14 +651,20 @@ mod tests {
         assert_eq!(e.err().as_deref(), Some(CANCELLED));
         assert_eq!(*calls.lock().unwrap(), 0);
         // An engine error names the file, on one line.
-        let e = job(wav.clone(), "whispercpp").run_with(&stage, &AtomicBool::new(false), |_, _| Err("model\nmissing".into()));
+        let e = job(wav.clone(), "whispercpp").run_with(&stage, &AtomicBool::new(false), |_, _| {
+            Err("model\nmissing".into())
+        });
         assert_eq!(e.err().as_deref(), Some("words.wav: model missing"));
         let _ = std::fs::remove_dir_all(wav.parent().unwrap());
     }
 
     #[test]
     fn destination_says_what_leaves_the_machine() {
-        let here = if cfg!(target_os = "macos") { "on this Mac" } else { "on this computer" };
+        let here = if cfg!(target_os = "macos") {
+            "on this Mac"
+        } else {
+            "on this computer"
+        };
         let mut cfg = Config::default();
         cfg.engine = "whispercpp".into();
         assert_eq!(destination(&cfg), here);

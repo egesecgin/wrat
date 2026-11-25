@@ -93,7 +93,9 @@ pub fn label(engine: &str) -> &'static str {
         "parakeet" => "Parakeet MLX",
         "whispercpp" => "whisper.cpp",
         "whistle" => "Whistle",
-        _ => cloud::provider(engine).map(|p| p.label).unwrap_or("unknown"),
+        _ => cloud::provider(engine)
+            .map(|p| p.label)
+            .unwrap_or("unknown"),
     }
 }
 
@@ -125,7 +127,11 @@ pub struct Missing {
 
 impl Missing {
     pub fn new(message: impl Into<String>) -> Missing {
-        Missing { message: message.into(), command: None, url: None }
+        Missing {
+            message: message.into(),
+            command: None,
+            url: None,
+        }
     }
 
     fn run(mut self, command: &str) -> Missing {
@@ -173,7 +179,9 @@ pub fn check(engine: &str, api_key: Option<&str>) -> Result<(), Missing> {
                 }
             }
             None if engine.is_empty() => Err(Missing::new("No speech engine is chosen yet.")),
-            None => Err(Missing::new(format!("There is no speech engine called \"{engine}\"."))),
+            None => Err(Missing::new(format!(
+                "There is no speech engine called \"{engine}\"."
+            ))),
         },
     }
 }
@@ -197,7 +205,10 @@ pub fn models(engine: &str) -> Vec<ModelInfo> {
                 library::State::Missing => {
                     let files = library::files(engine, &m.id).unwrap_or_default();
                     match (files.first(), files.last()) {
-                        (Some(first), Some(last)) => ModelStatus::NeedsDownload { url: first.url.clone(), dest: last.dest.clone() },
+                        (Some(first), Some(last)) => ModelStatus::NeedsDownload {
+                            url: first.url.clone(),
+                            dest: last.dest.clone(),
+                        },
                         _ => ModelStatus::AutoDownload,
                     }
                 }
@@ -375,7 +386,12 @@ impl Download {
     /// Start fetching the model `model_id` of `engine`. Returns at once. The
     /// `url` and `dest` a `ModelStatus::NeedsDownload` carries are not used:
     /// what is fetched, and where to, is the library's pinned list.
-    pub fn start(engine: &str, model_id: &str, url: String, dest: PathBuf) -> std::sync::Arc<Download> {
+    pub fn start(
+        engine: &str,
+        model_id: &str,
+        url: String,
+        dest: PathBuf,
+    ) -> std::sync::Arc<Download> {
         let _ = (url, dest);
         match library::files(engine, model_id) {
             Some(files) => Download::spawn(engine, model_id, files),
@@ -401,7 +417,11 @@ impl Download {
     }
 
     /// Fetch exactly these files (the library's, or a test's), checked.
-    pub fn spawn(engine: &str, model_id: &str, files: Vec<library::File>) -> std::sync::Arc<Download> {
+    pub fn spawn(
+        engine: &str,
+        model_id: &str,
+        files: Vec<library::File>,
+    ) -> std::sync::Arc<Download> {
         let dl = std::sync::Arc::new(Download::new(engine, model_id));
         let worker = dl.clone();
         std::thread::spawn(move || {
@@ -416,7 +436,8 @@ impl Download {
     /// Stop. The download finishes with `library::CANCELLED` and leaves
     /// nothing behind.
     pub fn cancel(&self) {
-        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.cancel
+            .store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn cancelled(&self) -> bool {
@@ -453,7 +474,10 @@ mod tests {
     #[test]
     fn missing_reads_as_one_line_and_keeps_its_parts() {
         let m = Missing::new("Parakeet MLX is not installed.").run("uv tool install parakeet-mlx");
-        assert_eq!(m.to_string(), "Parakeet MLX is not installed. Run: uv tool install parakeet-mlx");
+        assert_eq!(
+            m.to_string(),
+            "Parakeet MLX is not installed. Run: uv tool install parakeet-mlx"
+        );
         let key = check("groq", None).unwrap_err();
         assert!(key.message.contains("API key") && key.command.is_none() && key.url.is_some());
         assert!(check("groq", Some("k")).is_ok());

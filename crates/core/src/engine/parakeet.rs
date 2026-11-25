@@ -13,29 +13,37 @@
 //! first use, same as mlx_whisper, so the status here is Installed or
 //! AutoDownload and never NeedsDownload.
 
-use super::Missing;
 use super::Job;
+use super::Missing;
 use std::process::Command;
 
 const BIN: &str = "parakeet-mlx";
 
 pub fn available() -> Result<(), Missing> {
     if !(cfg!(target_os = "macos") && cfg!(target_arch = "aarch64")) {
-        return Err(Missing::new("Parakeet runs on MLX, so it needs a Mac with Apple Silicon."));
+        return Err(Missing::new(
+            "Parakeet runs on MLX, so it needs a Mac with Apple Silicon.",
+        ));
     }
     if super::find_bin(&[BIN]).is_none() {
-        return Err(Missing::new("Parakeet MLX is not installed.").run("uv tool install parakeet-mlx"));
+        return Err(
+            Missing::new("Parakeet MLX is not installed.").run("uv tool install parakeet-mlx")
+        );
     }
     // parakeet-mlx decodes its input through ffmpeg, and unlike the whisper
     // CLIs it will not even take a plain wav without it.
     if super::find_bin(&["ffmpeg"]).is_none() {
-        return Err(Missing::new("Parakeet MLX also needs ffmpeg to read audio.").run("brew install ffmpeg"));
+        return Err(
+            Missing::new("Parakeet MLX also needs ffmpeg to read audio.")
+                .run("brew install ffmpeg"),
+        );
     }
     Ok(())
 }
 
 pub fn transcribe(job: &Job) -> Result<String, String> {
-    let bin = super::find_bin(&[BIN]).ok_or("parakeet-mlx not found, uv tool install parakeet-mlx")?;
+    let bin =
+        super::find_bin(&[BIN]).ok_or("parakeet-mlx not found, uv tool install parakeet-mlx")?;
 
     let out_dir = std::env::temp_dir().join(format!("wrat-parakeet-{}", std::process::id()));
     std::fs::create_dir_all(&out_dir).map_err(|e| format!("could not create temp dir: {e}"))?;
@@ -65,7 +73,10 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return finish(Err(format!("parakeet-mlx failed: {}", super::tail(&stderr))));
+        return finish(Err(format!(
+            "parakeet-mlx failed: {}",
+            super::tail(&stderr)
+        )));
     }
 
     let stem = job

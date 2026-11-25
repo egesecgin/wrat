@@ -154,7 +154,10 @@ pub fn file_identity(path: &std::path::Path) -> Option<u64> {
     }
     #[cfg(not(unix))]
     {
-        meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64)
+        meta.created()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos() as u64)
     }
 }
 
@@ -221,7 +224,9 @@ pub fn prune_recordings(days: u32) -> usize {
         return 0;
     }
     let limit = std::time::Duration::from_secs(days as u64 * 86_400);
-    let Ok(entries) = std::fs::read_dir(recordings_dir()) else { return 0 };
+    let Ok(entries) = std::fs::read_dir(recordings_dir()) else {
+        return 0;
+    };
     let mut gone = 0;
     for entry in entries.flatten() {
         let path = entry.path();
@@ -243,8 +248,14 @@ pub fn prune_recordings(days: u32) -> usize {
 
 /// Size of the recordings folder in bytes and how many files it holds.
 pub fn recordings_usage() -> (u64, usize) {
-    let Ok(entries) = std::fs::read_dir(recordings_dir()) else { return (0, 0) };
-    entries.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).fold((0, 0), |(b, n), m| (b + m.len(), n + 1))
+    let Ok(entries) = std::fs::read_dir(recordings_dir()) else {
+        return (0, 0);
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .fold((0, 0), |(b, n), m| (b + m.len(), n + 1))
 }
 
 #[cfg(all(test, unix))]
@@ -254,7 +265,13 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn entry(text: &str) -> Entry {
-        Entry { text: text.into(), timestamp: 1, engine: String::new(), model: String::new(), audio: None }
+        Entry {
+            text: text.into(),
+            timestamp: 1,
+            engine: String::new(),
+            model: String::new(),
+            audio: None,
+        }
     }
 
     #[test]
@@ -271,7 +288,11 @@ mod tests {
 
         // One an older wrat left readable by others is tightened on load.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        std::fs::set_permissions(path.parent().unwrap(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            path.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         assert_eq!(load_from(&path).len(), 2);
         assert_eq!(mode(&path), Some(0o600));
         assert_eq!(mode(path.parent().unwrap()), Some(0o700));

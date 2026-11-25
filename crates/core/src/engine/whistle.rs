@@ -5,8 +5,8 @@
 //!
 //! Seven languages (en, de, fr, es, it, nl, pl), detected automatically.
 
-use super::Missing;
 use super::Job;
+use super::Missing;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -30,12 +30,16 @@ fn weights() -> PathBuf {
 
 pub fn available() -> Result<(), Missing> {
     if platform().is_none() {
-        return Err(Missing::new("Whistle runs only on Macs with Apple Silicon for now."));
+        return Err(Missing::new(
+            "Whistle runs only on Macs with Apple Silicon for now.",
+        ));
     }
     if runner().is_file() && weights().is_file() {
         Ok(())
     } else {
-        Err(Missing::new("The Whistle model is not downloaded yet. Download it in the model list (18 MB)."))
+        Err(Missing::new(
+            "The Whistle model is not downloaded yet. Download it in the model list (18 MB).",
+        ))
     }
 }
 
@@ -51,7 +55,10 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Whistle failed: {}", super::tail(&format!("{stdout}\n{stderr}"))));
+        return Err(format!(
+            "Whistle failed: {}",
+            super::tail(&format!("{stdout}\n{stderr}"))
+        ));
     }
     Ok(super::one_line(&text_of(&stdout)))
 }
@@ -78,9 +85,18 @@ mod tests {
 
     #[test]
     fn the_transcript_is_found_in_whatever_the_runner_prints() {
-        assert_eq!(text_of(r#"{"text":" Hello there.","language":"en","ttft_ms":11.1}"#), "Hello there.");
-        assert_eq!(text_of("loading whistle.cact\n{\"text\": \"Two lines.\", \"decode_tps\": 1300}\n"), "Two lines.");
-        assert_eq!(text_of("{\n  \"text\": \"Pretty printed.\"\n}\n"), "Pretty printed.");
+        assert_eq!(
+            text_of(r#"{"text":" Hello there.","language":"en","ttft_ms":11.1}"#),
+            "Hello there."
+        );
+        assert_eq!(
+            text_of("loading whistle.cact\n{\"text\": \"Two lines.\", \"decode_tps\": 1300}\n"),
+            "Two lines."
+        );
+        assert_eq!(
+            text_of("{\n  \"text\": \"Pretty printed.\"\n}\n"),
+            "Pretty printed."
+        );
         assert_eq!(text_of("Just the words.\n"), "Just the words.");
         assert_eq!(text_of(r#"{"text":""}"#), "");
     }

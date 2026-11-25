@@ -20,7 +20,20 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 /// AI backends in settings order. "" means no rewrite.
-pub const BACKENDS: [&str; 12] = ["", "ollama", "mlx", "custom", "groq", "gemini", "openrouter", "nvidia", "mistral", "openai", "xai", "fireworks"];
+pub const BACKENDS: [&str; 12] = [
+    "",
+    "ollama",
+    "mlx",
+    "custom",
+    "groq",
+    "gemini",
+    "openrouter",
+    "nvidia",
+    "mistral",
+    "openai",
+    "xai",
+    "fireworks",
+];
 
 /// What the settings screen shows about a backend.
 pub struct Backend {
@@ -37,17 +50,83 @@ pub struct Backend {
 
 /// Every backend, in the order the settings screen shows them.
 pub const CATALOG: [Backend; 11] = [
-    Backend { id: "ollama", name: "Ollama", free: true, key_url: "", env_key: "" },
-    Backend { id: "mlx", name: "MLX", free: true, key_url: "", env_key: "" },
-    Backend { id: "groq", name: "Groq", free: true, key_url: "https://console.groq.com/keys", env_key: "GROQ_API_KEY" },
-    Backend { id: "gemini", name: "Gemini", free: true, key_url: "https://aistudio.google.com/apikey", env_key: "GEMINI_API_KEY" },
-    Backend { id: "openrouter", name: "OpenRouter", free: true, key_url: "https://openrouter.ai/settings/keys", env_key: "OPENROUTER_API_KEY" },
-    Backend { id: "nvidia", name: "NVIDIA", free: true, key_url: "https://build.nvidia.com/settings/api-keys", env_key: "NVIDIA_API_KEY" },
-    Backend { id: "mistral", name: "Mistral", free: true, key_url: "https://console.mistral.ai/api-keys", env_key: "MISTRAL_API_KEY" },
-    Backend { id: "openai", name: "OpenAI", free: false, key_url: "https://platform.openai.com/api-keys", env_key: "OPENAI_API_KEY" },
-    Backend { id: "xai", name: "xAI Grok", free: false, key_url: "https://console.x.ai", env_key: "XAI_API_KEY" },
-    Backend { id: "fireworks", name: "Fireworks", free: false, key_url: "https://app.fireworks.ai/account/api-keys", env_key: "FIREWORKS_API_KEY" },
-    Backend { id: "custom", name: "Custom server", free: true, key_url: "", env_key: "" },
+    Backend {
+        id: "ollama",
+        name: "Ollama",
+        free: true,
+        key_url: "",
+        env_key: "",
+    },
+    Backend {
+        id: "mlx",
+        name: "MLX",
+        free: true,
+        key_url: "",
+        env_key: "",
+    },
+    Backend {
+        id: "groq",
+        name: "Groq",
+        free: true,
+        key_url: "https://console.groq.com/keys",
+        env_key: "GROQ_API_KEY",
+    },
+    Backend {
+        id: "gemini",
+        name: "Gemini",
+        free: true,
+        key_url: "https://aistudio.google.com/apikey",
+        env_key: "GEMINI_API_KEY",
+    },
+    Backend {
+        id: "openrouter",
+        name: "OpenRouter",
+        free: true,
+        key_url: "https://openrouter.ai/settings/keys",
+        env_key: "OPENROUTER_API_KEY",
+    },
+    Backend {
+        id: "nvidia",
+        name: "NVIDIA",
+        free: true,
+        key_url: "https://build.nvidia.com/settings/api-keys",
+        env_key: "NVIDIA_API_KEY",
+    },
+    Backend {
+        id: "mistral",
+        name: "Mistral",
+        free: true,
+        key_url: "https://console.mistral.ai/api-keys",
+        env_key: "MISTRAL_API_KEY",
+    },
+    Backend {
+        id: "openai",
+        name: "OpenAI",
+        free: false,
+        key_url: "https://platform.openai.com/api-keys",
+        env_key: "OPENAI_API_KEY",
+    },
+    Backend {
+        id: "xai",
+        name: "xAI Grok",
+        free: false,
+        key_url: "https://console.x.ai",
+        env_key: "XAI_API_KEY",
+    },
+    Backend {
+        id: "fireworks",
+        name: "Fireworks",
+        free: false,
+        key_url: "https://app.fireworks.ai/account/api-keys",
+        env_key: "FIREWORKS_API_KEY",
+    },
+    Backend {
+        id: "custom",
+        name: "Custom server",
+        free: true,
+        key_url: "",
+        env_key: "",
+    },
 ];
 
 pub fn backend(id: &str) -> Option<&'static Backend> {
@@ -60,7 +139,20 @@ pub fn needs_key(backend: &str) -> bool {
 }
 
 /// Languages the rewrite can translate into.
-pub const TRANSLATE: [&str; 12] = ["English", "German", "French", "Spanish", "Italian", "Portuguese", "Dutch", "Polish", "Turkish", "Japanese", "Chinese", "Korean"];
+pub const TRANSLATE: [&str; 12] = [
+    "English",
+    "German",
+    "French",
+    "Spanish",
+    "Italian",
+    "Portuguese",
+    "Dutch",
+    "Polish",
+    "Turkish",
+    "Japanese",
+    "Chinese",
+    "Korean",
+];
 
 pub fn backend_label(id: &str) -> &'static str {
     match id {
@@ -117,7 +209,10 @@ pub fn sends_to(backend: &str, custom_url: &str) -> Option<String> {
                 Some(v6) => v6.split(']').next().unwrap_or(""),
                 None => authority.split(':').next().unwrap_or(""),
             };
-            let local = host.eq_ignore_ascii_case("localhost") || host.starts_with("127.") || host == "::1" || host.ends_with(".localhost");
+            let local = host.eq_ignore_ascii_case("localhost")
+                || host.starts_with("127.")
+                || host == "::1"
+                || host.ends_with(".localhost");
             (!local).then(|| host.to_string())
         }
         other => Some(self::backend(other).map_or(other, |b| b.name).to_string()),
@@ -146,11 +241,33 @@ pub fn default_model(backend: &str) -> &'static str {
 /// the live list replaces it as soon as it loads.
 pub fn fallback_models(backend: &str) -> &'static [&'static str] {
     match backend {
-        "groq" => &["llama-3.1-8b-instant", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "openai/gpt-oss-120b"],
-        "gemini" => &["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.8-flash", "gemini-4-hydrogen"],
-        "openrouter" => &["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free", "nvidia/nemotron-3.5-lightning:free"],
-        "nvidia" => &["google/gemma-4-31b-it", "nvidia/nemotron-3.5-lightning-30b-a3b", "mistralai/mistral-large-4-1t-a52b"],
-        "mistral" => &["mistral-small-latest", "mistral-medium-latest", "mistral-large-latest"],
+        "groq" => &[
+            "llama-3.1-8b-instant",
+            "llama-3.3-70b-versatile",
+            "openai/gpt-oss-20b",
+            "openai/gpt-oss-120b",
+        ],
+        "gemini" => &[
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-4-hydrogen",
+        ],
+        "openrouter" => &[
+            "google/gemma-4-31b-it:free",
+            "google/gemma-4-26b-a4b-it:free",
+            "nvidia/nemotron-3.5-lightning:free",
+        ],
+        "nvidia" => &[
+            "google/gemma-4-31b-it",
+            "nvidia/nemotron-3.5-lightning-30b-a3b",
+            "mistralai/mistral-large-4-1t-a52b",
+        ],
+        "mistral" => &[
+            "mistral-small-latest",
+            "mistral-medium-latest",
+            "mistral-large-latest",
+        ],
         "openai" => &["gpt-4o-mini"],
         "xai" => &["grok-4.20-0309-non-reasoning", "grok-4.3"],
         "fireworks" => &["accounts/fireworks/models/llama-v3p3-70b-instruct"],
@@ -187,12 +304,36 @@ pub struct StyleLabel {
 
 /// One per entry of `STYLES`, in the same order.
 pub const STYLE_LABELS: [StyleLabel; 6] = [
-    StyleLabel { id: "clean", name: "Clean", blurb: "Your own words, with only the mistakes fixed" },
-    StyleLabel { id: "casual", name: "Casual", blurb: "Relaxed, like a chat message" },
-    StyleLabel { id: "formal", name: "Formal", blurb: "Polished and professional, no slang" },
-    StyleLabel { id: "email", name: "Email", blurb: "An email body, with a greeting and sign-off" },
-    StyleLabel { id: "notes", name: "Notes", blurb: "Short bullet points, one idea per line" },
-    StyleLabel { id: "code", name: "Code", blurb: "Keeps code, commands and names exactly as said" },
+    StyleLabel {
+        id: "clean",
+        name: "Clean",
+        blurb: "Your own words, with only the mistakes fixed",
+    },
+    StyleLabel {
+        id: "casual",
+        name: "Casual",
+        blurb: "Relaxed, like a chat message",
+    },
+    StyleLabel {
+        id: "formal",
+        name: "Formal",
+        blurb: "Polished and professional, no slang",
+    },
+    StyleLabel {
+        id: "email",
+        name: "Email",
+        blurb: "An email body, with a greeting and sign-off",
+    },
+    StyleLabel {
+        id: "notes",
+        name: "Notes",
+        blurb: "Short bullet points, one idea per line",
+    },
+    StyleLabel {
+        id: "code",
+        name: "Code",
+        blurb: "Keeps code, commands and names exactly as said",
+    },
 ];
 
 /// The display name and description for a style id, if it is a built-in one.
@@ -240,8 +381,13 @@ impl Setup {
             backend: p.backend.clone(),
             model: model_for(cfg, &p.backend),
             style: style_for(cfg, app).to_string(),
-            instructions: match rule.map(|r| r.instructions.trim()).filter(|i| !i.is_empty()) {
-                Some(more) if !p.instructions.trim().is_empty() => format!("{}\n{more}", p.instructions.trim()),
+            instructions: match rule
+                .map(|r| r.instructions.trim())
+                .filter(|i| !i.is_empty())
+            {
+                Some(more) if !p.instructions.trim().is_empty() => {
+                    format!("{}\n{more}", p.instructions.trim())
+                }
                 Some(more) => more.to_string(),
                 None => p.instructions.clone(),
             },
@@ -253,7 +399,13 @@ impl Setup {
             base_url: p.base_url.clone(),
             api_key: cfg.api_key_for(&p.backend),
             words: dictionary(cfg),
-            replacements: cfg.polish.replacements.iter().filter(|r| !words_in(&r.say).is_empty()).map(|r| (r.say.clone(), r.text.clone())).collect(),
+            replacements: cfg
+                .polish
+                .replacements
+                .iter()
+                .filter(|r| !words_in(&r.say).is_empty())
+                .map(|r| (r.say.clone(), r.text.clone()))
+                .collect(),
         }
     }
 }
@@ -261,7 +413,10 @@ impl Setup {
 /// The rule for the app you are dictating into, if there is one.
 pub fn app_rule<'a>(cfg: &'a Config, app: Option<&str>) -> Option<&'a AppStyle> {
     let app = app?;
-    cfg.polish.apps.iter().find(|r| !r.app.is_empty() && r.app.eq_ignore_ascii_case(app))
+    cfg.polish
+        .apps
+        .iter()
+        .find(|r| !r.app.is_empty() && r.app.eq_ignore_ascii_case(app))
 }
 
 /// The style a take into `app` is written in: its rule's, else the one for
@@ -310,7 +465,11 @@ pub fn add_app_rule(list: &mut Vec<AppStyle>, app: &str, name: &str) -> bool {
     if app.trim().is_empty() || list.iter().any(|r| r.app.eq_ignore_ascii_case(app)) {
         return false;
     }
-    list.push(AppStyle { app: app.trim().to_string(), name: name.trim().to_string(), ..AppStyle::default() });
+    list.push(AppStyle {
+        app: app.trim().to_string(),
+        name: name.trim().to_string(),
+        ..AppStyle::default()
+    });
     true
 }
 
@@ -358,7 +517,9 @@ fn phrase_key(say: &str) -> Vec<String> {
 /// Where this phrase is in the list, case, accents and punctuation aside.
 pub fn find_replacement(list: &[Replacement], say: &str) -> Option<usize> {
     let key = phrase_key(say);
-    (!key.is_empty()).then(|| list.iter().position(|r| phrase_key(&r.say) == key)).flatten()
+    (!key.is_empty())
+        .then(|| list.iter().position(|r| phrase_key(&r.say) == key))
+        .flatten()
 }
 
 /// Add a "say this, get that", or give a phrase already there new text. True
@@ -375,7 +536,10 @@ pub fn set_replacement(list: &mut Vec<Replacement>, say: &str, text: &str) -> bo
             false
         }
         None => {
-            list.push(Replacement { say, text: text.to_string() });
+            list.push(Replacement {
+                say,
+                text: text.to_string(),
+            });
             true
         }
     }
@@ -394,7 +558,9 @@ pub fn import_replacements(list: &mut Vec<Replacement>, text: &str) -> usize {
 
 /// Replacements as plain text: one "say => text" per line.
 pub fn export_replacements(list: &[Replacement]) -> String {
-    list.iter().map(|r| format!("{} => {}\n", r.say, r.text.replace('\n', "\\n"))).collect()
+    list.iter()
+        .map(|r| format!("{} => {}\n", r.say, r.text.replace('\n', "\\n")))
+        .collect()
 }
 
 /// Where each phrase of `list` is said in `text`, whole words, with case,
@@ -402,12 +568,23 @@ pub fn export_replacements(list: &[Replacement]) -> String {
 /// words covered, which entry). Longer phrases win over shorter ones that
 /// start at the same word.
 fn find_said(words: &[Word], list: &[(String, String)]) -> Vec<(usize, usize, usize)> {
-    let mut phrases: Vec<(usize, Vec<String>)> = list.iter().enumerate().map(|(i, (say, _))| (i, phrase_key(say))).filter(|(_, k)| !k.is_empty()).collect();
+    let mut phrases: Vec<(usize, Vec<String>)> = list
+        .iter()
+        .enumerate()
+        .map(|(i, (say, _))| (i, phrase_key(say)))
+        .filter(|(_, k)| !k.is_empty())
+        .collect();
     phrases.sort_by_key(|(_, k)| std::cmp::Reverse(k.len()));
     let mut found = Vec::new();
     let mut i = 0;
     while i < words.len() {
-        let hit = phrases.iter().find(|(_, key)| words.len() - i >= key.len() && words[i..i + key.len()].iter().zip(key).all(|(w, k)| w.folded == *k));
+        let hit = phrases.iter().find(|(_, key)| {
+            words.len() - i >= key.len()
+                && words[i..i + key.len()]
+                    .iter()
+                    .zip(key)
+                    .all(|(w, k)| w.folded == *k)
+        });
         match hit {
             Some((which, key)) => {
                 found.push((i, key.len(), *which));
@@ -458,7 +635,9 @@ pub fn model_for(cfg: &Config, backend: &str) -> String {
 // ── the plain-text files ────────────────────────────────────────────────────
 
 fn data_file(name: &str, template: &str) -> PathBuf {
-    let dir = dirs::data_dir().unwrap_or_else(std::env::temp_dir).join("wrat");
+    let dir = dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("wrat");
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(name);
     if !path.exists() {
@@ -529,7 +708,11 @@ fn adopt_old_files_in(cfg: &mut Config, dir: &std::path::Path) -> Vec<PathBuf> {
     if !lines.is_empty() {
         for line in lines {
             match line.split_once("->") {
-                Some((heard, written)) => drop(set_replacement(&mut cfg.polish.replacements, heard.trim(), written.trim())),
+                Some((heard, written)) => drop(set_replacement(
+                    &mut cfg.polish.replacements,
+                    heard.trim(),
+                    written.trim(),
+                )),
                 None => drop(add_word(&mut cfg.polish.dictionary, &line)),
             }
         }
@@ -544,7 +727,10 @@ fn adopt_old_files_in(cfg: &mut Config, dir: &std::path::Path) -> Vec<PathBuf> {
     let apps = dir.join("app-styles.txt");
     let rules: Vec<(String, String)> = lines_of(apps.clone())
         .iter()
-        .filter_map(|l| l.split_once('=').map(|(app, style)| (app.trim().to_string(), style.trim().to_string())))
+        .filter_map(|l| {
+            l.split_once('=')
+                .map(|(app, style)| (app.trim().to_string(), style.trim().to_string()))
+        })
         .collect();
     if !rules.is_empty() {
         for (app, style) in rules {
@@ -558,7 +744,6 @@ fn adopt_old_files_in(cfg: &mut Config, dir: &std::path::Path) -> Vec<PathBuf> {
     }
     adopted
 }
-
 
 /// The most of a dictionary a speech engine is told: whisper reads only the
 /// last couple of hundred tokens of its prompt, and the cloud engines cap it.
@@ -596,21 +781,32 @@ fn words_in(text: &str) -> Vec<Word> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
     for (k, &(i, c)) in chars.iter().enumerate() {
         let mark = ('\u{300}'..='\u{36f}').contains(&c);
-        let apostrophe = matches!(c, '\'' | '\u{2019}') && start.is_some() && chars.get(k + 1).is_some_and(|(_, n)| n.is_alphanumeric());
+        let apostrophe = matches!(c, '\'' | '\u{2019}')
+            && start.is_some()
+            && chars.get(k + 1).is_some_and(|(_, n)| n.is_alphanumeric());
         if c.is_alphanumeric() || (mark && start.is_some()) || apostrophe {
             start.get_or_insert(i);
         } else if let Some(s) = start.take() {
-            out.push(Word { at: s..i, folded: fold_word(&text[s..i]) });
+            out.push(Word {
+                at: s..i,
+                folded: fold_word(&text[s..i]),
+            });
         }
     }
     if let Some(s) = start {
-        out.push(Word { at: s..text.len(), folded: fold_word(&text[s..]) });
+        out.push(Word {
+            at: s..text.len(),
+            folded: fold_word(&text[s..]),
+        });
     }
     out
 }
 
 fn fold_word(word: &str) -> String {
-    crate::search::fold(word).chars().filter(|c| c.is_alphanumeric()).collect()
+    crate::search::fold(word)
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }
 
 /// Edits between two words (a letter changed, added, dropped, or two
@@ -630,7 +826,9 @@ fn edits(a: &[char], b: &[char], cap: usize) -> usize {
     for i in 1..=n {
         for j in 1..=m {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            let mut v = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            let mut v = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
                 v = v.min(d[i - 2][j - 2] + 1);
             }
@@ -657,7 +855,10 @@ fn near_miss(heard: &str, term: &str) -> bool {
         5..=8 => 1,
         _ => 2,
     };
-    h.len() >= 4 && h.first() == t.first() && h.iter().any(|c| c.is_alphabetic()) && edits(&h, &t, slack) <= slack
+    h.len() >= 4
+        && h.first() == t.first()
+        && h.iter().any(|c| c.is_alphabetic())
+        && edits(&h, &t, slack) <= slack
 }
 
 /// How well `term` (its folded words) matches the text starting at `words`:
@@ -680,7 +881,12 @@ fn match_term(words: &[Word], term: &[String]) -> Option<(u8, usize)> {
             return Some((1, k + 1));
         }
     }
-    if words.len() >= n && words[..n].iter().zip(term).all(|(w, t)| near_miss(&w.folded, t)) {
+    if words.len() >= n
+        && words[..n]
+            .iter()
+            .zip(term)
+            .all(|(w, t)| near_miss(&w.folded, t))
+    {
         return Some((2, n));
     }
     None
@@ -692,7 +898,10 @@ fn cased(term: &str, heard: &str) -> String {
     let starts_upper = heard.chars().next().is_some_and(char::is_uppercase);
     if starts_upper && !term.chars().any(char::is_uppercase) {
         let mut c = term.chars();
-        return c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+        return c
+            .next()
+            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+            .unwrap_or_default();
     }
     term.to_string()
 }
@@ -705,7 +914,15 @@ fn cased(term: &str, heard: &str) -> String {
 pub fn fix_spelling(text: &str, terms: &[String]) -> String {
     let terms: Vec<(&str, Vec<String>)> = terms
         .iter()
-        .map(|t| (t.as_str(), words_in(t).into_iter().map(|w| w.folded).collect::<Vec<_>>()))
+        .map(|t| {
+            (
+                t.as_str(),
+                words_in(t)
+                    .into_iter()
+                    .map(|w| w.folded)
+                    .collect::<Vec<_>>(),
+            )
+        })
         .filter(|(_, parts)| !parts.is_empty())
         .collect();
     if terms.is_empty() {
@@ -717,10 +934,17 @@ pub fn fix_spelling(text: &str, terms: &[String]) -> String {
         let mut best: Option<(u8, usize, &str)> = None;
         let mut tied = false;
         for (term, parts) in &terms {
-            let Some((quality, len)) = match_term(&words[i..], parts) else { continue };
+            let Some((quality, len)) = match_term(&words[i..], parts) else {
+                continue;
+            };
             match best {
-                Some((q, l, t)) if (q, std::cmp::Reverse(l)) == (quality, std::cmp::Reverse(len)) => tied |= t != *term,
-                Some((q, l, _)) if (q, std::cmp::Reverse(l)) < (quality, std::cmp::Reverse(len)) => {}
+                Some((q, l, t))
+                    if (q, std::cmp::Reverse(l)) == (quality, std::cmp::Reverse(len)) =>
+                {
+                    tied |= t != *term
+                }
+                Some((q, l, _))
+                    if (q, std::cmp::Reverse(l)) < (quality, std::cmp::Reverse(len)) => {}
                 _ => {
                     best = Some((quality, len, term));
                     tied = false;
@@ -760,7 +984,9 @@ pub fn strip_fillers(text: &str) -> String {
 /// Is this English? Only used to decide whether "um" and "er" are fillers, so
 /// a rough count of each language's commonest little words is enough.
 fn looks_english(text: &str) -> bool {
-    const EN: [&str; 12] = ["the", "and", "is", "to", "of", "that", "it", "you", "this", "was", "for", "with"];
+    const EN: [&str; 12] = [
+        "the", "and", "is", "to", "of", "that", "it", "you", "this", "was", "for", "with",
+    ];
     const OTHER: [&str; 16] = [
         "der", "die", "das", "und", "ist", "nicht", "ich", "zu", "ein", "wir", // de
         "que", "uma", "não", "para", // pt
@@ -788,7 +1014,10 @@ pub fn strip_fillers_in(text: &str, language: Option<&str>) -> String {
         let bare = word.trim();
         let core = bare.trim_matches(|c: char| !c.is_alphanumeric());
         let lower = core.to_lowercase();
-        if !core.is_empty() && (FILLERS.contains(&lower.as_str()) || (english && FILLERS_EN.contains(&lower.as_str()))) {
+        if !core.is_empty()
+            && (FILLERS.contains(&lower.as_str())
+                || (english && FILLERS_EN.contains(&lower.as_str())))
+        {
             capitalize |= core.chars().next().is_some_and(char::is_uppercase);
             let ends = bare.ends_with(['.', '!', '?']);
             if ends {
@@ -803,7 +1032,10 @@ pub fn strip_fillers_in(text: &str, language: Option<&str>) -> String {
         }
         if capitalize {
             let mut chars = word.chars();
-            let first = chars.next().map(|c| c.to_uppercase().collect::<String>()).unwrap_or_default();
+            let first = chars
+                .next()
+                .map(|c| c.to_uppercase().collect::<String>())
+                .unwrap_or_default();
             out.push(first + chars.as_str());
             capitalize = false;
         } else {
@@ -839,7 +1071,10 @@ fn system_prompt(setup: &Setup) -> String {
         p.push_str(&format!("\nSpell these exactly when they occur: {words}\n"));
     }
     if !setup.instructions.trim().is_empty() {
-        p.push_str(&format!("\nAlso follow these instructions from the user: {}\n", setup.instructions.trim()));
+        p.push_str(&format!(
+            "\nAlso follow these instructions from the user: {}\n",
+            setup.instructions.trim()
+        ));
     }
     p
 }
@@ -870,7 +1105,10 @@ fn chat_any(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
     if setup.backend == "ollama" {
         return chat_ollama(setup, system, user);
     }
-    let url = format!("{}/chat/completions", base_url(&setup.backend, &setup.base_url));
+    let url = format!(
+        "{}/chat/completions",
+        base_url(&setup.backend, &setup.base_url)
+    );
     let body = serde_json::json!({
         "model": setup.model,
         "temperature": 0.2,
@@ -884,12 +1122,23 @@ fn chat_any(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
     if let Some(key) = &setup.api_key {
         req = req.set("Authorization", &format!("Bearer {key}"));
     } else if setup.backend != "custom" {
-        return Err(format!("{} needs an API key, add one in settings", backend_label(&setup.backend)));
+        return Err(format!(
+            "{} needs an API key, add one in settings",
+            backend_label(&setup.backend)
+        ));
     }
     let resp = req.send_string(&body.to_string()).map_err(|e| match e {
         ureq::Error::Status(code, r) => {
-            let detail: String = r.into_string().unwrap_or_default().chars().take(160).collect();
-            format!("{} answered {code}: {detail}", backend_label(&setup.backend))
+            let detail: String = r
+                .into_string()
+                .unwrap_or_default()
+                .chars()
+                .take(160)
+                .collect();
+            format!(
+                "{} answered {code}: {detail}",
+                backend_label(&setup.backend)
+            )
         }
         other => other.to_string(),
     })?;
@@ -933,9 +1182,19 @@ fn chat_ollama(setup: &Setup, system: &str, user: &str) -> Result<String, String
         other => other,
     }
     .map_err(|e| match e {
-        ureq::Error::Status(404, _) => format!("Ollama doesn't have {}: ollama pull {}", setup.model, setup.model),
+        ureq::Error::Status(404, _) => format!(
+            "Ollama doesn't have {}: ollama pull {}",
+            setup.model, setup.model
+        ),
         ureq::Error::Status(code, r) => {
-            format!("Ollama answered {code}: {}", r.into_string().unwrap_or_default().chars().take(160).collect::<String>())
+            format!(
+                "Ollama answered {code}: {}",
+                r.into_string()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(160)
+                    .collect::<String>()
+            )
         }
         ureq::Error::Transport(t) => format!("is Ollama running? ({t})"),
     })?;
@@ -952,13 +1211,30 @@ fn chat_mlx(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
     let bin = crate::engine::find_bin(&["mlx_lm.generate"])
         .ok_or("install with: uv tool install mlx-lm")?;
     let output = std::process::Command::new(bin)
-        .args(["--model", &setup.model, "--system-prompt", system, "--prompt", user])
-        .args(["--max-tokens", "2000", "--temp", "0.2", "--verbose", "False"])
+        .args([
+            "--model",
+            &setup.model,
+            "--system-prompt",
+            system,
+            "--prompt",
+            user,
+        ])
+        .args([
+            "--max-tokens",
+            "2000",
+            "--temp",
+            "0.2",
+            "--verbose",
+            "False",
+        ])
         .args(["--chat-template-config", r#"{"enable_thinking":false}"#])
         .output()
         .map_err(|e| e.to_string())?;
     if !output.status.success() {
-        return Err(format!("mlx failed: {}", crate::engine::tail(&String::from_utf8_lossy(&output.stderr))));
+        return Err(format!(
+            "mlx failed: {}",
+            crate::engine::tail(&String::from_utf8_lossy(&output.stderr))
+        ));
     }
     let text = String::from_utf8_lossy(&output.stdout);
     Some(tidy_reply(&text))
@@ -982,8 +1258,16 @@ pub fn list_models(setup: &Setup) -> Vec<String> {
         return hf_chat_models();
     }
     // Keyed on whether there is a key, never on the key itself.
-    let cache_key = format!("{}|{}|{}", setup.backend, base_url(&setup.backend, &setup.base_url), setup.api_key.is_some());
-    let cached = MODELS.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(&cache_key).cloned()));
+    let cache_key = format!(
+        "{}|{}|{}",
+        setup.backend,
+        base_url(&setup.backend, &setup.base_url),
+        setup.api_key.is_some()
+    );
+    let cached = MODELS
+        .lock()
+        .ok()
+        .and_then(|m| m.as_ref().and_then(|m| m.get(&cache_key).cloned()));
     if let Some((at, ids)) = &cached {
         if at.elapsed() < MODELS_FRESH {
             return ids.clone();
@@ -992,13 +1276,17 @@ pub fn list_models(setup: &Setup) -> Vec<String> {
     match fetch_models(setup) {
         Some(ids) if !ids.is_empty() => {
             if let Ok(mut m) = MODELS.lock() {
-                m.get_or_insert_with(HashMap::new).insert(cache_key, (Instant::now(), ids.clone()));
+                m.get_or_insert_with(HashMap::new)
+                    .insert(cache_key, (Instant::now(), ids.clone()));
             }
             ids
         }
-        _ => cached
-            .map(|(_, ids)| ids)
-            .unwrap_or_else(|| fallback_models(&setup.backend).iter().map(|m| m.to_string()).collect()),
+        _ => cached.map(|(_, ids)| ids).unwrap_or_else(|| {
+            fallback_models(&setup.backend)
+                .iter()
+                .map(|m| m.to_string())
+                .collect()
+        }),
     }
 }
 
@@ -1017,9 +1305,32 @@ fn fetch_models(setup: &Setup) -> Option<Vec<String>> {
 fn chat_models(value: &serde_json::Value) -> Vec<String> {
     let is_chat = |m: &serde_json::Value, id: &str| {
         let id = id.to_lowercase();
-        let named = !["whisper", "embed", "tts", "transcribe", "audio", "guard", "moderation", "image", "dall", "realtime", "ocr", "safety", "retriev", "rerank", "pii", "starcoder", "reward", "veo", "imagen", "lyria", "aqa", "topic-control"]
-            .iter()
-            .any(|skip| id.contains(skip));
+        let named = ![
+            "whisper",
+            "embed",
+            "tts",
+            "transcribe",
+            "audio",
+            "guard",
+            "moderation",
+            "image",
+            "dall",
+            "realtime",
+            "ocr",
+            "safety",
+            "retriev",
+            "rerank",
+            "pii",
+            "starcoder",
+            "reward",
+            "veo",
+            "imagen",
+            "lyria",
+            "aqa",
+            "topic-control",
+        ]
+        .iter()
+        .any(|skip| id.contains(skip));
         // OpenRouter says what goes in and out; text out is what a rewrite needs.
         let text_out = m["architecture"]["output_modalities"]
             .as_array()
@@ -1034,7 +1345,9 @@ fn chat_models(value: &serde_json::Value) -> Vec<String> {
                 .filter_map(|m| {
                     let id = m["id"].as_str()?;
                     let id = id.strip_prefix("models/").unwrap_or(id);
-                    let free = is_free_model(id) || (m["pricing"]["prompt"].as_str() == Some("0") && m["pricing"]["completion"].as_str() == Some("0"));
+                    let free = is_free_model(id)
+                        || (m["pricing"]["prompt"].as_str() == Some("0")
+                            && m["pricing"]["completion"].as_str() == Some("0"));
                     is_chat(m, id).then(|| (!free, id.to_string()))
                 })
                 .collect()
@@ -1046,20 +1359,30 @@ fn chat_models(value: &serde_json::Value) -> Vec<String> {
 }
 
 fn hf_chat_models() -> Vec<String> {
-    let Some(home) = dirs::home_dir() else { return Vec::new() };
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
     let hub = std::env::var("HF_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home.join(".cache").join("huggingface"))
         .join("hub");
-    let Ok(entries) = std::fs::read_dir(hub) else { return Vec::new() };
+    let Ok(entries) = std::fs::read_dir(hub) else {
+        return Vec::new();
+    };
     let mut ids: Vec<String> = entries
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
             let repo = name.strip_prefix("models--")?.replacen("--", "/", 1);
             let low = repo.to_lowercase();
-            let chat = ["llama", "gemma", "qwen", "mistral", "phi", "deepseek", "smol"].iter().any(|k| low.contains(k));
-            let not_chat = ["embed", "whisper", "parakeet", "kokoro", "tts", "rerank"].iter().any(|k| low.contains(k));
+            let chat = [
+                "llama", "gemma", "qwen", "mistral", "phi", "deepseek", "smol",
+            ]
+            .iter()
+            .any(|k| low.contains(k));
+            let not_chat = ["embed", "whisper", "parakeet", "kokoro", "tts", "rerank"]
+                .iter()
+                .any(|k| low.contains(k));
             (chat && !not_chat).then_some(repo)
         })
         .collect();
@@ -1070,11 +1393,13 @@ fn hf_chat_models() -> Vec<String> {
 /// From what a backend offers, the model to start with when you haven't chosen:
 /// dictation wants quick, so the smallest-looking one.
 pub fn pick_quick(models: &[String]) -> Option<String> {
-    ["e2b", "tiny", "mini", "small", "1b", "2b", "3b", "4b", "instant", "8b"]
-        .iter()
-        .find_map(|hint| models.iter().find(|m| m.to_lowercase().contains(hint)))
-        .or(models.first())
-        .cloned()
+    [
+        "e2b", "tiny", "mini", "small", "1b", "2b", "3b", "4b", "instant", "8b",
+    ]
+    .iter()
+    .find_map(|hint| models.iter().find(|m| m.to_lowercase().contains(hint)))
+    .or(models.first())
+    .cloned()
 }
 
 /// The whole pipeline. Returns the text, and a note when part of it failed.
@@ -1171,7 +1496,9 @@ pub(crate) mod tests {
         let ids: Vec<&str> = super::STYLES.iter().map(|(id, ..)| *id).collect();
         let labelled: Vec<&str> = super::STYLE_LABELS.iter().map(|l| l.id).collect();
         assert_eq!(ids, labelled);
-        assert!(super::STYLE_LABELS.iter().all(|l| l.name.starts_with(char::is_uppercase) && !l.blurb.is_empty()));
+        assert!(super::STYLE_LABELS
+            .iter()
+            .all(|l| l.name.starts_with(char::is_uppercase) && !l.blurb.is_empty()));
     }
 
     use super::*;
@@ -1186,27 +1513,51 @@ pub(crate) mod tests {
             {"id": "models/gemini-embedding-2"},
             {"id": "models/gemini-3.5-flash-lite"},
         ]});
-        assert_eq!(chat_models(&answer), ["z/small:free", "a/paid", "b/paid", "gemini-3.5-flash-lite"]);
+        assert_eq!(
+            chat_models(&answer),
+            ["z/small:free", "a/paid", "b/paid", "gemini-3.5-flash-lite"]
+        );
         // Every hosted backend has somewhere to get a key and something to offer offline.
         for b in CATALOG.iter().filter(|b| needs_key(b.id)) {
             assert!(b.key_url.starts_with("https://"), "{}", b.id);
-            assert!(fallback_models(b.id).contains(&default_model(b.id)), "{}", b.id);
+            assert!(
+                fallback_models(b.id).contains(&default_model(b.id)),
+                "{}",
+                b.id
+            );
             assert_ne!(backend_label(b.id), "unknown");
         }
         assert_eq!(CATALOG.len() + 1, BACKENDS.len());
-        assert!(BACKENDS.iter().all(|id| id.is_empty() || backend(id).is_some()));
+        assert!(BACKENDS
+            .iter()
+            .all(|id| id.is_empty() || backend(id).is_some()));
     }
 
     #[test]
     fn fillers_go_and_sentences_stay_whole() {
-        assert_eq!(strip_fillers_in("Um, so the plan, uh, is good.", Some("en")), "So the plan, is good.");
+        assert_eq!(
+            strip_fillers_in("Um, so the plan, uh, is good.", Some("en")),
+            "So the plan, is good."
+        );
         assert_eq!(strip_fillers_in("It works, um.", Some("en")), "It works.");
         // Detected language: English text still loses its um...
-        assert_eq!(strip_fillers("Um, so the plan is that it works, um, for you."), "So the plan is that it works, for you.");
+        assert_eq!(
+            strip_fillers("Um, so the plan is that it works, um, for you."),
+            "So the plan is that it works, for you."
+        );
         // ...and German keeps two perfectly good words.
-        assert_eq!(strip_fillers("Er kommt um drei und das ist nicht zu spät."), "Er kommt um drei und das ist nicht zu spät.");
-        assert_eq!(strip_fillers_in("Er kommt um drei, uh, glaube ich.", Some("de")), "Er kommt um drei, glaube ich.");
-        assert_eq!(strip_fillers_in("It is 5 mm wide", Some("en")), "It is 5 mm wide");
+        assert_eq!(
+            strip_fillers("Er kommt um drei und das ist nicht zu spät."),
+            "Er kommt um drei und das ist nicht zu spät."
+        );
+        assert_eq!(
+            strip_fillers_in("Er kommt um drei, uh, glaube ich.", Some("de")),
+            "Er kommt um drei, glaube ich."
+        );
+        assert_eq!(
+            strip_fillers_in("It is 5 mm wide", Some("en")),
+            "It is 5 mm wide"
+        );
         assert_eq!(strip_fillers("Hmm. Next one"), "Next one");
         // Words that merely contain a filler survive.
         assert_eq!(strip_fillers("umbrella and summer"), "umbrella and summer");
@@ -1214,14 +1565,25 @@ pub(crate) mod tests {
     }
 
     fn said(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
-        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
     }
 
     #[test]
     fn replacements_match_whole_phrases_whatever_the_case_and_punctuation() {
-        let list = said(&[("my email", "ege@example.com"), ("sign off", "Thanks,\nEge"), ("email", "E-MAIL"), ("rat tui", "ratatui")]);
+        let list = said(&[
+            ("my email", "ege@example.com"),
+            ("sign off", "Thanks,\nEge"),
+            ("email", "E-MAIL"),
+            ("rat tui", "ratatui"),
+        ]);
         let x = |t: &str| expand(t, &list);
-        assert_eq!(x("send it to my email, thanks"), "send it to ege@example.com, thanks");
+        assert_eq!(
+            x("send it to my email, thanks"),
+            "send it to ege@example.com, thanks"
+        );
         assert_eq!(x("Send it to My Email."), "Send it to ege@example.com.");
         // All that was said: just the text, without the engine's full stop.
         assert_eq!(x("My email."), "ege@example.com");
@@ -1240,20 +1602,58 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // Just the template: nothing to adopt, nothing touched.
-        std::fs::write(dir.join("snippets.txt"), "# Say the cue\n#   sign off => x\n").unwrap();
+        std::fs::write(
+            dir.join("snippets.txt"),
+            "# Say the cue\n#   sign off => x\n",
+        )
+        .unwrap();
         let mut cfg = Config::default();
         assert!(adopt_old_files_in(&mut cfg, &dir).is_empty());
-        std::fs::write(dir.join("dictionary.txt"), "# words\nSupabase\nrat tui -> ratatui\n").unwrap();
+        std::fs::write(
+            dir.join("dictionary.txt"),
+            "# words\nSupabase\nrat tui -> ratatui\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("snippets.txt"), "sign off => Thanks,\\nEge\n").unwrap();
-        std::fs::write(dir.join("app-styles.txt"), "# Style per app\ncom.apple.mail = email\n").unwrap();
+        std::fs::write(
+            dir.join("app-styles.txt"),
+            "# Style per app\ncom.apple.mail = email\n",
+        )
+        .unwrap();
         cfg.polish.dictionary.push("supabase".into());
         let files = adopt_old_files_in(&mut cfg, &dir);
-        assert_eq!(files, vec![dir.join("dictionary.txt"), dir.join("snippets.txt"), dir.join("app-styles.txt")]);
-        assert_eq!((cfg.polish.apps[0].app.as_str(), cfg.polish.apps[0].style.as_str()), ("com.apple.mail", "email"));
-        assert_eq!(cfg.polish.dictionary, ["supabase"], "already there, case aside");
+        assert_eq!(
+            files,
+            vec![
+                dir.join("dictionary.txt"),
+                dir.join("snippets.txt"),
+                dir.join("app-styles.txt")
+            ]
+        );
+        assert_eq!(
+            (
+                cfg.polish.apps[0].app.as_str(),
+                cfg.polish.apps[0].style.as_str()
+            ),
+            ("com.apple.mail", "email")
+        );
+        assert_eq!(
+            cfg.polish.dictionary,
+            ["supabase"],
+            "already there, case aside"
+        );
         assert_eq!(
             cfg.polish.replacements,
-            vec![Replacement { say: "rat tui".into(), text: "ratatui".into() }, Replacement { say: "sign off".into(), text: "Thanks,\nEge".into() }]
+            vec![
+                Replacement {
+                    say: "rat tui".into(),
+                    text: "ratatui".into()
+                },
+                Replacement {
+                    say: "sign off".into(),
+                    text: "Thanks,\nEge".into()
+                }
+            ]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1265,20 +1665,49 @@ pub(crate) mod tests {
         cfg.polish.instructions = "British spelling.".into();
         cfg.polish.translate = "German".into();
         assert!(add_app_rule(&mut cfg.polish.apps, "com.apple.mail", "Mail"));
-        assert!(!add_app_rule(&mut cfg.polish.apps, "COM.APPLE.MAIL", "Mail"), "one rule per app");
+        assert!(
+            !add_app_rule(&mut cfg.polish.apps, "COM.APPLE.MAIL", "Mail"),
+            "one rule per app"
+        );
         add_app_rule(&mut cfg.polish.apps, "com.tinyspeck.slackmacgap", "Slack");
         add_app_rule(&mut cfg.polish.apps, "com.microsoft.VSCode", "Code");
         cfg.polish.apps[0].style = "email".into();
-        cfg.polish.apps[1] = AppStyle { style: "casual".into(), translate: "off".into(), instructions: "No emoji.".into(), ..cfg.polish.apps[1].clone() };
+        cfg.polish.apps[1] = AppStyle {
+            style: "casual".into(),
+            translate: "off".into(),
+            instructions: "No emoji.".into(),
+            ..cfg.polish.apps[1].clone()
+        };
         cfg.polish.apps[2].translate = "English".into();
         let mail = Setup::from_cfg(&cfg, Some("com.apple.mail"));
-        assert_eq!((mail.style.as_str(), mail.translate.as_str(), mail.instructions.as_str()), ("email", "German", "British spelling."));
+        assert_eq!(
+            (
+                mail.style.as_str(),
+                mail.translate.as_str(),
+                mail.instructions.as_str()
+            ),
+            ("email", "German", "British spelling.")
+        );
         let slack = Setup::from_cfg(&cfg, Some("com.tinyspeck.slackmacgap"));
-        assert_eq!((slack.style.as_str(), slack.translate.as_str(), slack.instructions.as_str()), ("casual", "", "British spelling.\nNo emoji."));
+        assert_eq!(
+            (
+                slack.style.as_str(),
+                slack.translate.as_str(),
+                slack.instructions.as_str()
+            ),
+            ("casual", "", "British spelling.\nNo emoji.")
+        );
         let code = Setup::from_cfg(&cfg, Some("com.microsoft.VSCode"));
-        assert_eq!((code.style.as_str(), code.translate.as_str()), ("formal", "English"), "no style of its own: the one for everything");
+        assert_eq!(
+            (code.style.as_str(), code.translate.as_str()),
+            ("formal", "English"),
+            "no style of its own: the one for everything"
+        );
         let other = Setup::from_cfg(&cfg, Some("com.apple.Notes"));
-        assert_eq!((other.style.as_str(), other.translate.as_str()), ("formal", "German"));
+        assert_eq!(
+            (other.style.as_str(), other.translate.as_str()),
+            ("formal", "German")
+        );
         // The capsule names the style only while a rewrite is on.
         assert_eq!(style_shown(&cfg, Some("com.apple.mail")), None);
         cfg.polish.backend = "ollama".into();
@@ -1295,10 +1724,20 @@ pub(crate) mod tests {
         add_app_rule(&mut cfg.polish.apps, "com.apple.mail", "Mail");
         cfg.polish.apps[0].style = "email".into();
         cfg.polish.apps[0].instructions = "Sign as Ege.".into();
-        run("see you tomorrow", &Setup::from_cfg(&cfg, Some("com.apple.mail")));
-        run("see you tomorrow", &Setup::from_cfg(&cfg, Some("com.apple.Notes")));
+        run(
+            "see you tomorrow",
+            &Setup::from_cfg(&cfg, Some("com.apple.mail")),
+        );
+        run(
+            "see you tomorrow",
+            &Setup::from_cfg(&cfg, Some("com.apple.Notes")),
+        );
         let sent = seen.lock().unwrap().clone();
-        assert!(sent[0].0.contains(style_text("email")) && sent[0].0.contains("Sign as Ege."), "{}", sent[0].0);
+        assert!(
+            sent[0].0.contains(style_text("email")) && sent[0].0.contains("Sign as Ege."),
+            "{}",
+            sent[0].0
+        );
         assert!(sent[1].0.contains(style_text("clean")) && !sent[1].0.contains("Sign as Ege."));
     }
 
@@ -1306,12 +1745,30 @@ pub(crate) mod tests {
     fn replacements_import_and_export_as_plain_text() {
         let mut list = Vec::new();
         assert!(set_replacement(&mut list, "my  email", "a@b.c"));
-        assert!(!set_replacement(&mut list, "My Email", "x@y.z"), "the same phrase gets new text");
-        assert_eq!(list, vec![Replacement { say: "my email".into(), text: "x@y.z".into() }]);
+        assert!(
+            !set_replacement(&mut list, "My Email", "x@y.z"),
+            "the same phrase gets new text"
+        );
+        assert_eq!(
+            list,
+            vec![Replacement {
+                say: "my email".into(),
+                text: "x@y.z".into()
+            }]
+        );
         assert!(!set_replacement(&mut list, " ,. ", "nothing to say"));
-        assert_eq!(import_replacements(&mut list, "# mine\nsign off => Thanks,\\nEge\nrat tui -> ratatui\nno arrow here\n"), 2);
+        assert_eq!(
+            import_replacements(
+                &mut list,
+                "# mine\nsign off => Thanks,\\nEge\nrat tui -> ratatui\nno arrow here\n"
+            ),
+            2
+        );
         let text = export_replacements(&list);
-        assert_eq!(text, "my email => x@y.z\nsign off => Thanks,\\nEge\nrat tui => ratatui\n");
+        assert_eq!(
+            text,
+            "my email => x@y.z\nsign off => Thanks,\\nEge\nrat tui => ratatui\n"
+        );
         let mut again = Vec::new();
         import_replacements(&mut again, &text);
         assert_eq!(again, list);
@@ -1324,19 +1781,39 @@ pub(crate) mod tests {
 
     #[test]
     fn dictionary_words_are_spelled_as_written() {
-        let words = list(&["Supabase", "Ege Seçgin", "ratatui", "Kubernetes", "PostgreSQL"]);
+        let words = list(&[
+            "Supabase",
+            "Ege Seçgin",
+            "ratatui",
+            "Kubernetes",
+            "PostgreSQL",
+        ]);
         let fix = |t: &str| fix_spelling(t, &words);
         // Case, accents, spacing.
-        assert_eq!(fix("we use supabase and POSTGRESQL."), "we use Supabase and PostgreSQL.");
+        assert_eq!(
+            fix("we use supabase and POSTGRESQL."),
+            "we use Supabase and PostgreSQL."
+        );
         assert_eq!(fix("ask ege secgin about it"), "ask Ege Seçgin about it");
         assert_eq!(fix("supa base, rata tui"), "Supabase, ratatui");
-        assert_eq!(fix("Ratatui is a crate"), "Ratatui is a crate", "a sentence still starts with a capital");
+        assert_eq!(
+            fix("Ratatui is a crate"),
+            "Ratatui is a crate",
+            "a sentence still starts with a capital"
+        );
         // Near misses, on long words only.
-        assert_eq!(fix("deploy it on kubernetis today"), "deploy it on Kubernetes today");
+        assert_eq!(
+            fix("deploy it on kubernetis today"),
+            "deploy it on Kubernetes today"
+        );
         assert_eq!(fix("supabass works"), "Supabase works");
         // Whole words only, and nothing that merely looks alike.
         assert_eq!(fix("supabases and the base"), "supabases and the base");
-        assert_eq!(fix("upabase"), "upabase", "the first letter is never the mistake");
+        assert_eq!(
+            fix("upabase"),
+            "upabase",
+            "the first letter is never the mistake"
+        );
         assert_eq!(fix("the cloud"), "the cloud");
         // Two entries equally close: neither.
         let twins = list(&["Marlena", "Marlene"]);
@@ -1348,9 +1825,18 @@ pub(crate) mod tests {
     #[test]
     fn dictionaries_import_and_export_as_plain_text() {
         let mut words = list(&["Supabase"]);
-        assert_eq!(import_words(&mut words, "# mine\nratatui\n\n  SUPABASE \nEge   Seçgin\nratatui\n"), 2);
+        assert_eq!(
+            import_words(
+                &mut words,
+                "# mine\nratatui\n\n  SUPABASE \nEge   Seçgin\nratatui\n"
+            ),
+            2
+        );
         assert_eq!(words, list(&["Supabase", "ratatui", "Ege Seçgin"]));
-        assert!(!add_word(&mut words, "ege secgin"), "accents aside, it is there");
+        assert!(
+            !add_word(&mut words, "ege secgin"),
+            "accents aside, it is there"
+        );
         assert_eq!(export_words(&words), "Supabase\nratatui\nEge Seçgin\n");
         let mut again = Vec::new();
         import_words(&mut again, &export_words(&words));
@@ -1391,7 +1877,16 @@ pub(crate) mod tests {
                 let mut body = vec![0; length];
                 let _ = reader.read_exact(&mut body);
                 let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
-                let (system, user) = (request["messages"][0]["content"].as_str().unwrap_or("").to_string(), request["messages"][1]["content"].as_str().unwrap_or("").to_string());
+                let (system, user) = (
+                    request["messages"][0]["content"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string(),
+                    request["messages"][1]["content"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string(),
+                );
                 let answer = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": reply(&system, &user)}}]}).to_string();
                 kept.lock().unwrap().push((system, user));
                 let mut out = stream;
@@ -1403,11 +1898,19 @@ pub(crate) mod tests {
 
     /// The text inside the transcript tags, as a rewrite that changes nothing.
     pub(crate) fn echo(_: &str, user: &str) -> String {
-        user.trim_start_matches("<transcript>").trim_end_matches("</transcript>").to_string()
+        user.trim_start_matches("<transcript>")
+            .trim_end_matches("</transcript>")
+            .to_string()
     }
 
     pub(crate) fn custom_setup(url: &str) -> Setup {
-        Setup { backend: "custom".into(), base_url: url.into(), model: "stand-in".into(), style: "clean".into(), ..Setup::default() }
+        Setup {
+            backend: "custom".into(),
+            base_url: url.into(),
+            model: "stand-in".into(),
+            style: "clean".into(),
+            ..Setup::default()
+        }
     }
 
     #[test]
@@ -1419,11 +1922,17 @@ pub(crate) mod tests {
         let (text, note) = run("we moved to supabass", &setup);
         assert_eq!((text.as_str(), note), ("we moved to supabass", None));
         let (system, user) = seen.lock().unwrap()[0].clone();
-        assert!(system.contains("Spell these exactly when they occur: Supabase"), "{system}");
+        assert!(
+            system.contains("Spell these exactly when they occur: Supabase"),
+            "{system}"
+        );
         assert_eq!(user, "<transcript>we moved to supabass</transcript>");
         // Without one, and when one fails: put right here.
         setup.backend.clear();
-        assert_eq!(run("we moved to supabass", &setup).0, "we moved to Supabase");
+        assert_eq!(
+            run("we moved to supabass", &setup).0,
+            "we moved to Supabase"
+        );
         let mut broken = custom_setup("http://127.0.0.1:9/v1");
         broken.words = setup.words.clone();
         let (text, note) = run("we moved to supabass", &broken);
@@ -1440,20 +1949,38 @@ pub(crate) mod tests {
     fn replacements_survive_the_rewrite_word_for_word() {
         let (url, seen) = stand_in_server(shout);
         let mut setup = custom_setup(&url);
-        setup.replacements = said(&[("my signature", "Best,\nEge Seçgin\nege@example.com"), ("my link", "https://cal.com/ege")]);
+        setup.replacements = said(&[
+            ("my signature", "Best,\nEge Seçgin\nege@example.com"),
+            ("my link", "https://cal.com/ege"),
+        ]);
         // The model sees a token, never the saved text, and can't change it.
-        let (text, note) = run("um here is my link and my signature", &Setup { fillers: true, ..setup.clone() });
+        let (text, note) = run(
+            "um here is my link and my signature",
+            &Setup {
+                fillers: true,
+                ..setup.clone()
+            },
+        );
         assert_eq!(note, None);
-        assert_eq!(text, "HERE IS https://cal.com/ege AND Best,\nEge Seçgin\nege@example.com");
+        assert_eq!(
+            text,
+            "HERE IS https://cal.com/ege AND Best,\nEge Seçgin\nege@example.com"
+        );
         let (_, user) = seen.lock().unwrap().last().cloned().unwrap();
         assert_eq!(user, "<transcript>here is [[2]] and [[1]]</transcript>");
         // Only the phrase: no model at all, and exactly the text.
         let asked = seen.lock().unwrap().len();
-        assert_eq!(run("My signature.", &setup).0, "Best,\nEge Seçgin\nege@example.com");
+        assert_eq!(
+            run("My signature.", &setup).0,
+            "Best,\nEge Seçgin\nege@example.com"
+        );
         assert_eq!(seen.lock().unwrap().len(), asked);
         // Without a rewrite: expanded all the same.
         setup.backend.clear();
-        assert_eq!(run("Here is my link.", &setup).0, "Here is https://cal.com/ege.");
+        assert_eq!(
+            run("Here is my link.", &setup).0,
+            "Here is https://cal.com/ege."
+        );
     }
 
     #[test]

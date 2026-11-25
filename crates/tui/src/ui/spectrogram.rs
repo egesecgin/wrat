@@ -3,8 +3,8 @@
 //! double vertical resolution. Frequency runs bottom→top on a log scale,
 //! time scrolls right→left.
 
-use crate::ui::theme::Heat;
 use crate::dsp::{Spectro, FFT_SIZE};
+use crate::ui::theme::Heat;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::Widget;

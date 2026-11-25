@@ -70,7 +70,10 @@ pub enum InputFor {
     /// The phrase of a replacement (new, or the one at this place).
     Say(Option<usize>),
     /// Then its text.
-    Text { say: String, at: Option<usize> },
+    Text {
+        say: String,
+        at: Option<usize>,
+    },
     /// An app to give a rule.
     App,
     /// A rule's own instructions.
@@ -178,10 +181,18 @@ impl App {
     /// don't have.
     pub(crate) fn polish_default_model(&mut self) {
         let backend = &self.cfg.polish.backend;
-        if self.screen != Screen::Polish || backend.is_empty() || self.cfg.polish.models.contains_key(backend) {
+        if self.screen != Screen::Polish
+            || backend.is_empty()
+            || self.cfg.polish.models.contains_key(backend)
+        {
             return;
         }
-        let models = self.polish_ui.models.lock().map(|m| m.clone()).unwrap_or_default();
+        let models = self
+            .polish_ui
+            .models
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default();
         if let Some(model) = polish::pick_quick(&models) {
             self.cfg.polish.models.insert(backend.clone(), model);
             self.cfg.save();
@@ -218,7 +229,9 @@ impl App {
         let running = self.polish_ui.running.lock().ok()?;
         let hits: Vec<&(String, String)> = running
             .iter()
-            .filter(|(name, id)| name.to_lowercase().starts_with(&typed) || id.to_lowercase().starts_with(&typed))
+            .filter(|(name, id)| {
+                name.to_lowercase().starts_with(&typed) || id.to_lowercase().starts_with(&typed)
+            })
             .collect();
         if hits.is_empty() {
             return None;
@@ -246,17 +259,50 @@ impl App {
             1 => format!("1 {one}"),
             n => format!("{n} {many}"),
         };
-        let cut = |s: &str| if s.trim().is_empty() { "none".to_string() } else { s.trim().chars().take(24).collect() };
+        let cut = |s: &str| {
+            if s.trim().is_empty() {
+                "none".to_string()
+            } else {
+                s.trim().chars().take(24).collect()
+            }
+        };
         vec![
-            ("remove um/uh", if p.fillers { "on" } else { "off" }.to_string()),
+            (
+                "remove um/uh",
+                if p.fillers { "on" } else { "off" }.to_string(),
+            ),
             ("AI rewrite", polish::backend_label(&p.backend).to_string()),
             ("clean", clean_label(p.clean).to_string()),
-            ("model", if p.backend.is_empty() { "-".into() } else { polish::model_for(&self.cfg, &p.backend) }),
-            ("style", if p.style.is_empty() { "clean".to_string() } else { p.style.clone() }),
+            (
+                "model",
+                if p.backend.is_empty() {
+                    "-".into()
+                } else {
+                    polish::model_for(&self.cfg, &p.backend)
+                },
+            ),
+            (
+                "style",
+                if p.style.is_empty() {
+                    "clean".to_string()
+                } else {
+                    p.style.clone()
+                },
+            ),
             ("instructions", cut(&p.instructions)),
-            ("server URL", if p.base_url.is_empty() { "localhost:1234/v1".into() } else { p.base_url.clone() }),
+            (
+                "server URL",
+                if p.base_url.is_empty() {
+                    "localhost:1234/v1".into()
+                } else {
+                    p.base_url.clone()
+                },
+            ),
             ("dictionary", count(p.dictionary.len(), "word", "words")),
-            ("replacements", count(p.replacements.len(), "phrase", "phrases")),
+            (
+                "replacements",
+                count(p.replacements.len(), "phrase", "phrases"),
+            ),
             ("styles per app", count(p.apps.len(), "app", "apps")),
         ]
     }
@@ -268,9 +314,15 @@ impl App {
                 InputFor::Say(_) => "the words you will say; case and punctuation don't matter",
                 InputFor::Text { .. } => "exactly what they become; \\n starts a new line",
                 InputFor::App => "an open app's name or a bundle id; tab completes",
-                InputFor::Instructions(_) => "followed in this app, after the instructions for everything",
-                InputFor::Import if input.kind == ListKind::Apps => "a file exported from here; rules for apps already listed are kept",
-                InputFor::Import => "a text file, one entry per line; entries already here are kept",
+                InputFor::Instructions(_) => {
+                    "followed in this app, after the instructions for everything"
+                }
+                InputFor::Import if input.kind == ListKind::Apps => {
+                    "a file exported from here; rules for apps already listed are kept"
+                }
+                InputFor::Import => {
+                    "a text file, one entry per line; entries already here are kept"
+                }
                 InputFor::Export => "a file to write; it is replaced if it is there",
             };
         }
@@ -302,7 +354,9 @@ impl App {
         }
         match self.cfg.polish.clean {
             CleanMode::Always => "every take is cleaned up",
-            CleanMode::Key => "only takes you press c during are cleaned up; the others are pasted as said",
+            CleanMode::Key => {
+                "only takes you press c during are cleaned up; the others are pasted as said"
+            }
             CleanMode::Off => "takes are pasted as said",
         }
     }
@@ -313,7 +367,11 @@ impl App {
                 return None;
             }
             let n = items.len() as i32;
-            let i = items.iter().position(|c| c == cur).map(|i| i as i32).unwrap_or(-1);
+            let i = items
+                .iter()
+                .position(|c| c == cur)
+                .map(|i| i as i32)
+                .unwrap_or(-1);
             Some(items[(i + dir).rem_euclid(n) as usize].clone())
         };
         match self.polish_ui.sel {
@@ -329,14 +387,24 @@ impl App {
             3 => {
                 let backend = self.cfg.polish.backend.clone();
                 let cur = polish::model_for(&self.cfg, &backend);
-                let items = self.polish_ui.models.lock().map(|m| m.clone()).unwrap_or_default();
+                let items = self
+                    .polish_ui
+                    .models
+                    .lock()
+                    .map(|m| m.clone())
+                    .unwrap_or_default();
                 if let Some(m) = bump(&items, &cur) {
                     self.cfg.polish.models.insert(backend, m);
                 }
             }
             4 => {
-                let items: Vec<String> = polish::STYLES.iter().map(|(n, ..)| n.to_string()).collect();
-                let cur = if self.cfg.polish.style.is_empty() { "clean".to_string() } else { self.cfg.polish.style.clone() };
+                let items: Vec<String> =
+                    polish::STYLES.iter().map(|(n, ..)| n.to_string()).collect();
+                let cur = if self.cfg.polish.style.is_empty() {
+                    "clean".to_string()
+                } else {
+                    self.cfg.polish.style.clone()
+                };
                 if let Some(s) = bump(&items, &cur) {
                     self.cfg.polish.style = s;
                 }
@@ -431,8 +499,12 @@ impl App {
             return;
         }
         match code {
-            KeyCode::Up | KeyCode::Char('k') => self.polish_ui.sel = self.polish_ui.sel.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => self.polish_ui.sel = (self.polish_ui.sel + 1).min(POLISH_ROWS - 1),
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.polish_ui.sel = self.polish_ui.sel.saturating_sub(1)
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.polish_ui.sel = (self.polish_ui.sel + 1).min(POLISH_ROWS - 1)
+            }
             KeyCode::Left | KeyCode::Char('h') => self.polish_cycle(-1),
             KeyCode::Right | KeyCode::Char('l') | KeyCode::Char(' ') => self.polish_cycle(1),
             KeyCode::Enter => self.polish_apply(),
@@ -456,7 +528,9 @@ impl App {
         match code {
             KeyCode::Esc | KeyCode::Char('q') => self.polish_ui.list_focus = false,
             KeyCode::Up | KeyCode::Char('k') => self.polish_ui.list_sel[k] = sel.saturating_sub(1),
-            KeyCode::Down | KeyCode::Char('j') => self.polish_ui.list_sel[k] = (sel + 1).min(len.saturating_sub(1)),
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.polish_ui.list_sel[k] = (sel + 1).min(len.saturating_sub(1))
+            }
             KeyCode::Home | KeyCode::Char('g') => self.polish_ui.list_sel[k] = 0,
             KeyCode::End | KeyCode::Char('G') => self.polish_ui.list_sel[k] = len.saturating_sub(1),
             KeyCode::Char('a') => {
@@ -473,8 +547,13 @@ impl App {
                 let p = &self.cfg.polish;
                 self.polish_ui.input = match kind {
                     ListKind::Words => open(InputFor::Word(Some(sel)), p.dictionary[sel].clone()),
-                    ListKind::Replacements => open(InputFor::Say(Some(sel)), p.replacements[sel].say.clone()),
-                    ListKind::Apps => open(InputFor::Instructions(sel), p.apps[sel].instructions.clone()),
+                    ListKind::Replacements => {
+                        open(InputFor::Say(Some(sel)), p.replacements[sel].say.clone())
+                    }
+                    ListKind::Apps => open(
+                        InputFor::Instructions(sel),
+                        p.apps[sel].instructions.clone(),
+                    ),
                 };
             }
             KeyCode::Char('d') | KeyCode::Delete | KeyCode::Backspace if len > 0 => {
@@ -484,15 +563,25 @@ impl App {
                     ListKind::Replacements => p.replacements.remove(sel).say,
                     ListKind::Apps => {
                         let r = p.apps.remove(sel);
-                        if r.name.is_empty() { r.app } else { r.name }
+                        if r.name.is_empty() {
+                            r.app
+                        } else {
+                            r.name
+                        }
                     }
                 };
                 self.polish_ui.list_sel[k] = sel.min(len.saturating_sub(2));
                 self.cfg.save();
                 self.polish_ui.note = Some(format!("removed {gone}"));
             }
-            KeyCode::Left | KeyCode::Char('h') | KeyCode::Right | KeyCode::Char('l') if kind == ListKind::Apps && len > 0 => {
-                let dir = if matches!(code, KeyCode::Left | KeyCode::Char('h')) { -1 } else { 1 };
+            KeyCode::Left | KeyCode::Char('h') | KeyCode::Right | KeyCode::Char('l')
+                if kind == ListKind::Apps && len > 0 =>
+            {
+                let dir = if matches!(code, KeyCode::Left | KeyCode::Char('h')) {
+                    -1
+                } else {
+                    1
+                };
                 let mut styles = vec![""];
                 styles.extend(polish::STYLES.iter().map(|(n, ..)| *n));
                 let rule = &mut self.cfg.polish.apps[sel];
@@ -508,8 +597,12 @@ impl App {
                 rule.translate = langs[(i + 1) % langs.len()].to_string();
                 self.cfg.save();
             }
-            KeyCode::Char('i') => self.polish_ui.input = open(InputFor::Import, kind.default_file().to_string()),
-            KeyCode::Char('x') => self.polish_ui.input = open(InputFor::Export, kind.default_file().to_string()),
+            KeyCode::Char('i') => {
+                self.polish_ui.input = open(InputFor::Import, kind.default_file().to_string())
+            }
+            KeyCode::Char('x') => {
+                self.polish_ui.input = open(InputFor::Export, kind.default_file().to_string())
+            }
             _ => {}
         }
     }
@@ -521,7 +614,9 @@ impl App {
             None => return,
         };
         let suggestion = self.app_suggestion(&typed, 0);
-        let Some(input) = self.polish_ui.input.as_mut() else { return };
+        let Some(input) = self.polish_ui.input.as_mut() else {
+            return;
+        };
         match code {
             KeyCode::Esc => self.polish_ui.input = None,
             KeyCode::Backspace => {
@@ -559,7 +654,10 @@ impl App {
                     let i = at.unwrap_or(p.dictionary.len()).min(p.dictionary.len());
                     p.dictionary.insert(i, added);
                     self.polish_ui.list_sel[k] = i;
-                    format!("{} {trimmed}", if old.is_some() { "changed to" } else { "added" })
+                    format!(
+                        "{} {trimmed}",
+                        if old.is_some() { "changed to" } else { "added" }
+                    )
                 } else {
                     if let (Some(i), Some(old)) = (at, old) {
                         p.dictionary.insert(i, old);
@@ -569,27 +667,46 @@ impl App {
             }
             InputFor::Say(at) => {
                 // On to the text, with what it says now when editing.
-                let current = at.and_then(|i| p.replacements.get(i)).map(|r| r.text.replace('\n', "\\n")).unwrap_or_default();
-                self.polish_ui.input = Some(ListInput { kind, what: InputFor::Text { say: trimmed, at }, text: current });
+                let current = at
+                    .and_then(|i| p.replacements.get(i))
+                    .map(|r| r.text.replace('\n', "\\n"))
+                    .unwrap_or_default();
+                self.polish_ui.input = Some(ListInput {
+                    kind,
+                    what: InputFor::Text { say: trimmed, at },
+                    text: current,
+                });
                 return;
             }
             InputFor::Text { say, at } => {
                 let text = text.trim().replace("\\n", "\n");
                 if let Some(i) = at {
                     // A renamed phrase leaves its old entry behind.
-                    if polish::find_replacement(&p.replacements, &say) != Some(i) && i < p.replacements.len() {
+                    if polish::find_replacement(&p.replacements, &say) != Some(i)
+                        && i < p.replacements.len()
+                    {
                         p.replacements.remove(i);
                     }
                 }
                 let new = polish::set_replacement(&mut p.replacements, &say, &text);
-                self.polish_ui.list_sel[k] = polish::find_replacement(&p.replacements, &say).unwrap_or(0);
-                if new { format!("\"{say}\" added") } else { format!("\"{say}\" changed") }
+                self.polish_ui.list_sel[k] =
+                    polish::find_replacement(&p.replacements, &say).unwrap_or(0);
+                if new {
+                    format!("\"{say}\" added")
+                } else {
+                    format!("\"{say}\" changed")
+                }
             }
             InputFor::App => {
-                let found = self.app_suggestion(&trimmed, 0).filter(|(name, id)| name.eq_ignore_ascii_case(&trimmed) || id.eq_ignore_ascii_case(&trimmed));
+                let found = self.app_suggestion(&trimmed, 0).filter(|(name, id)| {
+                    name.eq_ignore_ascii_case(&trimmed) || id.eq_ignore_ascii_case(&trimmed)
+                });
                 let (name, id) = match found {
                     Some(pair) => pair,
-                    None => (trimmed.rsplit('.').next().unwrap_or(&trimmed).to_string(), trimmed.clone()),
+                    None => (
+                        trimmed.rsplit('.').next().unwrap_or(&trimmed).to_string(),
+                        trimmed.clone(),
+                    ),
                 };
                 let p = &mut self.cfg.polish;
                 if polish::add_app_rule(&mut p.apps, &id, &name) {
@@ -602,7 +719,14 @@ impl App {
             InputFor::Instructions(i) => match p.apps.get_mut(i) {
                 Some(rule) => {
                     rule.instructions = trimmed;
-                    format!("instructions for {} saved", if rule.name.is_empty() { &rule.app } else { &rule.name })
+                    format!(
+                        "instructions for {} saved",
+                        if rule.name.is_empty() {
+                            &rule.app
+                        } else {
+                            &rule.name
+                        }
+                    )
                 }
                 None => return,
             },
@@ -613,12 +737,15 @@ impl App {
                     Ok(body) => {
                         let n = match kind {
                             ListKind::Words => polish::import_words(&mut p.dictionary, &body),
-                            ListKind::Replacements => polish::import_replacements(&mut p.replacements, &body),
+                            ListKind::Replacements => {
+                                polish::import_replacements(&mut p.replacements, &body)
+                            }
                             ListKind::Apps => match serde_json::from_str::<Vec<AppStyle>>(&body) {
                                 Ok(rules) => rules
                                     .into_iter()
                                     .filter(|r| {
-                                        let fresh = polish::add_app_rule(&mut p.apps, &r.app, &r.name);
+                                        let fresh =
+                                            polish::add_app_rule(&mut p.apps, &r.app, &r.name);
                                         if fresh {
                                             if let Some(last) = p.apps.last_mut() {
                                                 *last = r.clone();
@@ -628,7 +755,8 @@ impl App {
                                     })
                                     .count(),
                                 Err(e) => {
-                                    self.polish_ui.note = Some(format!("{trimmed} is not a list of app styles: {e}"));
+                                    self.polish_ui.note =
+                                        Some(format!("{trimmed} is not a list of app styles: {e}"));
                                     return;
                                 }
                             },
@@ -641,7 +769,9 @@ impl App {
                 let body = match kind {
                     ListKind::Words => polish::export_words(&p.dictionary),
                     ListKind::Replacements => polish::export_replacements(&p.replacements),
-                    ListKind::Apps => serde_json::to_string_pretty(&p.apps).unwrap_or_default() + "\n",
+                    ListKind::Apps => {
+                        serde_json::to_string_pretty(&p.apps).unwrap_or_default() + "\n"
+                    }
                 };
                 let n = self.list_len(kind);
                 match std::fs::write(expand_home(&trimmed), body) {

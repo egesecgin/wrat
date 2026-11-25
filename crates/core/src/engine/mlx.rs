@@ -3,13 +3,15 @@
 //! downloaded by the library into a folder of their own, pinned and checked,
 //! and handed to mlx_whisper as a path.
 
-use super::Missing;
 use super::Job;
+use super::Missing;
 use std::process::Command;
 
 pub fn available() -> Result<(), Missing> {
     if !(cfg!(target_os = "macos") && cfg!(target_arch = "aarch64")) {
-        return Err(Missing::new("MLX Whisper needs a Mac with Apple Silicon. Use whisper.cpp on this computer."));
+        return Err(Missing::new(
+            "MLX Whisper needs a Mac with Apple Silicon. Use whisper.cpp on this computer.",
+        ));
     }
     if super::find_bin(&["mlx_whisper"]).is_some() {
         Ok(())
@@ -30,7 +32,11 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
         .arg("--model")
         // Downloaded in-app (pinned and checked): the folder. Otherwise the
         // repo, which mlx_whisper fetches itself.
-        .arg(super::library::local_dir("mlx", &job.model).map(|d| d.into_os_string()).unwrap_or_else(|| job.model.clone().into()))
+        .arg(
+            super::library::local_dir("mlx", &job.model)
+                .map(|d| d.into_os_string())
+                .unwrap_or_else(|| job.model.clone().into()),
+        )
         .arg("--output-dir")
         .arg(&out_dir)
         .arg("--output-format")
@@ -64,7 +70,11 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
     // so a missing ffmpeg or a failed model download looked like "no output
     // (os error 2)". What it printed is the actual reason.
     let text = text.map_err(|_| {
-        let said = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let said = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
         let why = super::tail(&said);
         if why.trim().is_empty() {
             "mlx_whisper produced no transcript".to_string()

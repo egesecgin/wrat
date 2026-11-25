@@ -41,7 +41,10 @@ pub fn copy_transient(text: &str) -> Result<(), String> {
 }
 
 /// The pasteboard types that tell clipboard managers to skip an item.
-pub const TRANSIENT_TYPES: [&str; 2] = ["org.nspasteboard.TransientType", "org.nspasteboard.ConcealedType"];
+pub const TRANSIENT_TYPES: [&str; 2] = [
+    "org.nspasteboard.TransientType",
+    "org.nspasteboard.ConcealedType",
+];
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -75,7 +78,9 @@ mod mac {
     /// The types on the clipboard now, for tests.
     #[cfg(test)]
     pub fn types() -> Vec<String> {
-        let Some(class) = AnyClass::get(c"NSPasteboard") else { return Vec::new() };
+        let Some(class) = AnyClass::get(c"NSPasteboard") else {
+            return Vec::new();
+        };
         objc2::rc::autoreleasepool(|_| unsafe {
             let board: *mut AnyObject = msg_send![class, generalPasteboard];
             let list: *mut AnyObject = msg_send![board, types];
@@ -137,6 +142,9 @@ fn a_marked_copy_carries_the_skip_types() {
     }
     assert_eq!(on.as_deref(), Some("wrat marked copy"));
     for marker in TRANSIENT_TYPES {
-        assert!(types.iter().any(|t| t == marker), "{marker} missing from {types:?}");
+        assert!(
+            types.iter().any(|t| t == marker),
+            "{marker} missing from {types:?}"
+        );
     }
 }

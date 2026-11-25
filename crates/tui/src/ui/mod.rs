@@ -15,8 +15,8 @@ use ratatui::style::{Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Bar, BarChart, BarGroup, Block, Cell, Clear, LineGauge, Paragraph, Row, Sparkline, SparklineBar, Table,
-    TableState, Tabs, Wrap,
+    Bar, BarChart, BarGroup, Block, Cell, Clear, LineGauge, Paragraph, Row, Sparkline,
+    SparklineBar, Table, TableState, Tabs, Wrap,
 };
 use ratatui::Frame;
 use spectrogram::SpectrogramWidget;
@@ -33,7 +33,11 @@ pub(crate) fn anim_t() -> f32 {
 }
 
 /// Blend two RGB colors; falls back to `a` for non-RGB colors.
-pub(crate) fn mix(a: ratatui::style::Color, b: ratatui::style::Color, f: f32) -> ratatui::style::Color {
+pub(crate) fn mix(
+    a: ratatui::style::Color,
+    b: ratatui::style::Color,
+    f: f32,
+) -> ratatui::style::Color {
     use ratatui::style::Color;
     let f = f.clamp(0.0, 1.0);
     match (a, b) {
@@ -49,7 +53,10 @@ pub(crate) fn mix(a: ratatui::style::Color, b: ratatui::style::Color, f: f32) ->
 pub fn draw(f: &mut Frame, app: &mut App) {
     let mut hits: Hits = Vec::new();
     let t = &app.theme();
-    f.render_widget(Block::default().style(Style::default().bg(t.bg).fg(t.fg)), f.area());
+    f.render_widget(
+        Block::default().style(Style::default().bg(t.bg).fg(t.fg)),
+        f.area(),
+    );
     match app.screen {
         Screen::Record => draw_record(f, app, &mut hits),
         Screen::Transcribing => draw_transcribing(f, app, &mut hits),
@@ -118,10 +125,20 @@ pub(crate) fn chrome(
         top_bar(f, rows[0], app, hits, &TABS, app.tab(), status);
     }
     if let Some(msg) = message {
-        f.render_widget(Paragraph::new(msg), rows[2].inner(ratatui::layout::Margin::new(1, 0)));
+        f.render_widget(
+            Paragraph::new(msg),
+            rows[2].inner(ratatui::layout::Margin::new(1, 0)),
+        );
     }
     if let Some(keys) = keys {
-        key_bar(f, rows[3], &app.theme(), keys, app.screen != Screen::Onboard, Some(hits));
+        key_bar(
+            f,
+            rows[3],
+            &app.theme(),
+            keys,
+            app.screen != Screen::Onboard,
+            Some(hits),
+        );
     }
     rows[1]
 }
@@ -139,8 +156,12 @@ pub(crate) fn top_bar(
     let t = &app.theme();
     f.render_widget(Block::default().style(Style::default().bg(t.bar_bg)), area);
     let status_w = (status.width() as u16 + 1).min(area.width.saturating_sub(8));
-    let cols = Layout::horizontal([Constraint::Length(6), Constraint::Fill(1), Constraint::Length(status_w)])
-        .split(area);
+    let cols = Layout::horizontal([
+        Constraint::Length(6),
+        Constraint::Fill(1),
+        Constraint::Length(status_w),
+    ])
+    .split(area);
     f.render_widget(
         Paragraph::new(Span::styled(" wrat", t.text().add_modifier(Modifier::BOLD))),
         cols[0],
@@ -150,7 +171,11 @@ pub(crate) fn top_bar(
         Tabs::new(titles)
             .select(selected)
             .style(t.muted())
-            .highlight_style(Style::default().fg(t.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED))
+            .highlight_style(
+                Style::default()
+                    .fg(t.accent)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            )
             .divider(Span::styled("│", Style::default().fg(t.border))),
         cols[1],
     );
@@ -158,7 +183,13 @@ pub(crate) fn top_bar(
     let mut x = cols[1].x;
     for (i, title) in tabs.iter().enumerate() {
         let w = title.chars().count() as u16 + 2;
-        let rect = Rect { x, y: area.y, width: w, height: 1 }.intersection(cols[1]);
+        let rect = Rect {
+            x,
+            y: area.y,
+            width: w,
+            height: 1,
+        }
+        .intersection(cols[1]);
         if !rect.is_empty() && tabs.len() > 1 {
             hits.push((rect, Hit::Tab(i)));
         }
@@ -168,7 +199,14 @@ pub(crate) fn top_bar(
 }
 
 /// `key action  key action  …`, as many as fit; the rest are one `?` away.
-pub(crate) fn key_bar(f: &mut Frame, area: Rect, t: &Theme, keys: Keys, help: bool, mut hits: Option<&mut Hits>) {
+pub(crate) fn key_bar(
+    f: &mut Frame,
+    area: Rect,
+    t: &Theme,
+    keys: Keys,
+    help: bool,
+    mut hits: Option<&mut Hits>,
+) {
     use crossterm::event::KeyCode;
     let mut spans = vec![Span::raw(" ")];
     let mut x = area.x + 1;
@@ -192,7 +230,15 @@ pub(crate) fn key_bar(f: &mut Frame, area: Rect, t: &Theme, keys: Keys, help: bo
                 KeyHit::None => None,
             };
             if let Some(code) = code {
-                hits.push((Rect { x, y: area.y, width: w, height: 1 }, Hit::Key(code)));
+                hits.push((
+                    Rect {
+                        x,
+                        y: area.y,
+                        width: w,
+                        height: 1,
+                    },
+                    Hit::Key(code),
+                ));
             }
         }
         x += w;
@@ -201,7 +247,10 @@ pub(crate) fn key_bar(f: &mut Frame, area: Rect, t: &Theme, keys: Keys, help: bo
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
     if help {
-        let hint = Line::from(vec![Span::styled("?", t.key()), Span::styled(" keys ", t.muted())]);
+        let hint = Line::from(vec![
+            Span::styled("?", t.key()),
+            Span::styled(" keys ", t.muted()),
+        ]);
         f.render_widget(Paragraph::new(hint).alignment(Alignment::Right), area);
     }
 }
@@ -235,7 +284,12 @@ pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
 pub(crate) fn facts<'a>(t: &Theme, rows: Vec<(&'a str, String)>, label_w: u16) -> Table<'a> {
     let rows: Vec<Row> = rows
         .into_iter()
-        .map(|(k, v)| Row::new(vec![Cell::from(Span::styled(k, t.muted())), Cell::from(Span::styled(v, t.text()))]))
+        .map(|(k, v)| {
+            Row::new(vec![
+                Cell::from(Span::styled(k, t.muted())),
+                Cell::from(Span::styled(v, t.text())),
+            ])
+        })
         .collect();
     Table::new(rows, [Constraint::Length(label_w), Constraint::Fill(1)]).column_spacing(1)
 }
@@ -273,7 +327,11 @@ pub(crate) fn record_keys(app: &App) -> Vec<(&'static str, &'static str, KeyHit)
     let mut keys = if app.recording() {
         let mut keys = vec![("enter", "transcribe", KeyHit::Code('\r'))];
         if app.clean_key() {
-            keys.push(("c", if app.marked() { "unmark" } else { "clean" }, KeyHit::Code('c')));
+            keys.push((
+                "c",
+                if app.marked() { "unmark" } else { "clean" },
+                KeyHit::Code('c'),
+            ));
         }
         keys
     } else {
@@ -298,29 +356,51 @@ fn record_status(app: &App) -> Line<'static> {
     let mut spans = Vec::new();
     if app.recording() {
         spans.push(Span::styled("● ", Style::default().fg(t.err)));
-        spans.push(Span::styled("REC", Style::default().fg(t.err).add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled(
+            "REC",
+            Style::default().fg(t.err).add_modifier(Modifier::BOLD),
+        ));
         if app.cfg.look.clock != "off" {
-            spans.push(Span::styled(format!(" {}", mmss(app.rec_seconds)), t.text().add_modifier(Modifier::BOLD)));
+            spans.push(Span::styled(
+                format!(" {}", mmss(app.rec_seconds)),
+                t.text().add_modifier(Modifier::BOLD),
+            ));
         }
         if app.locked() {
-            spans.push(Span::styled("  locked", Style::default().fg(t.accent).add_modifier(Modifier::BOLD)));
+            spans.push(Span::styled(
+                "  locked",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ));
         }
         if app.marked() {
-            spans.push(Span::styled("  clean", Style::default().fg(t.accent).add_modifier(Modifier::BOLD)));
+            spans.push(Span::styled(
+                "  clean",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ));
         } else if app.recording() && app.clean_key() {
             spans.push(Span::styled("  as said", t.muted()));
         }
     } else {
         spans.push(Span::styled("○ stopped", t.muted()));
     }
-    spans.push(Span::styled(format!("  {} ", app.source_label()), t.muted()));
+    spans.push(Span::styled(
+        format!("  {} ", app.source_label()),
+        t.muted(),
+    ));
     Line::from(spans)
 }
 
 fn draw_record(f: &mut Frame, app: &App, hits: &mut Hits) {
     let message = record_message(app);
     let keys = record_keys(app);
-    let body = chrome(f, app, hits, record_status(app), message, app.cfg.look.keys.then_some(&keys[..]));
+    let body = chrome(
+        f,
+        app,
+        hits,
+        record_status(app),
+        message,
+        app.cfg.look.keys.then_some(&keys[..]),
+    );
     draw_record_in(f, body, app, Some(hits));
 }
 
@@ -330,10 +410,19 @@ fn record_message(app: &App) -> Option<Line<'static>> {
     let (color, text) = if let Some(e) = app.capture_error.as_deref() {
         (t.warn, e.to_string())
     } else if let Some(why) = app.engine_missing.as_deref() {
-        (t.warn, format!("{} unavailable: {why} (s opens settings)", engine::label(&app.cfg.engine)))
+        (
+            t.warn,
+            format!(
+                "{} unavailable: {why} (s opens settings)",
+                engine::label(&app.cfg.engine)
+            ),
+        )
     } else if app.locked() {
         return Some(Line::from(vec![
-            Span::styled("locked ", Style::default().fg(t.accent).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "locked ",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ),
             Span::styled("hands-free, the next press of the hotkey stops", t.muted()),
         ]));
     } else if app.accessibility_hint {
@@ -361,7 +450,8 @@ pub(crate) fn draw_record_in(f: &mut Frame, area: Rect, app: &App, hits: Option<
         _ => 0,
     };
     let (main, side) = if wants_side && side_w > 0 && area.height >= 8 {
-        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(side_w)]).split(area);
+        let cols =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(side_w)]).split(area);
         (cols[0], Some(cols[1]))
     } else {
         (area, None)
@@ -373,7 +463,13 @@ pub(crate) fn draw_record_in(f: &mut Frame, area: Rect, app: &App, hits: Option<
 }
 
 /// One graph, or mic and system as two, each in its own panel.
-fn draw_graphs(f: &mut Frame, area: Rect, app: &App, inline_meter: bool, mut hits: Option<&mut Hits>) {
+fn draw_graphs(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    inline_meter: bool,
+    mut hits: Option<&mut Hits>,
+) {
     let t = &app.theme();
     let two = app.two_panes();
     let panes: Vec<Rect> = if two {
@@ -382,7 +478,11 @@ fn draw_graphs(f: &mut Frame, area: Rect, app: &App, inline_meter: bool, mut hit
             "stacked" => false,
             _ => area.width >= 90 && area.width as f32 / area.height.max(1) as f32 > 2.6,
         };
-        let layout = if side { Layout::horizontal([Constraint::Fill(1); 2]) } else { Layout::vertical([Constraint::Fill(1); 2]) };
+        let layout = if side {
+            Layout::horizontal([Constraint::Fill(1); 2])
+        } else {
+            Layout::vertical([Constraint::Fill(1); 2])
+        };
         layout.split(area).to_vec()
     } else {
         vec![area]
@@ -398,7 +498,11 @@ fn draw_graphs(f: &mut Frame, area: Rect, app: &App, inline_meter: bool, mut hit
                 _ => "mic",
             }
         };
-        let tint = if label == "system" { t.system } else { t.accent };
+        let tint = if label == "system" {
+            t.system
+        } else {
+            t.accent
+        };
         let focused = two && app.pane == pane;
         let title = format!("{label} · {}", app.viz_modes[pane].name());
         let scene = &app.scenes[pane];
@@ -480,7 +584,10 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
         parts.push((Constraint::Length(tracks + 2), "level"));
         parts.push((Constraint::Min(4), "loudness"));
         // The spectrum gets a panel when the window is tall enough for both.
-        let used: u16 = (pixel::BIG_H + 2) * (look.clock == "big") as u16 + tracks + 2 + (info_rows + 2) * look.info as u16;
+        let used: u16 = (pixel::BIG_H + 2) * (look.clock == "big") as u16
+            + tracks
+            + 2
+            + (info_rows + 2) * look.info as u16;
         if area.height >= used + 14 {
             parts.push((Constraint::Length(8), "spectrum"));
         }
@@ -512,18 +619,29 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
                 for pane in 0..tracks.min(inner.height) {
-                    let label = if tracks == 2 { format!("{:<4}", short_label(app.pane_label(pane as usize))) } else { String::new() };
-                    let row = Rect { y: inner.y + pane, height: 1, ..inner };
+                    let label = if tracks == 2 {
+                        format!("{:<4}", short_label(app.pane_label(pane as usize)))
+                    } else {
+                        String::new()
+                    };
+                    let row = Rect {
+                        y: inner.y + pane,
+                        height: 1,
+                        ..inner
+                    };
                     level_gauge(f, row, t, &label, app.scenes[pane as usize].level);
                 }
             }
             "loudness" => {
-                let block = t.block("loudness", false)
+                let block = t
+                    .block("loudness", false)
                     .title(Line::from(Span::styled(" 8 s ", t.muted())).right_aligned());
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
                 let rows: Vec<Rect> = if tracks == 2 {
-                    Layout::vertical([Constraint::Fill(1); 2]).split(inner).to_vec()
+                    Layout::vertical([Constraint::Fill(1); 2])
+                        .split(inner)
+                        .to_vec()
                 } else {
                     vec![inner]
                 };
@@ -536,11 +654,18 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
                         .skip(trace.len() - n)
                         .map(|v| SparklineBar::from((v.clamp(0.0, 1.0).sqrt() * 100.0) as u64))
                         .collect();
-                    f.render_widget(Sparkline::default().data(data).max(100).style(Style::default().fg(tint)), row);
+                    f.render_widget(
+                        Sparkline::default()
+                            .data(data)
+                            .max(100)
+                            .style(Style::default().fg(tint)),
+                        row,
+                    );
                 }
             }
             "spectrum" => {
-                let block = t.block("spectrum", false)
+                let block = t
+                    .block("spectrum", false)
                     .title(Line::from(Span::styled(" 40 Hz–12 kHz ", t.muted())).right_aligned());
                 let inner = block.inner(rect);
                 f.render_widget(block, rect);
@@ -551,15 +676,25 @@ fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
                     .map(|i| {
                         let lo = i * bands.len() / n;
                         let hi = ((i + 1) * bands.len() / n).max(lo + 1);
-                        let v = bands[lo..hi.min(bands.len())].iter().copied().fold(0.0f32, f32::max);
+                        let v = bands[lo..hi.min(bands.len())]
+                            .iter()
+                            .copied()
+                            .fold(0.0f32, f32::max);
                         Bar::default()
                             .value((v.clamp(0.0, 1.0) * 100.0) as u64)
                             .text_value(String::new())
-                            .style(Style::default().fg(app.palette().heat(0.45 + 0.5 * i as f32 / n as f32)))
+                            .style(
+                                Style::default()
+                                    .fg(app.palette().heat(0.45 + 0.5 * i as f32 / n as f32)),
+                            )
                     })
                     .collect();
                 f.render_widget(
-                    BarChart::default().data(BarGroup::default().bars(&bars)).bar_width(1).bar_gap(1).max(100),
+                    BarChart::default()
+                        .data(BarGroup::default().bars(&bars))
+                        .bar_width(1)
+                        .bar_gap(1)
+                        .max(100),
                     inner,
                 );
             }
@@ -593,9 +728,13 @@ fn short_label(label: &str) -> &str {
 
 fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
     let t = &app.theme();
-    let elapsed = app.transcribe_started.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.0);
+    let elapsed = app
+        .transcribe_started
+        .map(|s| s.elapsed().as_secs_f32())
+        .unwrap_or(0.0);
     let spin = theme::SPINNER[(elapsed * 12.0) as usize % theme::SPINNER.len()];
-    let polishing = app.job_stage.load(std::sync::atomic::Ordering::Relaxed) == crate::app::STAGE_POLISHING;
+    let polishing =
+        app.job_stage.load(std::sync::atomic::Ordering::Relaxed) == crate::app::STAGE_POLISHING;
     let doing = if app.current_file.is_some() {
         "transcribing file"
     } else if polishing {
@@ -611,7 +750,11 @@ fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
     let keys = [("q", "cancel", KeyHit::Code('q'))];
     let body = chrome(f, app, hits, status, None, Some(&keys));
     let (main, side) = if body.width >= 70 {
-        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(if body.width >= 100 { 32 } else { 26 })]).split(body);
+        let cols = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(if body.width >= 100 { 32 } else { 26 }),
+        ])
+        .split(body);
         (cols[0], Some(cols[1]))
     } else {
         (body, None)
@@ -620,11 +763,23 @@ fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
         Some((name, ..)) => name.clone(),
         None => format!("take · {}", mmss(app.rec_seconds)),
     };
-    let block = t.block(&title, false)
-        .title(Line::from(Span::styled(format!(" {doing} "), Style::default().fg(t.accent))).right_aligned());
+    let block = t.block(&title, false).title(
+        Line::from(Span::styled(
+            format!(" {doing} "),
+            Style::default().fg(t.accent),
+        ))
+        .right_aligned(),
+    );
     let inner = block.inner(main);
     f.render_widget(block, main);
-    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: &app.palette(), dim: true }, inner);
+    f.render_widget(
+        SpectrogramWidget {
+            spectro: &app.scenes[0].spectro,
+            palette: &app.palette(),
+            dim: true,
+        },
+        inner,
+    );
     t.clear_floor(f.buffer_mut(), inner);
 
     if let Some(side) = side {
@@ -644,7 +799,12 @@ fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
         rows.push(("model", short_model(app)));
         rows.push(("elapsed", format!("{elapsed:.1} s")));
         let n = rows.len() as u16;
-        let parts = Layout::vertical([Constraint::Length(n), Constraint::Length(1), Constraint::Min(0)]).split(inner);
+        let parts = Layout::vertical([
+            Constraint::Length(n),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .split(inner);
         f.render_widget(facts(t, rows, 8), parts[0]);
         let step = |done: bool, now: bool, label: &str| {
             let (mark, style) = if done {
@@ -654,7 +814,10 @@ fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
             } else {
                 ("·", t.muted())
             };
-            Line::from(vec![Span::styled(format!("{mark} "), style), Span::styled(label.to_string(), if now { t.text() } else { t.muted() })])
+            Line::from(vec![
+                Span::styled(format!("{mark} "), style),
+                Span::styled(label.to_string(), if now { t.text() } else { t.muted() }),
+            ])
         };
         let steps = vec![
             step(true, false, "recorded"),
@@ -674,7 +837,10 @@ fn take_facts(app: &App) -> Vec<(&'static str, String)> {
         let words = text.split_whitespace().count();
         rows.push(("words", words.to_string()));
         if app.rec_seconds > 1.0 {
-            rows.push(("pace", format!("{:.0} wpm", words as f32 * 60.0 / app.rec_seconds)));
+            rows.push((
+                "pace",
+                format!("{:.0} wpm", words as f32 * 60.0 / app.rec_seconds),
+            ));
         }
     }
     rows.push(("engine", engine::label(&app.cfg.engine).to_string()));
@@ -682,16 +848,29 @@ fn take_facts(app: &App) -> Vec<(&'static str, String)> {
     if let Some(took) = app.transcribe_took {
         rows.push(("took", format!("{:.1} s", took.as_secs_f32())));
     }
-    rows.push(("clean-up", if app.raw_transcript.is_some() { "on".into() } else { "off".into() }));
+    rows.push((
+        "clean-up",
+        if app.raw_transcript.is_some() {
+            "on".into()
+        } else {
+            "off".into()
+        },
+    ));
     rows
 }
 
 fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
     let t = &app.theme();
     let status = if app.error.is_some() {
-        Line::from(Span::styled("✗ failed ", Style::default().fg(t.err).add_modifier(Modifier::BOLD)))
+        Line::from(Span::styled(
+            "✗ failed ",
+            Style::default().fg(t.err).add_modifier(Modifier::BOLD),
+        ))
     } else {
-        Line::from(Span::styled("✓ copied ", Style::default().fg(t.ok).add_modifier(Modifier::BOLD)))
+        Line::from(Span::styled(
+            "✓ copied ",
+            Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
+        ))
     };
     let message = app
         .soft_warning
@@ -705,7 +884,10 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
     if app.raw_transcript.is_some() {
         keys.push(("u", "original", KeyHit::Code('u')));
     }
-    keys.extend([("h", "history", KeyHit::Code('h')), ("s", "settings", KeyHit::Code('s'))]);
+    keys.extend([
+        ("h", "history", KeyHit::Code('h')),
+        ("s", "settings", KeyHit::Code('s')),
+    ]);
     let body = chrome(f, app, hits, status, message, Some(&keys));
     draw_transcript(f, body, app, false);
 }
@@ -714,33 +896,63 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
 fn draw_transcript(f: &mut Frame, area: Rect, app: &App, resting: bool) {
     let t = &app.theme();
     let (main, side) = if area.width >= 70 && app.error.is_none() {
-        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(if area.width >= 100 { 32 } else { 26 })]).split(area);
+        let cols = Layout::horizontal([
+            Constraint::Fill(1),
+            Constraint::Length(if area.width >= 100 { 32 } else { 26 }),
+        ])
+        .split(area);
         (cols[0], Some(cols[1]))
     } else {
         (area, None)
     };
     let (title, tag, edge) = match &app.error {
-        Some(_) => ("error", Span::styled(" not copied ", Style::default().fg(t.err)), Some(t.err)),
-        None if resting => ("last take", Span::styled(" in the clipboard ", t.muted()), None),
-        None => ("transcript", Span::styled(" copied to clipboard ", Style::default().fg(t.ok)), None),
+        Some(_) => (
+            "error",
+            Span::styled(" not copied ", Style::default().fg(t.err)),
+            Some(t.err),
+        ),
+        None if resting => (
+            "last take",
+            Span::styled(" in the clipboard ", t.muted()),
+            None,
+        ),
+        None => (
+            "transcript",
+            Span::styled(" copied to clipboard ", Style::default().fg(t.ok)),
+            None,
+        ),
     };
     let mut block = t.block(title, false).title(Line::from(tag).right_aligned());
     if let Some(edge) = edge {
         block = block.border_style(Style::default().fg(edge));
     }
     if side.is_none() && app.error.is_none() {
-        let words = app.transcript.as_ref().map(|s| s.split_whitespace().count()).unwrap_or(0);
+        let words = app
+            .transcript
+            .as_ref()
+            .map(|s| s.split_whitespace().count())
+            .unwrap_or(0);
         block = block.title_bottom(Line::from(Span::styled(
-            format!(" {} · {words} words · {} ", mmss(app.rec_seconds), engine::label(&app.cfg.engine)),
+            format!(
+                " {} · {words} words · {} ",
+                mmss(app.rec_seconds),
+                engine::label(&app.cfg.engine)
+            ),
             t.muted(),
         )));
     }
     let body = match (&app.error, &app.transcript) {
         (Some(e), _) => Paragraph::new(e.clone()).style(Style::default().fg(t.err)),
-        (None, Some(text)) => Paragraph::new(text.clone()).style(if resting { t.muted() } else { t.text() }),
+        (None, Some(text)) => {
+            Paragraph::new(text.clone()).style(if resting { t.muted() } else { t.text() })
+        }
         (None, None) => Paragraph::new("no transcript").style(t.muted()),
     };
-    f.render_widget(body.wrap(Wrap { trim: false }).block(block.padding(ratatui::widgets::Padding::horizontal(1))), main);
+    f.render_widget(
+        body.wrap(Wrap { trim: false })
+            .block(block.padding(ratatui::widgets::Padding::horizontal(1))),
+        main,
+    );
     if let Some(side) = side {
         let block = t.block("take", false);
         let inner = block.inner(side);
@@ -763,7 +975,10 @@ fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
         Span::styled("✓ copied", Style::default().fg(t.ok)),
         Span::styled("  idle ", t.muted()),
     ]);
-    let message = Line::from(Span::styled("enter or the hotkey starts the next take", t.muted()));
+    let message = Line::from(Span::styled(
+        "enter or the hotkey starts the next take",
+        t.muted(),
+    ));
     let keys = [
         ("enter", "record", KeyHit::Code('\r')),
         ("h", "history", KeyHit::Code('h')),
@@ -779,11 +994,25 @@ fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
 fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
     let t = &app.theme();
     let total = app.history.len();
-    let status = Line::from(Span::styled(format!("{total} transcript{} ", if total == 1 { "" } else { "s" }), t.muted()));
-    let copied = app.copied_at.map(|c| c.elapsed().as_secs_f32() < 2.0).unwrap_or(false);
-    let message = copied.then(|| Line::from(Span::styled("copied to clipboard", Style::default().fg(t.ok))));
+    let status = Line::from(Span::styled(
+        format!("{total} transcript{} ", if total == 1 { "" } else { "s" }),
+        t.muted(),
+    ));
+    let copied = app
+        .copied_at
+        .map(|c| c.elapsed().as_secs_f32() < 2.0)
+        .unwrap_or(false);
+    let message = copied.then(|| {
+        Line::from(Span::styled(
+            "copied to clipboard",
+            Style::default().fg(t.ok),
+        ))
+    });
     let keys: Keys = if app.history_searching {
-        &[("enter", "done", KeyHit::None), ("esc", "clear", KeyHit::None)]
+        &[
+            ("enter", "done", KeyHit::None),
+            ("esc", "clear", KeyHit::None),
+        ]
     } else {
         &[
             ("/", "search", KeyHit::Code('/')),
@@ -799,10 +1028,17 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
 
     // Search field.
     let block = t.block("search", app.history_searching).title(
-        Line::from(Span::styled(format!(" {} of {total} ", app.history_view.len()), t.muted())).right_aligned(),
+        Line::from(Span::styled(
+            format!(" {} of {total} ", app.history_view.len()),
+            t.muted(),
+        ))
+        .right_aligned(),
     );
     let field = if app.history_query.is_empty() && !app.history_searching {
-        Line::from(vec![Span::styled("/", t.key()), Span::styled(" to search: words in any order, \"a phrase\"", t.muted())])
+        Line::from(vec![
+            Span::styled("/", t.key()),
+            Span::styled(" to search: words in any order, \"a phrase\"", t.muted()),
+        ])
     } else {
         let mut spans = vec![Span::styled(app.history_query.clone(), t.text())];
         if app.history_searching {
@@ -824,15 +1060,23 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
         let text = if total == 0 {
             vec![
                 Line::from(Span::styled("no transcripts yet", t.text())),
-                Line::from(Span::styled(format!("recordings: {}", history::recordings_dir().display()), t.muted())),
+                Line::from(Span::styled(
+                    format!("recordings: {}", history::recordings_dir().display()),
+                    t.muted(),
+                )),
             ]
         } else {
             vec![Line::from(Span::styled("nothing matches", t.text()))]
         };
-        f.render_widget(Paragraph::new(text).block(list_block.padding(ratatui::widgets::Padding::horizontal(1))), parts[0]);
+        f.render_widget(
+            Paragraph::new(text)
+                .block(list_block.padding(ratatui::widgets::Padding::horizontal(1))),
+            parts[0],
+        );
     } else {
         let inner = list_block.inner(parts[0]);
-        let header = Row::new(vec!["when", "words", "text"]).style(t.muted().add_modifier(Modifier::BOLD));
+        let header =
+            Row::new(vec!["when", "words", "text"]).style(t.muted().add_modifier(Modifier::BOLD));
         let rows_data: Vec<Row> = app
             .history_view
             .iter()
@@ -845,17 +1089,26 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
                 };
                 Row::new(vec![
                     Cell::from(Span::styled(relative_time(e.timestamp), t.muted())),
-                    Cell::from(Line::from(Span::styled(words.to_string(), t.value())).right_aligned()),
+                    Cell::from(
+                        Line::from(Span::styled(words.to_string(), t.value())).right_aligned(),
+                    ),
                     Cell::from(title),
                 ])
             })
             .collect();
-        let table = Table::new(rows_data, [Constraint::Length(8), Constraint::Length(5), Constraint::Fill(1)])
-            .header(header)
-            .column_spacing(2)
-            .style(t.text())
-            .row_highlight_style(t.selected().add_modifier(Modifier::BOLD))
-            .block(list_block);
+        let table = Table::new(
+            rows_data,
+            [
+                Constraint::Length(8),
+                Constraint::Length(5),
+                Constraint::Fill(1),
+            ],
+        )
+        .header(header)
+        .column_spacing(2)
+        .style(t.text())
+        .row_highlight_style(t.selected().add_modifier(Modifier::BOLD))
+        .block(list_block);
         let mut state = TableState::default().with_selected(Some(app.history_sel));
         f.render_stateful_widget(table, parts[0], &mut state);
         let offset = state.offset();
@@ -864,22 +1117,41 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
             if i >= app.history_view.len() {
                 break;
             }
-            hits.push((Rect { x: inner.x, y: inner.y + 1 + row, width: inner.width, height: 1 }, Hit::HistoryRow(i)));
+            hits.push((
+                Rect {
+                    x: inner.x,
+                    y: inner.y + 1 + row,
+                    width: inner.width,
+                    height: 1,
+                },
+                Hit::HistoryRow(i),
+            ));
         }
     }
 
     // The selected transcript, matches marked.
     let detail = t.block("transcript", false);
     if let Some((_, entry)) = app.history_selected() {
-        let model = entry.model.rsplit('/').next().unwrap_or(&entry.model).to_string();
+        let model = entry
+            .model
+            .rsplit('/')
+            .next()
+            .unwrap_or(&entry.model)
+            .to_string();
         let meta = format!(
             " {} · {} · {model} ",
             relative_time(entry.timestamp),
-            if entry.engine.is_empty() { "?" } else { engine::label(&entry.engine) },
+            if entry.engine.is_empty() {
+                "?"
+            } else {
+                engine::label(&entry.engine)
+            },
         );
         let mut block = detail.title(Line::from(Span::styled(meta, t.muted())).right_aligned());
         if entry.audio.is_some() {
-            block = block.title_bottom(Line::from(Span::styled(" audio kept, o opens it ", t.muted())).right_aligned());
+            block = block.title_bottom(
+                Line::from(Span::styled(" audio kept, o opens it ", t.muted())).right_aligned(),
+            );
         }
         let query = wrat_core::search::Query::parse(&app.history_query);
         let mut spans = Vec::new();
@@ -890,7 +1162,10 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
             }
             spans.push(Span::styled(
                 entry.text[r.start..r.end].to_string(),
-                Style::default().fg(t.sel_fg).bg(t.sel_bg).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+                Style::default()
+                    .fg(t.sel_fg)
+                    .bg(t.sel_bg)
+                    .add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
             ));
             at = r.end;
         }
@@ -975,11 +1250,20 @@ pub(crate) fn draw_rows<'a>(
     if height == 0 {
         return;
     }
-    let scroll = if selected < height { 0 } else { selected + 1 - height };
+    let scroll = if selected < height {
+        0
+    } else {
+        selected + 1 - height
+    };
     let mut hits = hit;
     for (i, row) in rows.into_iter().enumerate().skip(scroll).take(height) {
         let y = inner.y + (i - scroll) as u16;
-        let rect = Rect { x: inner.x, y, width: inner.width, height: 1 };
+        let rect = Rect {
+            x: inner.x,
+            y,
+            width: inner.width,
+            height: 1,
+        };
         let is_sel = i == selected;
         let base = if is_sel && focused {
             t.selected()
@@ -991,15 +1275,34 @@ pub(crate) fn draw_rows<'a>(
         f.render_widget(Block::default().style(base), rect);
         // On the selection bar every span takes the bar's ink, or a dim
         // label would vanish into it.
-        let ink = |span: Span<'a>| if is_sel && focused { span.patch_style(Style::default().fg(t.sel_fg)) } else { span };
+        let ink = |span: Span<'a>| {
+            if is_sel && focused {
+                span.patch_style(Style::default().fg(t.sel_fg))
+            } else {
+                span
+            }
+        };
         let mut left = vec![Span::raw(" ")];
         left.extend(row.left.into_iter().map(ink));
-        let row = ListRow { left: Vec::new(), right: row.right.map(ink) };
-        let right_w = row.right.as_ref().map(|s| s.width() as u16 + 1).unwrap_or(0);
-        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(right_w)]).split(rect);
+        let row = ListRow {
+            left: Vec::new(),
+            right: row.right.map(ink),
+        };
+        let right_w = row
+            .right
+            .as_ref()
+            .map(|s| s.width() as u16 + 1)
+            .unwrap_or(0);
+        let cols =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(right_w)]).split(rect);
         f.render_widget(Paragraph::new(Line::from(left)).style(base), cols[0]);
         if let Some(right) = row.right {
-            f.render_widget(Paragraph::new(Line::from(vec![right, Span::raw(" ")])).alignment(Alignment::Right).style(base), cols[1]);
+            f.render_widget(
+                Paragraph::new(Line::from(vec![right, Span::raw(" ")]))
+                    .alignment(Alignment::Right)
+                    .style(base),
+                cols[1],
+            );
         }
         if let Some((hits, hit_fn)) = hits.as_mut() {
             hits.push((rect, hit_fn(i)));
@@ -1024,7 +1327,13 @@ pub(crate) fn draw_models(
     let s = &app.settings;
     let mut block = t.block("model", focused);
     if !s.library.is_empty() && s.disk > 0 {
-        block = block.title(Line::from(Span::styled(format!(" {} on disk ", library::size(s.disk)), t.muted())).right_aligned());
+        block = block.title(
+            Line::from(Span::styled(
+                format!(" {} on disk ", library::size(s.disk)),
+                t.muted(),
+            ))
+            .right_aligned(),
+        );
     }
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -1033,7 +1342,12 @@ pub(crate) fn draw_models(
     let wide = inner.width >= 56;
     let in_use = app.cfg.model_for(&app.cfg.engine);
     let download = app.download.as_ref().filter(|d| d.engine == app.cfg.engine);
-    let name_w = s.models.iter().map(|m| m.label.chars().count()).max().unwrap_or(0);
+    let name_w = s
+        .models
+        .iter()
+        .map(|m| m.label.chars().count())
+        .max()
+        .unwrap_or(0);
     let rows: Vec<ListRow> = s
         .models
         .iter()
@@ -1047,27 +1361,50 @@ pub(crate) fn draw_models(
                 (None, ModelStatus::Cloud) => ("●", t.value),
                 _ => ("○", t.dim),
             };
-            let name = if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() };
+            let name = if active {
+                t.value().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
             // Names padded to one width, so sizes and marks line up.
-            let label = if wide { format!("{:<name_w$}", m.label) } else { m.label.clone() };
-            let mut left = vec![Span::styled(format!("{mark} "), Style::default().fg(mark_color)), Span::styled(label, name)];
+            let label = if wide {
+                format!("{:<name_w$}", m.label)
+            } else {
+                m.label.clone()
+            };
+            let mut left = vec![
+                Span::styled(format!("{mark} "), Style::default().fg(mark_color)),
+                Span::styled(label, name),
+            ];
             match lib {
-                Some(l) if wide => left.push(Span::styled(format!(" {:>7}", library::size(l.bytes)), t.muted())),
+                Some(l) if wide => left.push(Span::styled(
+                    format!(" {:>7}", library::size(l.bytes)),
+                    t.muted(),
+                )),
                 None if wide => left.push(Span::styled(format!("  {}", m.detail), t.muted())),
                 _ => {}
             }
             if !s.recommended.is_empty() && m.id == s.recommended {
-                left.push(Span::styled(if wide { "  recommended" } else { " rec" }, Style::default().fg(t.accent)));
+                left.push(Span::styled(
+                    if wide { "  recommended" } else { " rec" },
+                    Style::default().fg(t.accent),
+                ));
             }
             let tag = match download.filter(|d| d.model_id == m.id) {
                 Some(dl) => Span::styled(
-                    dl.progress().map(|p| format!("{:>3.0}%", p * 100.0)).unwrap_or_else(|| "starting".into()),
+                    dl.progress()
+                        .map(|p| format!("{:>3.0}%", p * 100.0))
+                        .unwrap_or_else(|| "starting".into()),
                     Style::default().fg(t.warn),
                 ),
                 None if active => Span::styled("in use", t.value()),
                 None => match (lib.map(|l| &l.state), &m.status) {
-                    (Some(State::Ready { .. }), _) | (None, ModelStatus::Installed) => Span::styled("on disk", Style::default().fg(t.ok)),
-                    (Some(State::ByTool), _) | (None, ModelStatus::AutoDownload) => Span::styled("first use", t.muted()),
+                    (Some(State::Ready { .. }), _) | (None, ModelStatus::Installed) => {
+                        Span::styled("on disk", Style::default().fg(t.ok))
+                    }
+                    (Some(State::ByTool), _) | (None, ModelStatus::AutoDownload) => {
+                        Span::styled("first use", t.muted())
+                    }
                     (None, ModelStatus::Cloud) => Span::styled("api", t.muted()),
                     _ => Span::styled("not here", t.muted()),
                 },
@@ -1088,7 +1425,12 @@ pub(crate) fn draw_models(
         let label = if dl.cancelled() {
             format!("{what} cancelling ")
         } else if total > 0 {
-            format!("{what} {:>3.0}% {}/{} ", p * 100.0, library::size(got), library::size(total))
+            format!(
+                "{what} {:>3.0}% {}/{} ",
+                p * 100.0,
+                library::size(got),
+                library::size(total)
+            )
         } else {
             format!("{what} starting ")
         };
@@ -1105,12 +1447,18 @@ pub(crate) fn draw_models(
     }
     let text = match (s.models.get(sel), s.library.get(sel)) {
         (_, Some(l)) if s.confirm_delete.as_deref() == Some(l.id.as_str()) => {
-            Line::from(Span::styled(format!("x again deletes {}, any other key keeps it", l.label), Style::default().fg(t.warn)))
+            Line::from(Span::styled(
+                format!("x again deletes {}, any other key keeps it", l.label),
+                Style::default().fg(t.warn),
+            ))
         }
         (_, Some(l)) => {
             let mut spans = vec![Span::styled(l.summary(), t.muted())];
             if l.id == s.recommended {
-                spans.push(Span::styled(" · suits this machine", Style::default().fg(t.accent)));
+                spans.push(Span::styled(
+                    " · suits this machine",
+                    Style::default().fg(t.accent),
+                ));
             }
             Line::from(spans)
         }
@@ -1125,11 +1473,14 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
     let on = |b: bool| if b { "on" } else { "off" }.to_string();
     let key = |k: &Option<String>| k.clone().unwrap_or_else(|| "none".into());
     let rows = vec![
-        ("record", match app.cfg.source() {
-            "desktop" => "system audio".into(),
-            "both" => "mic + system".into(),
-            _ => "microphone".to_string(),
-        }),
+        (
+            "record",
+            match app.cfg.source() {
+                "desktop" => "system audio".into(),
+                "both" => "mic + system".into(),
+                _ => "microphone".to_string(),
+            },
+        ),
         ("language", app.cfg.language_label().to_string()),
         ("quit after copy", on(app.cfg.quit_after_copy)),
         ("keep recordings", on(app.cfg.keep_recordings)),
@@ -1140,13 +1491,37 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
         ("hotkey", key(&app.cfg.hotkey)),
         ("system hotkey", key(&app.cfg.hotkey_desktop)),
         ("mix hotkey", key(&app.cfg.hotkey_both)),
-        ("push to talk", if app.cfg.push_to_talk() { "hold" } else { "off" }.into()),
+        (
+            "push to talk",
+            if app.cfg.push_to_talk() {
+                "hold"
+            } else {
+                "off"
+            }
+            .into(),
+        ),
         ("hands-free lock", on(app.cfg.double_tap_lock)),
         ("command hotkey", key(&app.cfg.hotkey_command)),
         ("auto paste", on(app.cfg.auto_paste)),
         ("look", "open".into()),
-        ("clean-up", if app.cfg.polish.backend.is_empty() && !app.cfg.polish.fillers { "off" } else { "on" }.into()),
-        ("mic + system", if app.cfg.desk.split { "two graphs" } else { "one graph" }.into()),
+        (
+            "clean-up",
+            if app.cfg.polish.backend.is_empty() && !app.cfg.polish.fillers {
+                "off"
+            } else {
+                "on"
+            }
+            .into(),
+        ),
+        (
+            "mic + system",
+            if app.cfg.desk.split {
+                "two graphs"
+            } else {
+                "one graph"
+            }
+            .into(),
+        ),
     ];
     debug_assert_eq!(rows.len(), OPTION_COUNT);
     rows
@@ -1155,30 +1530,52 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
 fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
     let t = &app.theme();
     let s = &app.settings;
-    let message = settings_message(app).map(|m| Line::from(Span::styled(m, Style::default().fg(t.warn))));
-    let mut keys = vec![("tab", "panel", KeyHit::Tab), ("↑↓", "move", KeyHit::None), ("enter", "select", KeyHit::Code('\r'))];
+    let message =
+        settings_message(app).map(|m| Line::from(Span::styled(m, Style::default().fg(t.warn))));
+    let mut keys = vec![
+        ("tab", "panel", KeyHit::Tab),
+        ("↑↓", "move", KeyHit::None),
+        ("enter", "select", KeyHit::Code('\r')),
+    ];
     if app.download.is_some() {
         keys.push(("c", "cancel download", KeyHit::Code('c')));
     }
     if s.panel == 1 && !s.library.is_empty() {
-        keys.extend([("d", "download", KeyHit::Code('d')), ("x", "delete", KeyHit::Code('x'))]);
+        keys.extend([
+            ("d", "download", KeyHit::Code('d')),
+            ("x", "delete", KeyHit::Code('x')),
+        ]);
     }
     keys.push(("esc", "back", KeyHit::Esc));
-    let status = Line::from(Span::styled(format!("{} · {} ", engine::label(&app.cfg.engine), short_model(app)), t.muted()));
+    let status = Line::from(Span::styled(
+        format!("{} · {} ", engine::label(&app.cfg.engine), short_model(app)),
+        t.muted(),
+    ));
     let body = chrome(f, app, hits, status, message, Some(&keys));
 
     // engine | model | microphone | options when there is room; otherwise the
     // three lists share a column beside the options.
     let opt_w = 36.min(body.width);
     let rects: [Rect; 4] = if body.width >= 130 {
-        let c = Layout::horizontal([Constraint::Length(30), Constraint::Fill(3), Constraint::Fill(2), Constraint::Length(opt_w)]).split(body);
+        let c = Layout::horizontal([
+            Constraint::Length(30),
+            Constraint::Fill(3),
+            Constraint::Fill(2),
+            Constraint::Length(opt_w),
+        ])
+        .split(body);
         [c[0], c[1], c[2], c[3]]
     } else if body.width >= 72 {
         let c = Layout::horizontal([Constraint::Fill(1), Constraint::Length(opt_w)]).split(body);
         // The panel in use gets the room: the engine list shrinks while the
         // model library or the microphones have the focus.
-        let engines = (s.engines.len() as u16 + 2).min(c[0].height / if s.panel == 0 { 2 } else { 3 });
-        let l = Layout::vertical([Constraint::Length(engines), Constraint::Fill(3), Constraint::Fill(if s.panel == 2 { 3 } else { 2 })])
+        let engines =
+            (s.engines.len() as u16 + 2).min(c[0].height / if s.panel == 0 { 2 } else { 3 });
+        let l = Layout::vertical([
+            Constraint::Length(engines),
+            Constraint::Fill(3),
+            Constraint::Fill(if s.panel == 2 { 3 } else { 2 }),
+        ])
         .split(c[0]);
         [l[0], l[1], l[2], c[1]]
     } else {
@@ -1195,60 +1592,165 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
                 Err(_) => ("○", t.dim),
             };
             let active = row.id == app.cfg.engine;
-            let kind = if engine::is_cloud(&row.id) { "cloud" } else { "local" };
-            let name = if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() };
-            ListRow::new(vec![Span::styled(format!("{mark} "), Style::default().fg(color)), Span::styled(row.label.clone(), name)])
-                .tag(Span::styled(if active { "in use" } else { kind }, if active { t.value() } else { t.muted() }))
+            let kind = if engine::is_cloud(&row.id) {
+                "cloud"
+            } else {
+                "local"
+            };
+            let name = if active {
+                t.value().add_modifier(Modifier::BOLD)
+            } else {
+                Style::default()
+            };
+            ListRow::new(vec![
+                Span::styled(format!("{mark} "), Style::default().fg(color)),
+                Span::styled(row.label.clone(), name),
+            ])
+            .tag(Span::styled(
+                if active { "in use" } else { kind },
+                if active { t.value() } else { t.muted() },
+            ))
         })
         .collect();
-    draw_list(f, rects[0], t, "engine", engine_rows, s.engine_idx, s.panel == 0, Some((hits, &|row| Hit::SettingsRow { panel: 0, row })));
+    draw_list(
+        f,
+        rects[0],
+        t,
+        "engine",
+        engine_rows,
+        s.engine_idx,
+        s.panel == 0,
+        Some((hits, &|row| Hit::SettingsRow { panel: 0, row })),
+    );
 
-    draw_models(f, rects[1], app, s.model_idx, s.panel == 1, Some((hits, &|row| Hit::SettingsRow { panel: 1, row })));
+    draw_models(
+        f,
+        rects[1],
+        app,
+        s.model_idx,
+        s.panel == 1,
+        Some((hits, &|row| Hit::SettingsRow { panel: 1, row })),
+    );
 
     let device_rows: Vec<ListRow> = if s.devices.is_empty() {
-        vec![ListRow::new(vec![Span::styled("no input devices", t.muted())])]
+        vec![ListRow::new(vec![Span::styled(
+            "no input devices",
+            t.muted(),
+        )])]
     } else {
         s.devices
             .iter()
             .map(|d| {
                 let active = app.cfg.device.as_deref() == Some(d.as_str());
-                let row = ListRow::new(vec![Span::styled(d.clone(), if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() })]);
-                if active { row.tag(Span::styled("in use", t.value())) } else { row }
+                let row = ListRow::new(vec![Span::styled(
+                    d.clone(),
+                    if active {
+                        t.value().add_modifier(Modifier::BOLD)
+                    } else {
+                        Style::default()
+                    },
+                )]);
+                if active {
+                    row.tag(Span::styled("in use", t.value()))
+                } else {
+                    row
+                }
             })
             .collect()
     };
-    draw_list(f, rects[2], t, "microphone", device_rows, s.device_idx, s.panel == 2, Some((hits, &|row| Hit::SettingsRow { panel: 2, row })));
+    draw_list(
+        f,
+        rects[2],
+        t,
+        "microphone",
+        device_rows,
+        s.device_idx,
+        s.panel == 2,
+        Some((hits, &|row| Hit::SettingsRow { panel: 2, row })),
+    );
 
     let options: Vec<ListRow> = option_rows(app)
         .into_iter()
-        .map(|(label, value)| ListRow::new(vec![Span::styled(format!("{label:<16}"), t.muted()), Span::styled(value, t.value())]))
+        .map(|(label, value)| {
+            ListRow::new(vec![
+                Span::styled(format!("{label:<16}"), t.muted()),
+                Span::styled(value, t.value()),
+            ])
+        })
         .collect();
-    draw_list(f, rects[3], t, "options", options, s.option_idx, s.panel == 3, Some((hits, &|row| Hit::SettingsRow { panel: 3, row })));
+    draw_list(
+        f,
+        rects[3],
+        t,
+        "options",
+        options,
+        s.option_idx,
+        s.panel == 3,
+        Some((hits, &|row| Hit::SettingsRow { panel: 3, row })),
+    );
 
     let area = f.area();
     if let Some(engine_id) = &app.key_input_engine {
-        draw_input(f, centered(area, 60, 3), t, &format!("{} API key", engine::label(engine_id)), &"•".repeat(app.key_input.len()));
+        draw_input(
+            f,
+            centered(area, 60, 3),
+            t,
+            &format!("{} API key", engine::label(engine_id)),
+            &"•".repeat(app.key_input.len()),
+        );
     }
     if app.hotkey_typing {
-        draw_input(f, centered(area, 60, 3), t, "combo, e.g. ctrl+shift or cmd+shift+d", &app.key_input);
+        draw_input(
+            f,
+            centered(area, 60, 3),
+            t,
+            "combo, e.g. ctrl+shift or cmd+shift+d",
+            &app.key_input,
+        );
     }
 
     // Right-click dropdown.
     if let Some(dd) = &app.dropdown {
-        let w = dd.items.iter().map(|s| s.chars().count() as u16).max().unwrap_or(8).max(8) + 4;
+        let w = dd
+            .items
+            .iter()
+            .map(|s| s.chars().count() as u16)
+            .max()
+            .unwrap_or(8)
+            .max(8)
+            + 4;
         let h = dd.items.len() as u16 + 2;
         let x = dd.anchor.0.min(area.width.saturating_sub(w));
-        let y = if dd.anchor.1 + h < area.height { dd.anchor.1 + 1 } else { dd.anchor.1.saturating_sub(h) };
+        let y = if dd.anchor.1 + h < area.height {
+            dd.anchor.1 + 1
+        } else {
+            dd.anchor.1.saturating_sub(h)
+        };
         // Clamped to the frame: Clear indexes the buffer directly and panics
         // on cells outside it, which a tall list in a short terminal reached.
-        let popup = Rect { x, y, width: w, height: h }.intersection(area);
+        let popup = Rect {
+            x,
+            y,
+            width: w,
+            height: h,
+        }
+        .intersection(area);
         f.render_widget(Clear, popup);
         let block = t.block("", true).style(Style::default().bg(t.bg));
         let inner = block.inner(popup);
         f.render_widget(block, popup);
         for (i, item) in dd.items.iter().enumerate().take(inner.height as usize) {
-            let rect = Rect { x: inner.x, y: inner.y + i as u16, width: inner.width, height: 1 };
-            let style = if i == dd.hover { t.selected() } else { t.text() };
+            let rect = Rect {
+                x: inner.x,
+                y: inner.y + i as u16,
+                width: inner.width,
+                height: 1,
+            };
+            let style = if i == dd.hover {
+                t.selected()
+            } else {
+                t.text()
+            };
             f.render_widget(Paragraph::new(format!(" {item}")).style(style), rect);
             hits.push((rect, Hit::DropdownItem(i)));
         }
@@ -1264,7 +1766,12 @@ fn settings_message(app: &App) -> Option<String> {
     } else if let Some(dl) = app.download.as_ref().filter(|d| d.engine != app.cfg.engine) {
         // The gauge is in the model panel of its own engine; elsewhere, a line.
         let p = dl.progress().unwrap_or(0.0);
-        format!("downloading {} for {}, {:.0}% · c cancels", crate::app::short_id(&dl.model_id), engine::label(&dl.engine), p * 100.0)
+        format!(
+            "downloading {} for {}, {:.0}% · c cancels",
+            crate::app::short_id(&dl.model_id),
+            engine::label(&dl.engine),
+            p * 100.0
+        )
     } else if !s.status.is_empty() {
         s.status.clone()
     } else if s.panel == 0 {
@@ -1284,7 +1791,10 @@ fn settings_message(app: &App) -> Option<String> {
 fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
     let mut rows: Vec<(&str, &str)> = match app.screen {
         Screen::Record => {
-            let mut r = vec![("enter, space", "stop and transcribe"), ("r", "record again (when stopped)")];
+            let mut r = vec![
+                ("enter, space", "stop and transcribe"),
+                ("r", "record again (when stopped)"),
+            ];
             if app.clean_key() {
                 r.push(("c", "clean up this take, again to paste it as said"));
             }
@@ -1301,14 +1811,25 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
             if cfg!(target_os = "macos") {
                 r.push(("g", "system audio permission"));
             }
-            r.extend([("q, esc", "quit"), ("click graph", "next view"), ("scroll", "next theme")]);
+            r.extend([
+                ("q, esc", "quit"),
+                ("click graph", "next view"),
+                ("scroll", "next theme"),
+            ]);
             if app.cfg.double_tap_lock {
                 r.push(("hotkey", "held: let go, tap again to lock hands-free"));
             }
             r
         }
         Screen::Result | Screen::Tucked => vec![
-            ("enter", if app.screen == Screen::Tucked { "record again" } else { "quit" }),
+            (
+                "enter",
+                if app.screen == Screen::Tucked {
+                    "record again"
+                } else {
+                    "quit"
+                },
+            ),
             ("r", "record again"),
             ("c", "copy again"),
             ("u", "swap cleaned and original text"),
@@ -1350,9 +1871,17 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
                 ("d, delete", "remove it"),
             ];
             if app.polish_list() == Some(crate::app::ListKind::Apps) {
-                r.extend([("←→", "its style"), ("t", "its language"), ("tab", "complete an app's name")]);
+                r.extend([
+                    ("←→", "its style"),
+                    ("t", "its language"),
+                    ("tab", "complete an app's name"),
+                ]);
             }
-            r.extend([("i", "import from a file"), ("x", "export to a file"), ("esc", "back to the rows")]);
+            r.extend([
+                ("i", "import from a file"),
+                ("x", "export to a file"),
+                ("esc", "back to the rows"),
+            ]);
             r
         }
         Screen::Polish => vec![
@@ -1381,10 +1910,17 @@ fn draw_help(f: &mut Frame, app: &App) {
         .padding(ratatui::widgets::Padding::new(1, 1, 1, 0));
     let table_rows: Vec<Row> = rows
         .into_iter()
-        .map(|(k, v)| Row::new(vec![Cell::from(Span::styled(k, t.key())), Cell::from(Span::styled(v, t.text()))]))
+        .map(|(k, v)| {
+            Row::new(vec![
+                Cell::from(Span::styled(k, t.key())),
+                Cell::from(Span::styled(v, t.text())),
+            ])
+        })
         .collect();
     f.render_widget(
-        Table::new(table_rows, [Constraint::Length(13), Constraint::Fill(1)]).column_spacing(2).block(block),
+        Table::new(table_rows, [Constraint::Length(13), Constraint::Fill(1)])
+            .column_spacing(2)
+            .block(block),
         area,
     );
 }

@@ -67,7 +67,10 @@ pub const PROVIDERS: [Provider; 6] = [
         key_url: "fireworks.ai",
         url: "https://api.fireworks.ai/inference/v1/audio/transcriptions",
         kind: Kind::OpenAiMultipart,
-        models: &[("whisper-v3-turbo", "cloud · fast"), ("whisper-v3", "cloud · accurate")],
+        models: &[
+            ("whisper-v3-turbo", "cloud · fast"),
+            ("whisper-v3", "cloud · accurate"),
+        ],
     },
     Provider {
         id: "elevenlabs",
@@ -143,7 +146,10 @@ fn send(id: &str, job: &Job) -> Result<String, String> {
 
     match p.kind {
         Kind::OpenAiMultipart => {
-            let mut fields = vec![("model", job.model.clone()), ("response_format", "text".into())];
+            let mut fields = vec![
+                ("model", job.model.clone()),
+                ("response_format", "text".into()),
+            ];
             if let Some(lang) = &job.language {
                 fields.push(("language", lang.clone()));
             }
@@ -207,7 +213,12 @@ fn read_text(resp: Result<ureq::Response, ureq::Error>, label: &str) -> Result<S
             .map(|s| s.trim().to_string())
             .map_err(|e| format!("could not read {label} response: {e}")),
         Err(ureq::Error::Status(code, r)) => {
-            let detail: String = r.into_string().unwrap_or_default().chars().take(200).collect();
+            let detail: String = r
+                .into_string()
+                .unwrap_or_default()
+                .chars()
+                .take(200)
+                .collect();
             Err(format!("{label} returned HTTP {code}: {detail}"))
         }
         Err(e) => Err(format!("{label} request failed: {e}")),
@@ -221,7 +232,10 @@ fn multipart(
     mime: &str,
     audio: &[u8],
 ) -> (Vec<u8>, String) {
-    let boundary = format!("----wrat{:016x}", std::process::id() as u64 ^ 0x9e37_79b9_7f4a_7c15);
+    let boundary = format!(
+        "----wrat{:016x}",
+        std::process::id() as u64 ^ 0x9e37_79b9_7f4a_7c15
+    );
     // A dropped file's name goes into a quoted header: a quote or a newline
     // in it would break the request. Providers only use it as a hint.
     let filename: String = filename

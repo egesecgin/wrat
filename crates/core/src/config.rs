@@ -2,9 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub const LANGS: [&str; 10] = [
-    "auto", "en", "de", "fr", "es", "it", "pt", "nl", "ja", "zh",
-];
+pub const LANGS: [&str; 10] = ["auto", "en", "de", "fr", "es", "it", "pt", "nl", "ja", "zh"];
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -162,13 +160,16 @@ pub struct Spot {
 impl Desk {
     /// Where it was dragged on this arrangement, in this shape.
     pub fn spot(&self, screens: &str, mode: &str) -> Option<&Spot> {
-        self.spots.iter().find(|s| s.screens == screens && s.mode == mode)
+        self.spots
+            .iter()
+            .find(|s| s.screens == screens && s.mode == mode)
     }
 
     /// Remember where it was dragged, in place of the one before for that
     /// arrangement and shape; the oldest go past a dozen.
     pub fn set_spot(&mut self, spot: Spot) {
-        self.spots.retain(|s| !(s.screens == spot.screens && s.mode == spot.mode));
+        self.spots
+            .retain(|s| !(s.screens == spot.screens && s.mode == spot.mode));
         self.spots.push(spot);
         let over = self.spots.len().saturating_sub(12);
         self.spots.drain(..over);
@@ -213,7 +214,10 @@ pub struct Updates {
 
 impl Default for Updates {
     fn default() -> Self {
-        Updates { check: true, install: true }
+        Updates {
+            check: true,
+            install: true,
+        }
     }
 }
 
@@ -274,7 +278,15 @@ impl Default for TakeKeys {
     fn default() -> Self {
         // Only clean has one to start with: a bare key or Esc taken during
         // a take would be kept from the app you are typing in meanwhile.
-        TakeKeys { stop: None, cancel: None, clean: Some("ctrl+c".into()), view: None, colors: None, open: None, history: None }
+        TakeKeys {
+            stop: None,
+            cancel: None,
+            clean: Some("ctrl+c".into()),
+            view: None,
+            colors: None,
+            open: None,
+            history: None,
+        }
     }
 }
 
@@ -416,7 +428,10 @@ impl std::fmt::Debug for Config {
                 }
             }
             if map.contains_key("groq_api_key") {
-                map.insert("groq_api_key".into(), serde_json::Value::String("[hidden]".into()));
+                map.insert(
+                    "groq_api_key".into(),
+                    serde_json::Value::String("[hidden]".into()),
+                );
             }
         }
         write!(f, "Config {value}")
@@ -435,7 +450,10 @@ impl Config {
     }
 
     pub fn cycle_source(&mut self) {
-        let i = SOURCES.iter().position(|s| *s == self.source()).unwrap_or(0);
+        let i = SOURCES
+            .iter()
+            .position(|s| *s == self.source())
+            .unwrap_or(0);
         self.source = SOURCES[(i + 1) % SOURCES.len()].to_string();
     }
 
@@ -488,7 +506,10 @@ impl Config {
         let seen = modified(path);
         let mut cfg = match read(path) {
             Read::Missing => Config::default(),
-            Read::Broken(why) => Config { load_error: Some(why), ..Config::default() },
+            Read::Broken(why) => Config {
+                load_error: Some(why),
+                ..Config::default()
+            },
             Read::Good(cfg, _) => *cfg,
         };
         cfg.seen = seen;
@@ -573,7 +594,9 @@ impl Config {
         if let Some(parent) = path.parent() {
             let _ = crate::private::dir(parent);
         }
-        let Ok(ours) = serde_json::to_value(&*self) else { return };
+        let Ok(ours) = serde_json::to_value(&*self) else {
+            return;
+        };
         let mut disk = match read(path) {
             Read::Missing => serde_json::Value::Null,
             Read::Good(_, value) => value,
@@ -647,7 +670,9 @@ impl Config {
         let env_key = match crate::engine::cloud::provider(engine) {
             Some(p) => p.env_key,
             // Not a speech engine, but the clean-up can run on it.
-            None => crate::polish::backend(engine).map(|b| b.env_key).filter(|k| !k.is_empty())?,
+            None => crate::polish::backend(engine)
+                .map(|b| b.env_key)
+                .filter(|k| !k.is_empty())?,
         };
         env(env_key)
             .filter(|k| !k.is_empty())
@@ -683,12 +708,15 @@ impl Config {
         .filter_map(|(combo, source)| Some((combo?.to_string(), source)))
         // A hand-edited config can repeat a combo across slots; the first
         // (main) one wins rather than registering it twice.
-        .fold(Vec::new(), |mut seen: Vec<(String, Option<&'static str>)>, (c, s)| {
-            if !seen.iter().any(|(have, _)| *have == c) {
-                seen.push((c, s));
-            }
-            seen
-        })
+        .fold(
+            Vec::new(),
+            |mut seen: Vec<(String, Option<&'static str>)>, (c, s)| {
+                if !seen.iter().any(|(have, _)| *have == c) {
+                    seen.push((c, s));
+                }
+                seen
+            },
+        )
     }
 
     pub fn language_label(&self) -> &str {
@@ -730,7 +758,8 @@ fn read(path: &Path) -> Read {
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Read::Missing;
     }
-    let broken = |e: serde_json::Error| Read::Broken(format!("{} has an error: {e}", path.display()));
+    let broken =
+        |e: serde_json::Error| Read::Broken(format!("{} has an error: {e}", path.display()));
     let value: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
         Err(e) => return broken(e),
@@ -769,7 +798,9 @@ fn merge_changes(base: &serde_json::Value, ours: &serde_json::Value, disk: &mut 
     if !disk.is_object() {
         *disk = Value::Object(Default::default());
     }
-    let Value::Object(disk_map) = disk else { return };
+    let Value::Object(disk_map) = disk else {
+        return;
+    };
     let empty = serde_json::Map::new();
     let base_map = base.as_object().unwrap_or(&empty);
     for (key, value) in ours_map {
@@ -803,9 +834,11 @@ mod tests {
     fn a_save_writes_only_what_this_process_changed() {
         // Two windows read the same file. One turns the meter off; the other,
         // still holding the old copy, changes only its view.
-        let base = json!({"viz": "bars", "look": {"meter": true, "fps": 30}, "api_keys": {"groq": "a"}});
+        let base =
+            json!({"viz": "bars", "look": {"meter": true, "fps": 30}, "api_keys": {"groq": "a"}});
         let mut disk = json!({"viz": "bars", "look": {"meter": false, "fps": 30}, "api_keys": {"groq": "a", "openai": "b"}});
-        let stale = json!({"viz": "rings", "look": {"meter": true, "fps": 30}, "api_keys": {"groq": "a"}});
+        let stale =
+            json!({"viz": "rings", "look": {"meter": true, "fps": 30}, "api_keys": {"groq": "a"}});
         merge_changes(&base, &stale, &mut disk);
         assert_eq!(
             disk,
@@ -822,7 +855,11 @@ mod tests {
         assert_eq!(disk, json!({"api_keys": {"groq": "a"}, "theme": "ice"}));
 
         let mut fresh = serde_json::Value::Null;
-        merge_changes(&serde_json::Value::Null, &json!({"viz": "bars", "look": {"meter": true}}), &mut fresh);
+        merge_changes(
+            &serde_json::Value::Null,
+            &json!({"viz": "bars", "look": {"meter": true}}),
+            &mut fresh,
+        );
         assert_eq!(fresh, json!({"viz": "bars", "look": {"meter": true}}));
     }
 
@@ -839,7 +876,8 @@ mod tests {
 
     /// A fresh folder for one test's config file, never the real one.
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("wrat-config-test-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wrat-config-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("config.json")
@@ -851,7 +889,8 @@ mod tests {
         let before = modified(path).unwrap_or(std::time::SystemTime::now());
         std::fs::write(path, text).unwrap();
         let f = std::fs::File::options().write(true).open(path).unwrap();
-        f.set_modified(before + std::time::Duration::from_secs(5)).unwrap();
+        f.set_modified(before + std::time::Duration::from_secs(5))
+            .unwrap();
     }
 
     fn on_disk(path: &Path) -> serde_json::Value {
@@ -864,25 +903,46 @@ mod tests {
         let ids: Vec<(&str, &str)> = crate::engine::cloud::PROVIDERS
             .iter()
             .map(|p| (p.id, p.env_key))
-            .chain(crate::polish::CATALOG.iter().filter(|b| !b.env_key.is_empty()).map(|b| (b.id, b.env_key)))
+            .chain(
+                crate::polish::CATALOG
+                    .iter()
+                    .filter(|b| !b.env_key.is_empty())
+                    .map(|b| (b.id, b.env_key)),
+            )
             .collect();
         assert!(ids.len() >= 10);
         for (id, var) in ids {
             cfg.api_keys.insert(id.into(), "saved".into());
             let env = |name: &str| (name == var).then(|| "from-env".to_string());
-            assert_eq!(cfg.api_key_from(id, env).as_deref(), Some("from-env"), "{id} ignores {var}");
-            assert_eq!(cfg.api_key_from(id, |_| Some(String::new())).as_deref(), Some("saved"), "{id}");
-            assert_eq!(cfg.api_key_from(id, |_| None).as_deref(), Some("saved"), "{id}");
+            assert_eq!(
+                cfg.api_key_from(id, env).as_deref(),
+                Some("from-env"),
+                "{id} ignores {var}"
+            );
+            assert_eq!(
+                cfg.api_key_from(id, |_| Some(String::new())).as_deref(),
+                Some("saved"),
+                "{id}"
+            );
+            assert_eq!(
+                cfg.api_key_from(id, |_| None).as_deref(),
+                Some("saved"),
+                "{id}"
+            );
         }
     }
 
     #[test]
     fn debug_output_never_shows_a_key() {
         let mut cfg = Config::default();
-        cfg.api_keys.insert("groq".into(), "gsk_secret_value".into());
+        cfg.api_keys
+            .insert("groq".into(), "gsk_secret_value".into());
         cfg.groq_api_key = Some("gsk_legacy_value".into());
         let shown = format!("{cfg:?} {cfg:#?}");
-        assert!(!shown.contains("secret_value") && !shown.contains("legacy_value"), "{shown}");
+        assert!(
+            !shown.contains("secret_value") && !shown.contains("legacy_value"),
+            "{shown}"
+        );
         assert!(shown.contains("groq"));
     }
 
@@ -931,7 +991,10 @@ mod tests {
         let mut again = Config::load_from(&path);
         again.save_to(&path);
         assert_eq!(std::fs::read_to_string(&aside).unwrap(), broken);
-        assert_eq!(std::fs::read_to_string(path.with_extension("json.bad.1")).unwrap(), "nope");
+        assert_eq!(
+            std::fs::read_to_string(path.with_extension("json.bad.1")).unwrap(),
+            "nope"
+        );
     }
 
     #[test]
@@ -1002,7 +1065,11 @@ mod tests {
         app.setup_done = true;
         app.double_tap_lock = true;
         app.polish.dictionary = vec!["Supabase".into(), "Ege".into()];
-        crate::polish::set_replacement(&mut app.polish.replacements, "my link", "https://cal.com/ege");
+        crate::polish::set_replacement(
+            &mut app.polish.replacements,
+            "my link",
+            "https://cal.com/ege",
+        );
         crate::polish::add_app_rule(&mut app.polish.apps, "com.apple.mail", "Mail");
         app.polish.apps[0].style = "email".into();
         app.save_to(&path);
@@ -1031,12 +1098,20 @@ mod tests {
     #[test]
     fn clean_mode_and_the_take_keys_survive_a_round_trip() {
         let path = scratch("clean-mode");
-        std::fs::write(&path, r#"{"polish": {"backend": "ollama"}, "theme": "ice"}"#).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"polish": {"backend": "ollama"}, "theme": "ice"}"#,
+        )
+        .unwrap();
         let mut app = Config::load_from(&path);
         assert_eq!(app.polish.clean, CleanMode::Always);
         assert_eq!(app.take_keys, TakeKeys::default());
         assert_eq!(app.take_keys.clean.as_deref(), Some("ctrl+c"));
-        assert!(app.take_keys.stop.is_none() && app.take_keys.cancel.is_none() && app.hotkey_sheet.is_none());
+        assert!(
+            app.take_keys.stop.is_none()
+                && app.take_keys.cancel.is_none()
+                && app.hotkey_sheet.is_none()
+        );
         let mut tui = Config::load_from(&path);
         app.polish.clean = CleanMode::Key;
         app.take_keys.clean = None;
@@ -1051,10 +1126,19 @@ mod tests {
         assert_eq!(back.take_keys.stop.as_deref(), Some("ctrl+enter"));
         assert_eq!(back.hotkey_sheet.as_deref(), Some("f19"));
 
-        assert!(back.hotkeys().contains(&("f19".to_string(), Some(crate::hotkeys::SHEET))));
-        assert_eq!((back.viz.as_str(), back.polish.backend.as_str()), ("rings", "ollama"));
+        assert!(back
+            .hotkeys()
+            .contains(&("f19".to_string(), Some(crate::hotkeys::SHEET))));
+        assert_eq!(
+            (back.viz.as_str(), back.polish.backend.as_str()),
+            ("rings", "ollama")
+        );
         assert_eq!(on_disk(&path)["polish"]["clean"], "key");
-        for (id, mode) in [("always", CleanMode::Always), ("key", CleanMode::Key), ("off", CleanMode::Off)] {
+        for (id, mode) in [
+            ("always", CleanMode::Always),
+            ("key", CleanMode::Key),
+            ("off", CleanMode::Off),
+        ] {
             assert_eq!(CleanMode::from_id(id), mode);
             assert_eq!(mode.id(), id);
         }
@@ -1074,11 +1158,19 @@ mod tests {
         let mut app = Config::load_from(&path);
         assert!(!app.desk.custom && app.desk.spots.is_empty());
         let mut tui = Config::load_from(&path);
-        let at = |screens: &str, mode: &str, x: f32| Spot { screens: screens.into(), mode: mode.into(), x, y: 500.0, w: 300.0, h: 48.0 };
+        let at = |screens: &str, mode: &str, x: f32| Spot {
+            screens: screens.into(),
+            mode: mode.into(),
+            x,
+            y: 500.0,
+            w: 300.0,
+            h: 48.0,
+        };
         app.desk.custom = true;
         app.desk.set_spot(at("0,0,1512,982", "pill", 300.0));
         app.desk.set_spot(at("0,0,1512,982", "pill", 310.0));
-        app.desk.set_spot(at("0,0,1512,982;1512,0,1920,1080", "pill", 2000.0));
+        app.desk
+            .set_spot(at("0,0,1512,982;1512,0,1920,1080", "pill", 2000.0));
         app.save_to(&path);
         tui.viz = "rings".into();
         tui.save_to(&path);
@@ -1086,8 +1178,16 @@ mod tests {
         assert!(back.desk.custom);
         assert_eq!(back.desk.edge, "bottom");
         assert_eq!(back.desk.spots.len(), 2, "one per arrangement and shape");
-        assert_eq!(back.desk.spot("0,0,1512,982", "pill").map(|s| s.x), Some(310.0));
-        assert_eq!(back.desk.spot("0,0,1512,982;1512,0,1920,1080", "pill").map(|s| s.x), Some(2000.0));
+        assert_eq!(
+            back.desk.spot("0,0,1512,982", "pill").map(|s| s.x),
+            Some(310.0)
+        );
+        assert_eq!(
+            back.desk
+                .spot("0,0,1512,982;1512,0,1920,1080", "pill")
+                .map(|s| s.x),
+            Some(2000.0)
+        );
         assert!(back.desk.spot("0,0,1512,982", "stage").is_none());
         let mut many = Desk::default();
         for i in 0..20 {

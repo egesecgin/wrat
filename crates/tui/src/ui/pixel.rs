@@ -103,7 +103,10 @@ mod tests {
     #[test]
     fn glyphs_fit_and_drawing_clips() {
         for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:.-+/!? ".chars() {
-            assert!(glyph(c).iter().all(|row| *row <= 0b111), "{c} is wider than 3px");
+            assert!(
+                glyph(c).iter().all(|row| *row <= 0b111),
+                "{c} is wider than 3px"
+            );
         }
         assert_eq!(big_width("REC"), 11);
         assert_eq!(big_width(""), 0);

@@ -12,7 +12,10 @@ struct Lcg(u64);
 
 impl Lcg {
     fn next(&mut self) -> f32 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
         ((self.0 >> 33) as f32) / (1u64 << 31) as f32
     }
     fn range(&mut self, lo: f32, hi: f32) -> f32 {
@@ -35,7 +38,15 @@ struct Syllable {
 /// A speaker: syllables in words, words in phrases, with breaths between.
 fn script(seconds: f32, seed: u64) -> Vec<Syllable> {
     let mut rng = Lcg(seed);
-    let vowels = [(730.0, 1090.0), (530.0, 1840.0), (270.0, 2290.0), (570.0, 840.0), (300.0, 870.0), (660.0, 1720.0), (440.0, 1020.0)];
+    let vowels = [
+        (730.0, 1090.0),
+        (530.0, 1840.0),
+        (270.0, 2290.0),
+        (570.0, 840.0),
+        (300.0, 870.0),
+        (660.0, 1720.0),
+        (440.0, 1020.0),
+    ];
     let mut out = Vec::new();
     let mut t = 0.15;
     let mut in_phrase = 0;
@@ -101,7 +112,8 @@ impl Talker {
     }
 
     fn voice(&mut self, t: f32) -> f32 {
-        while self.at < self.words.len() && self.words[self.at].start + self.words[self.at].dur < t {
+        while self.at < self.words.len() && self.words[self.at].start + self.words[self.at].dur < t
+        {
             self.at += 1;
         }
         let Some(s) = self.words.get(self.at).filter(|s| s.start <= t) else {
@@ -143,11 +155,16 @@ impl Talker {
 
     fn music(&mut self, t: f32) -> f32 {
         let beat = (t * 2.0).fract();
-        let kick = (std::f32::consts::TAU * (55.0 + 90.0 * (1.0 - beat).powi(6)) * t).sin() * (1.0 - beat).powi(4);
+        let kick = (std::f32::consts::TAU * (55.0 + 90.0 * (1.0 - beat).powi(6)) * t).sin()
+            * (1.0 - beat).powi(4);
         let chord = [220.0, 277.2, 329.6, 440.0];
         let step = ((t / 2.0) as usize) % 4;
         let roots = [1.0, 0.89, 0.75, 0.84];
-        let pad: f32 = chord.iter().map(|f| (std::f32::consts::TAU * f * roots[step] * t).sin()).sum::<f32>() * 0.06;
+        let pad: f32 = chord
+            .iter()
+            .map(|f| (std::f32::consts::TAU * f * roots[step] * t).sin())
+            .sum::<f32>()
+            * 0.06;
         let hat_env = (1.0 - (t * 4.0 + 0.5).fract()).powi(12);
         let hat = (self.rng.next() * 2.0 - 1.0) * 0.12 * hat_env;
         kick * 0.5 + pad + hat
@@ -160,7 +177,11 @@ impl Talker {
             let mut peak = 0.0f32;
             for i in 0..N {
                 let t = self.t + i as f32 / RATE;
-                let s = if pane == 0 { self.voice(t) } else { self.music(t) };
+                let s = if pane == 0 {
+                    self.voice(t)
+                } else {
+                    self.music(t)
+                };
                 peak = peak.max(s.abs());
                 if self.buf[pane].len() >= audio::VIZ_SAMPLES {
                     self.buf[pane].pop_front();
@@ -207,11 +228,36 @@ fn settings() -> SettingsState {
         status,
     };
     s.models = vec![
-        model("mlx-community/parakeet-tdt-0.6b-v3", "tdt 0.6b v3", "25 languages, fastest", ModelStatus::Installed),
-        model("mlx-community/parakeet-tdt-0.6b-v2", "tdt 0.6b v2", "English, punctuation", ModelStatus::Installed),
-        model("mlx-community/parakeet-tdt-1.1b", "tdt 1.1b", "English, most accurate", ModelStatus::AutoDownload),
-        model("mlx-community/parakeet-ctc-0.6b", "ctc 0.6b", "English, streaming", ModelStatus::AutoDownload),
-        model("mlx-community/parakeet-rnnt-1.1b", "rnnt 1.1b", "English, long audio", ModelStatus::AutoDownload),
+        model(
+            "mlx-community/parakeet-tdt-0.6b-v3",
+            "tdt 0.6b v3",
+            "25 languages, fastest",
+            ModelStatus::Installed,
+        ),
+        model(
+            "mlx-community/parakeet-tdt-0.6b-v2",
+            "tdt 0.6b v2",
+            "English, punctuation",
+            ModelStatus::Installed,
+        ),
+        model(
+            "mlx-community/parakeet-tdt-1.1b",
+            "tdt 1.1b",
+            "English, most accurate",
+            ModelStatus::AutoDownload,
+        ),
+        model(
+            "mlx-community/parakeet-ctc-0.6b",
+            "ctc 0.6b",
+            "English, streaming",
+            ModelStatus::AutoDownload,
+        ),
+        model(
+            "mlx-community/parakeet-rnnt-1.1b",
+            "rnnt 1.1b",
+            "English, long audio",
+            ModelStatus::AutoDownload,
+        ),
     ];
     s.devices = vec![
         "MacBook Pro Microphone".into(),
@@ -249,7 +295,10 @@ pub fn app(theme: &str) -> App {
     let mut cfg = Config::default();
     cfg.look.theme = theme.to_string();
     cfg.engine = "parakeet".into();
-    cfg.models.insert("parakeet".into(), "mlx-community/parakeet-tdt-0.6b-v3".into());
+    cfg.models.insert(
+        "parakeet".into(),
+        "mlx-community/parakeet-tdt-0.6b-v3".into(),
+    );
     cfg.device = Some("Shure MV7+".into());
     cfg.language = Some("en".into());
     cfg.hotkey = Some("ctrl+shift".into());
@@ -259,7 +308,17 @@ pub fn app(theme: &str) -> App {
     cfg.polish.fillers = true;
     cfg.polish.backend = "groq".into();
     cfg.polish.style = "clean".into();
-    let mut app = App::assemble(cfg, None, None, settings(), None, false, false, false, false);
+    let mut app = App::assemble(
+        cfg,
+        None,
+        None,
+        settings(),
+        None,
+        false,
+        false,
+        false,
+        false,
+    );
     app.engine_missing = None;
     app
 }
@@ -268,7 +327,10 @@ pub fn app(theme: &str) -> App {
 pub fn recording(theme: &str, view: VizMode) -> App {
     let mut app = app(theme);
     app.viz_modes[0] = view;
-    app.staged = Some(Staged { device: "Shure MV7+".into(), labels: vec!["mic"] });
+    app.staged = Some(Staged {
+        device: "Shure MV7+".into(),
+        labels: vec!["mic"],
+    });
     speak(&mut app, 14.6);
     app
 }
@@ -311,7 +373,9 @@ pub fn settings_lock(theme: &str) -> App {
     let mut app = settings_screen(theme);
     app.cfg.double_tap_lock = true;
     app.settings.option_idx = 12;
-    app.settings.status = "hands-free lock: holding the hotkey, let go and tap it again at once to keep recording".into();
+    app.settings.status =
+        "hands-free lock: holding the hotkey, let go and tap it again at once to keep recording"
+            .into();
     app
 }
 
@@ -322,7 +386,10 @@ pub fn recording_both(theme: &str) -> App {
     app.cfg.desk.split = true;
     app.cfg.look.split = "side".into();
     app.viz_modes = [VizMode::Waterfall, VizMode::Bars];
-    app.staged = Some(Staged { device: "Shure MV7+".into(), labels: vec!["mic", "system"] });
+    app.staged = Some(Staged {
+        device: "Shure MV7+".into(),
+        labels: vec!["mic", "system"],
+    });
     speak(&mut app, 21.3);
     app
 }
@@ -383,15 +450,26 @@ const HISTORY: [(u64, &str); 22] = [
 ];
 
 pub fn history_entries() -> Vec<history::Entry> {
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     HISTORY
         .iter()
         .enumerate()
         .map(|(i, (age, text))| history::Entry {
             text: text.to_string(),
             timestamp: now - age,
-            engine: if i % 4 == 3 { "groq".into() } else { "parakeet".into() },
-            model: if i % 4 == 3 { "whisper-large-v3-turbo".into() } else { "mlx-community/parakeet-tdt-0.6b-v3".into() },
+            engine: if i % 4 == 3 {
+                "groq".into()
+            } else {
+                "parakeet".into()
+            },
+            model: if i % 4 == 3 {
+                "whisper-large-v3-turbo".into()
+            } else {
+                "mlx-community/parakeet-tdt-0.6b-v3".into()
+            },
             audio: match i {
                 7 => Some("/Users/demo/Papers/decoding-talk.m4a".into()),
                 9 => Some("/Users/demo/Podcasts/episode-212.mp3".into()),
@@ -435,15 +513,78 @@ pub fn whisper_library() -> Vec<library::Model> {
         state,
     };
     vec![
-        model("tiny.en-q5_1", Speed::Fastest, "English", 32_166_155, State::Ready { on_disk: 32_166_155, removable: true }),
-        model("tiny-q5_1", Speed::Fastest, "99 languages", 32_152_673, State::Missing),
-        model("base.en", Speed::Fast, "English", 147_964_211, State::Ready { on_disk: 147_964_211, removable: true }),
-        model("base", Speed::Fast, "99 languages", 147_951_465, State::Missing),
-        model("small", Speed::Balanced, "99 languages", 487_601_967, State::Missing),
-        model("medium", Speed::Balanced, "99 languages", 1_533_763_059, State::Missing),
-        model("large-v3-turbo-q5_0", Speed::Balanced, "99 languages", 574_041_195, State::Ready { on_disk: 574_041_195, removable: true }),
-        model("large-v3-turbo", Speed::MostAccurate, "99 languages", 1_624_555_275, State::Missing),
-        model("large-v3", Speed::MostAccurate, "99 languages", 3_095_033_483, State::Missing),
+        model(
+            "tiny.en-q5_1",
+            Speed::Fastest,
+            "English",
+            32_166_155,
+            State::Ready {
+                on_disk: 32_166_155,
+                removable: true,
+            },
+        ),
+        model(
+            "tiny-q5_1",
+            Speed::Fastest,
+            "99 languages",
+            32_152_673,
+            State::Missing,
+        ),
+        model(
+            "base.en",
+            Speed::Fast,
+            "English",
+            147_964_211,
+            State::Ready {
+                on_disk: 147_964_211,
+                removable: true,
+            },
+        ),
+        model(
+            "base",
+            Speed::Fast,
+            "99 languages",
+            147_951_465,
+            State::Missing,
+        ),
+        model(
+            "small",
+            Speed::Balanced,
+            "99 languages",
+            487_601_967,
+            State::Missing,
+        ),
+        model(
+            "medium",
+            Speed::Balanced,
+            "99 languages",
+            1_533_763_059,
+            State::Missing,
+        ),
+        model(
+            "large-v3-turbo-q5_0",
+            Speed::Balanced,
+            "99 languages",
+            574_041_195,
+            State::Ready {
+                on_disk: 574_041_195,
+                removable: true,
+            },
+        ),
+        model(
+            "large-v3-turbo",
+            Speed::MostAccurate,
+            "99 languages",
+            1_624_555_275,
+            State::Missing,
+        ),
+        model(
+            "large-v3",
+            Speed::MostAccurate,
+            "99 languages",
+            3_095_033_483,
+            State::Missing,
+        ),
     ]
 }
 
@@ -468,7 +609,9 @@ pub fn download_at(engine: &str, id: &str, received: u64, total: u64) -> Arc<Dow
 pub fn settings_models(theme: &str) -> App {
     let mut app = settings_screen(theme);
     app.cfg.engine = "whispercpp".into();
-    app.cfg.models.insert("whispercpp".into(), "large-v3-turbo-q5_0".into());
+    app.cfg
+        .models
+        .insert("whispercpp".into(), "large-v3-turbo-q5_0".into());
     let lib = whisper_library();
     app.settings.models = lib
         .iter()
@@ -476,7 +619,14 @@ pub fn settings_models(theme: &str) -> App {
             id: m.id.clone(),
             label: m.label.clone(),
             detail: m.summary(),
-            status: if m.ready() { ModelStatus::Installed } else { ModelStatus::NeedsDownload { url: String::new(), dest: PathBuf::new() } },
+            status: if m.ready() {
+                ModelStatus::Installed
+            } else {
+                ModelStatus::NeedsDownload {
+                    url: String::new(),
+                    dest: PathBuf::new(),
+                }
+            },
         })
         .collect();
     app.settings.library = lib;
@@ -504,7 +654,10 @@ pub fn look(theme: &str) -> App {
     let mut app = app(theme);
     app.screen = Screen::Look;
     app.look_sel = 3;
-    app.staged = Some(Staged { device: "Shure MV7+".into(), labels: vec!["mic"] });
+    app.staged = Some(Staged {
+        device: "Shure MV7+".into(),
+        labels: vec!["mic"],
+    });
     speak(&mut app, 9.0);
     app.staged = None;
     app
@@ -524,13 +677,28 @@ pub fn polish(theme: &str) -> App {
 /// typed into the input line.
 pub fn polish_dictionary(theme: &str) -> App {
     let mut app = polish(theme);
-    for w in ["Supabase", "ratatui", "Mira Okonkwo", "Kubernetes", "Ege Seçgin", "pgvector", "Zürich", "SwiftUI", "Tailscale", "OAuth"] {
+    for w in [
+        "Supabase",
+        "ratatui",
+        "Mira Okonkwo",
+        "Kubernetes",
+        "Ege Seçgin",
+        "pgvector",
+        "Zürich",
+        "SwiftUI",
+        "Tailscale",
+        "OAuth",
+    ] {
         crate::polish::add_word(&mut app.cfg.polish.dictionary, w);
     }
     app.polish_ui.sel = 7;
     app.polish_ui.list_focus = true;
     app.polish_ui.list_sel[0] = 3;
-    app.polish_ui.input = Some(polish_ui::ListInput { kind: ListKind::Words, what: InputFor::Word(None), text: "Grafa".into() });
+    app.polish_ui.input = Some(polish_ui::ListInput {
+        kind: ListKind::Words,
+        what: InputFor::Word(None),
+        text: "Grafa".into(),
+    });
     app
 }
 
@@ -560,10 +728,34 @@ pub fn polish_apps(theme: &str) -> App {
     let mut app = polish(theme);
     let apps = &mut app.cfg.polish.apps;
     for (id, name, style, lang, how) in [
-        ("com.apple.mail", "Mail", "email", "", "sign as Mira, keep it short"),
-        ("com.tinyspeck.slackmacgap", "Slack", "casual", "", "no greeting, lowercase is fine"),
-        ("com.microsoft.VSCode", "Visual Studio Code", "code", "off", ""),
-        ("com.apple.Notes", "Notes", "notes", "German", "bullet points"),
+        (
+            "com.apple.mail",
+            "Mail",
+            "email",
+            "",
+            "sign as Mira, keep it short",
+        ),
+        (
+            "com.tinyspeck.slackmacgap",
+            "Slack",
+            "casual",
+            "",
+            "no greeting, lowercase is fine",
+        ),
+        (
+            "com.microsoft.VSCode",
+            "Visual Studio Code",
+            "code",
+            "off",
+            "",
+        ),
+        (
+            "com.apple.Notes",
+            "Notes",
+            "notes",
+            "German",
+            "bullet points",
+        ),
     ] {
         crate::polish::add_app_rule(apps, id, name);
         let rule = apps.last_mut().unwrap();
@@ -582,7 +774,11 @@ pub fn polish_apps(theme: &str) -> App {
     app.polish_ui.sel = 9;
     app.polish_ui.list_focus = true;
     app.polish_ui.list_sel[2] = 1;
-    app.polish_ui.input = Some(polish_ui::ListInput { kind: ListKind::Apps, what: InputFor::App, text: "Obs".into() });
+    app.polish_ui.input = Some(polish_ui::ListInput {
+        kind: ListKind::Apps,
+        what: InputFor::App,
+        text: "Obs".into(),
+    });
     app
 }
 
@@ -597,7 +793,10 @@ pub fn setup(theme: &str, step: Step) -> App {
     };
     if step == Step::Mic {
         ob.mic_ok = true;
-        app.staged = Some(Staged { device: "Shure MV7+".into(), labels: vec!["mic"] });
+        app.staged = Some(Staged {
+            device: "Shure MV7+".into(),
+            labels: vec!["mic"],
+        });
         speak(&mut app, 8.0);
     }
     app.onboard = Some(ob);

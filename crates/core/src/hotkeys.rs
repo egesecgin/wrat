@@ -72,7 +72,10 @@ impl Latch {
 
     /// The let-go has waited long enough with no tap: stop now (once).
     pub fn due(&mut self, now: std::time::Instant) -> bool {
-        if self.let_go.is_some_and(|at| now.saturating_duration_since(at) > LOCK_WINDOW) {
+        if self
+            .let_go
+            .is_some_and(|at| now.saturating_duration_since(at) > LOCK_WINDOW)
+        {
             self.let_go = None;
             return true;
         }
@@ -142,11 +145,17 @@ pub const TAKE_KEYS: [(TakeKey, &str, &str); 7] = [
 
 impl TakeKey {
     pub fn id(self) -> &'static str {
-        TAKE_KEYS.iter().find(|(k, ..)| *k == self).map_or("", |(_, id, _)| id)
+        TAKE_KEYS
+            .iter()
+            .find(|(k, ..)| *k == self)
+            .map_or("", |(_, id, _)| id)
     }
 
     pub fn label(self) -> &'static str {
-        TAKE_KEYS.iter().find(|(k, ..)| *k == self).map_or("", |(.., label)| label)
+        TAKE_KEYS
+            .iter()
+            .find(|(k, ..)| *k == self)
+            .map_or("", |(.., label)| label)
     }
 }
 
@@ -155,14 +164,24 @@ impl TakeKey {
 /// none that is also a global hotkey (that one is the global's), and none
 /// without a real key (a bare modifier is watched for, not registered).
 pub fn take_keys_for(cfg: &Config) -> Vec<(Combo, TakeKey)> {
-    let global: Vec<String> = cfg.hotkeys().iter().filter_map(|(c, _)| Combo::parse(c)).map(|c| c.canonical()).collect();
+    let global: Vec<String> = cfg
+        .hotkeys()
+        .iter()
+        .filter_map(|(c, _)| Combo::parse(c))
+        .map(|c| c.canonical())
+        .collect();
     let mut out: Vec<(Combo, TakeKey)> = Vec::new();
     for (key, ..) in TAKE_KEYS {
         if key == TakeKey::Clean && !crate::polish::clean_on_key(cfg) {
             continue;
         }
-        let Some(combo) = cfg.take_keys.get(key).as_deref().and_then(Combo::parse) else { continue };
-        if combo.is_modifier_only() || global.contains(&combo.canonical()) || out.iter().any(|(c, _)| c.canonical() == combo.canonical()) {
+        let Some(combo) = cfg.take_keys.get(key).as_deref().and_then(Combo::parse) else {
+            continue;
+        };
+        if combo.is_modifier_only()
+            || global.contains(&combo.canonical())
+            || out.iter().any(|(c, _)| c.canonical() == combo.canonical())
+        {
             continue;
         }
         out.push((combo, key));
@@ -247,10 +266,17 @@ impl Listener {
     fn manager(&mut self) -> Result<&GlobalHotKeyManager, String> {
         if self.manager.is_none() {
             let m = GlobalHotKeyManager::new().map_err(|e| format!("hotkey backend: {e}"))?;
-            install_handler(self.on.clone(), self.sources.clone(), self.takes.clone(), self.ptt.clone());
+            install_handler(
+                self.on.clone(),
+                self.sources.clone(),
+                self.takes.clone(),
+                self.ptt.clone(),
+            );
             self.manager = Some(m);
         }
-        self.manager.as_ref().ok_or_else(|| "hotkey backend".to_string())
+        self.manager
+            .as_ref()
+            .ok_or_else(|| "hotkey backend".to_string())
     }
 
     /// Register exactly these during-a-take shortcuts, letting go of any
@@ -274,7 +300,11 @@ impl Listener {
         match self.manager() {
             Ok(m) => {
                 for (combo, key) in keys {
-                    match to_hotkey(combo).and_then(|h| m.register(h).map(|()| h).map_err(|e| format!("{e} (already taken?)"))) {
+                    match to_hotkey(combo).and_then(|h| {
+                        m.register(h)
+                            .map(|()| h)
+                            .map_err(|e| format!("{e} (already taken?)"))
+                    }) {
                         Ok(h) => {
                             ids.push((h.id(), *key));
                             registered.push(h);
@@ -310,7 +340,10 @@ impl Drop for Listener {
 /// Start listening for every hotkey in `cfg`. Call it on the main thread (the
 /// OS registers keyed hotkeys against it). `on` runs on a background thread or
 /// inside the event loop, so keep it short: send a message, return.
-pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Result<Listener, String> {
+pub fn listen(
+    cfg: &Config,
+    on: impl Fn(Fired) + Send + Sync + 'static,
+) -> Result<Listener, String> {
     let on: Handler = Arc::new(on);
     let ptt = Arc::new(AtomicBool::new(cfg.push_to_talk()));
     let mut taps: Vec<(Combo, Option<&'static str>, String)> = Vec::new();
@@ -324,13 +357,20 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
                     Some(name) => match keys::physical(name) {
                         Some(code) => Some(code),
                         None => {
-                            skipped.push(format!("{text}: that key can't be watched on this system"));
+                            skipped
+                                .push(format!("{text}: that key can't be watched on this system"));
                             continue;
                         }
                     },
                     None => None,
                 };
-                wanted.push((Want { mask: mask_of(&combo), phys }, source));
+                wanted.push((
+                    Want {
+                        mask: mask_of(&combo),
+                        phys,
+                    },
+                    source,
+                ));
                 taps.push((combo, source, text));
             }
             Some(combo) => keyed.push((combo, source, text)),
@@ -350,7 +390,9 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
                 "modifier-only hotkeys ({text}) can't work here, add a key, e.g. {text}+space"
             ));
         }
-        skipped.push(format!("{text}: modifier-only hotkeys can't work here, add a key"));
+        skipped.push(format!(
+            "{text}: modifier-only hotkeys can't work here, add a key"
+        ));
         taps.clear();
     }
     if !taps.is_empty() {
@@ -367,7 +409,9 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
         let m = listener.manager()?;
         for (combo, source, text) in &keyed {
             let registered = to_hotkey(combo).and_then(|hotkey| {
-                m.register(hotkey).map(|()| hotkey.id()).map_err(|e| format!("{e} (already taken?)"))
+                m.register(hotkey)
+                    .map(|()| hotkey.id())
+                    .map_err(|e| format!("{e} (already taken?)"))
             });
             match registered {
                 Ok(id) => sources.push((id, *source)),
@@ -376,7 +420,10 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
         }
     }
     if sources.is_empty() && taps.is_empty() {
-        return Err(format!("none of the hotkeys could be registered ({})", skipped.join("; ")));
+        return Err(format!(
+            "none of the hotkeys could be registered ({})",
+            skipped.join("; ")
+        ));
     }
     listener.needs_event_loop = !sources.is_empty();
     if let Ok(mut s) = listener.sources.lock() {
@@ -396,13 +443,21 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
 fn install_handler(on: Handler, sources: Sources, takes: Takes, ptt: Arc<AtomicBool>) {
     let held: std::sync::Mutex<Vec<(u32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
     GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-        if let Some(key) = takes.lock().ok().and_then(|t| t.iter().find(|(id, _)| *id == event.id).map(|(_, k)| *k)) {
+        if let Some(key) = takes
+            .lock()
+            .ok()
+            .and_then(|t| t.iter().find(|(id, _)| *id == event.id).map(|(_, k)| *k))
+        {
             if event.state == HotKeyState::Pressed {
                 on(Fired::Take(key));
             }
             return;
         }
-        let Some(source) = sources.lock().ok().and_then(|s| s.iter().find(|(id, _)| *id == event.id).map(|(_, s)| *s)) else {
+        let Some(source) = sources
+            .lock()
+            .ok()
+            .and_then(|s| s.iter().find(|(id, _)| *id == event.id).map(|(_, s)| *s))
+        else {
             return;
         };
         match event.state {
@@ -415,9 +470,14 @@ fn install_handler(on: Handler, sources: Sources, takes: Takes, ptt: Arc<AtomicB
             }
             HotKeyState::Released => {
                 let since = held.lock().ok().and_then(|mut down| {
-                    down.iter().position(|(id, _)| *id == event.id).map(|i| down.remove(i).1.elapsed())
+                    down.iter()
+                        .position(|(id, _)| *id == event.id)
+                        .map(|i| down.remove(i).1.elapsed())
                 });
-                if ptt.load(Ordering::Relaxed) && since.map(|d| d >= PTT_HOLD).unwrap_or(false) && records(source) {
+                if ptt.load(Ordering::Relaxed)
+                    && since.map(|d| d >= PTT_HOLD).unwrap_or(false)
+                    && records(source)
+                {
                     on(Fired::Release);
                 }
             }
@@ -444,7 +504,11 @@ impl Want {
 
 fn mask_of(c: &Combo) -> u64 {
     if let Some(name) = c.sided() {
-        return match crate::onboard::SIDED.iter().find(|(n, ..)| *n == name).map(|(.., which)| *which) {
+        return match crate::onboard::SIDED
+            .iter()
+            .find(|(n, ..)| *n == name)
+            .map(|(.., which)| *which)
+        {
             Some("ctrl") => CTRL,
             Some("alt") => ALT,
             Some("shift") => SHIFT,
@@ -493,7 +557,12 @@ mod keys {
     pub fn modifiers() -> Option<u64> {
         let flags = unsafe { CGEventSourceFlagsState(COMBINED) };
         let mut mask = 0;
-        for (bit, ours) in [(0x0002_0000, SHIFT), (0x0004_0000, CTRL), (0x0008_0000, ALT), (0x0010_0000, CMD)] {
+        for (bit, ours) in [
+            (0x0002_0000, SHIFT),
+            (0x0004_0000, CTRL),
+            (0x0008_0000, ALT),
+            (0x0010_0000, CMD),
+        ] {
             if flags & bit != 0 {
                 mask |= ours;
             }
@@ -545,7 +614,13 @@ mod keys {
 
     pub fn modifiers() -> Option<u64> {
         let mut mask = 0;
-        for (vk, ours) in [(0x10, SHIFT), (0x11, CTRL), (0x12, ALT), (0x5B, CMD), (0x5C, CMD)] {
+        for (vk, ours) in [
+            (0x10, SHIFT),
+            (0x11, CTRL),
+            (0x12, ALT),
+            (0x5B, CMD),
+            (0x5C, CMD),
+        ] {
             if down_vk(vk) {
                 mask |= ours;
             }
@@ -622,12 +697,19 @@ mod keys {
             let of = |sym: c_ulong| code(display, sym);
             Some(X {
                 display: display as usize,
-                query: std::mem::transmute::<*mut c_void, extern "C" fn(*mut c_void, *mut [u8; 32]) -> c_int>(query),
+                query: std::mem::transmute::<
+                    *mut c_void,
+                    extern "C" fn(*mut c_void, *mut [u8; 32]) -> c_int,
+                >(query),
                 mods: [
-                    (of(0xffe1), SHIFT), (of(0xffe2), SHIFT),
-                    (of(0xffe3), CTRL), (of(0xffe4), CTRL),
-                    (of(0xffe9), ALT), (of(0xffea), ALT),
-                    (of(0xffeb), CMD), (of(0xffec), CMD),
+                    (of(0xffe1), SHIFT),
+                    (of(0xffe2), SHIFT),
+                    (of(0xffe3), CTRL),
+                    (of(0xffe4), CTRL),
+                    (of(0xffe9), ALT),
+                    (of(0xffea), ALT),
+                    (of(0xffeb), CMD),
+                    (of(0xffec), CMD),
                 ],
             })
         })
@@ -644,7 +726,12 @@ mod keys {
         let x = x()?;
         let map = keymap(x);
         let down = |code: u8| map[code as usize / 8] & (1 << (code % 8)) != 0;
-        Some(x.mods.iter().filter(|(c, _)| down(*c)).fold(0, |m, (_, bit)| m | bit))
+        Some(
+            x.mods
+                .iter()
+                .filter(|(c, _)| down(*c))
+                .fold(0, |m, (_, bit)| m | bit),
+        )
     }
 
     pub fn other_key_down() -> bool {
@@ -658,7 +745,11 @@ mod keys {
 
     /// `mods` holds left and right of shift, ctrl, alt and super, in that order.
     pub fn physical(name: &str) -> Option<u32> {
-        let slot = ["lshift", "rshift", "lctrl", "rctrl", "lalt", "ralt", "lcmd", "rcmd"].iter().position(|n| *n == name)?;
+        let slot = [
+            "lshift", "rshift", "lctrl", "rctrl", "lalt", "ralt", "lcmd", "rcmd",
+        ]
+        .iter()
+        .position(|n| *n == name)?;
         let code = x()?.mods[slot].0;
         (code != 0).then_some(code as u32)
     }
@@ -726,7 +817,11 @@ fn modifier_poll_loop(
         // once. Idle, this runs all day: 16 ms is half the wakeups of the old
         // 8 ms, and still sees any deliberate tap (they last 50 ms and more),
         // which only has to be noticed, not timed to the millisecond.
-        std::thread::sleep(if armed.is_some() { POLL_HELD } else { POLL_IDLE });
+        std::thread::sleep(if armed.is_some() {
+            POLL_HELD
+        } else {
+            POLL_IDLE
+        });
         let held = keys::modifiers().unwrap_or(0);
 
         if armed.is_none() {
@@ -735,7 +830,11 @@ fn modifier_poll_loop(
             let hit = wanted
                 .iter()
                 .find(|(w, _)| w.phys.is_some() && w.mask == held && w.held(held))
-                .or_else(|| wanted.iter().find(|(w, _)| w.phys.is_none() && w.mask == held && held != 0));
+                .or_else(|| {
+                    wanted
+                        .iter()
+                        .find(|(w, _)| w.phys.is_none() && w.mask == held && held != 0)
+                });
             if let Some(&(want, source)) = hit {
                 armed = Some((want, source));
                 dirty = false;
@@ -744,7 +843,9 @@ fn modifier_poll_loop(
                 last_scan = armed_at;
             }
         }
-        let Some((want, source)) = armed else { continue };
+        let Some((want, source)) = armed else {
+            continue;
+        };
         let mask = want.mask;
 
         // Any real key going down while held means this was a normal shortcut,
@@ -774,7 +875,8 @@ fn modifier_poll_loop(
         } else if held != mask {
             // Extra modifier joined in, not our tap.
             dirty = true;
-        } else if ptt.load(Ordering::Relaxed) && !fired && !dirty && armed_at.elapsed() >= PTT_HOLD {
+        } else if ptt.load(Ordering::Relaxed) && !fired && !dirty && armed_at.elapsed() >= PTT_HOLD
+        {
             // Still down past the hold threshold: start recording now and let
             // the release end it.
             fired = true;
@@ -782,7 +884,6 @@ fn modifier_poll_loop(
         }
     }
 }
-
 
 fn to_hotkey(c: &Combo) -> Result<HotKey, String> {
     let mut mods = Modifiers::empty();
@@ -868,7 +969,12 @@ mod tests {
     #[test]
     fn a_take_listens_only_for_the_keys_that_mean_something() {
         use crate::config::CleanMode;
-        let names = |cfg: &Config| take_keys_for(cfg).into_iter().map(|(c, k)| (c.canonical(), k)).collect::<Vec<_>>();
+        let names = |cfg: &Config| {
+            take_keys_for(cfg)
+                .into_iter()
+                .map(|(c, k)| (c.canonical(), k))
+                .collect::<Vec<_>>()
+        };
         let mut cfg = Config::default();
         cfg.hotkey = Some("ctrl+shift".into());
         assert!(names(&cfg).is_empty(), "clean always: ctrl+c is left alone");
@@ -881,14 +987,36 @@ mod tests {
         cfg.take_keys.view = Some("ctrl+c".into());
         cfg.hotkey_desktop = Some("f18".into());
         cfg.take_keys.history = Some("f18".into());
-        assert_eq!(names(&cfg), vec![("ctrl+c".to_string(), TakeKey::Clean), ("ctrl+enter".to_string(), TakeKey::Stop)]);
+        assert_eq!(
+            names(&cfg),
+            vec![
+                ("ctrl+c".to_string(), TakeKey::Clean),
+                ("ctrl+enter".to_string(), TakeKey::Stop)
+            ]
+        );
         cfg.polish.clean = CleanMode::Off;
-        assert_eq!(names(&cfg), vec![("ctrl+enter".to_string(), TakeKey::Stop), ("ctrl+c".to_string(), TakeKey::View)]);
+        assert_eq!(
+            names(&cfg),
+            vec![
+                ("ctrl+enter".to_string(), TakeKey::Stop),
+                ("ctrl+c".to_string(), TakeKey::View)
+            ]
+        );
         // Every action has an id and a name.
-        assert!(TAKE_KEYS.iter().all(|(k, id, label)| k.id() == *id && k.label() == *label && !label.is_empty()));
+        assert!(TAKE_KEYS
+            .iter()
+            .all(|(k, id, label)| k.id() == *id && k.label() == *label && !label.is_empty()));
         // The sheet and search bring something up; they never end a take.
-        assert!(records(None) && records(Some("desktop")) && !records(Some(SEARCH)) && !records(Some(SHEET)));
-        assert_eq!(crate::daemon::parse_app_signals("press shortcuts\n"), vec![Fired::Press(Some(SHEET))]);
+        assert!(
+            records(None)
+                && records(Some("desktop"))
+                && !records(Some(SEARCH))
+                && !records(Some(SHEET))
+        );
+        assert_eq!(
+            crate::daemon::parse_app_signals("press shortcuts\n"),
+            vec![Fired::Press(Some(SHEET))]
+        );
     }
 
     #[test]
@@ -921,4 +1049,3 @@ mod tests {
         assert!(!l.waiting() && !l.locked());
     }
 }
-

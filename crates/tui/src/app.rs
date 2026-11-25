@@ -10,9 +10,9 @@ pub use polish_ui::{polish_trial_text, rule_language, rule_style, InputFor, List
 
 use crate::audio::{self, Capture};
 use crate::config::Config;
-use crate::scene::Scene;
 use crate::engine::{self, library, Job, ModelStatus};
 use crate::onboard::{self, Combo, HotkeyPhase, InputKind, Onboard, Step};
+use crate::scene::Scene;
 use crate::{clipboard, history, service, ui};
 
 use wrat_core::search::{Filter, Index, Query};
@@ -27,7 +27,8 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(33);
-const SYSTEM_WAITING: &str = "waiting for system audio: if macOS is asking, click Allow for Wrat Audio";
+const SYSTEM_WAITING: &str =
+    "waiting for system audio: if macOS is asking, click Allow for Wrat Audio";
 const SYSTEM_SILENT: &str = if cfg!(target_os = "macos") {
     "system audio is pure silence: nothing playing, or Wrat Audio isn't allowed yet (press g for the setting)"
 } else {
@@ -42,15 +43,26 @@ fn is_system_notice(e: &Option<String>) -> bool {
 fn surprise(cfg: &mut Config) {
     let seed = ui::viz::fresh_seed();
     let views = VizMode::ALL.len();
-    let pos = |name: &str| VizMode::ALL.iter().position(|m| m.name() == name).unwrap_or(0);
-    let pick = |salt: u32, last: usize| ui::viz::pick_new(ui::viz::fresh_seed() ^ salt, views, last);
+    let pos = |name: &str| {
+        VizMode::ALL
+            .iter()
+            .position(|m| m.name() == name)
+            .unwrap_or(0)
+    };
+    let pick =
+        |salt: u32, last: usize| ui::viz::pick_new(ui::viz::fresh_seed() ^ salt, views, last);
     cfg.viz = VizMode::ALL[pick(seed, pos(&cfg.viz))].name().to_string();
-    cfg.viz2 = VizMode::ALL[pick(seed.rotate_left(11), pos(&cfg.viz2))].name().to_string();
+    cfg.viz2 = VizMode::ALL[pick(seed.rotate_left(11), pos(&cfg.viz2))]
+        .name()
+        .to_string();
     // The fixed themes only: "custom" and "follow the app" are the app's
     // colours, not a roll of the dice. Written to the terminal's own theme,
     // never to the palette the app reads.
     let themes = &ui::theme::THEMES;
-    let now = themes.iter().position(|t| t.name == ui::theme::chosen(cfg)).unwrap_or(0);
+    let now = themes
+        .iter()
+        .position(|t| t.name == ui::theme::chosen(cfg))
+        .unwrap_or(0);
     let t = ui::viz::pick_new(seed >> 7, themes.len(), now);
     cfg.look.theme = themes[t].name.to_string();
 }
@@ -66,7 +78,11 @@ fn mix_tracks(x: &VecDeque<f32>, y: &VecDeque<f32>, out: &mut VecDeque<f32>) {
         return;
     }
     out.extend(x.iter().enumerate().map(|(i, v)| {
-        let other = if m == 0 { 0.0 } else { y[(i * m / n).min(m - 1)] };
+        let other = if m == 0 {
+            0.0
+        } else {
+            y[(i * m / n).min(m - 1)]
+        };
         (v + other).clamp(-1.0, 1.0)
     }));
 }
@@ -324,11 +340,19 @@ impl SettingsState {
         if self.library.len() != self.models.len() {
             self.library.clear();
         }
-        self.recommended = if self.library.is_empty() { String::new() } else { library::recommended(&cfg.engine).to_string() };
+        self.recommended = if self.library.is_empty() {
+            String::new()
+        } else {
+            library::recommended(&cfg.engine).to_string()
+        };
         self.disk = library::disk_use();
         self.confirm_delete = None;
         let current = cfg.model_for(&cfg.engine);
-        self.model_idx = self.models.iter().position(|m| m.id == current).unwrap_or(0);
+        self.model_idx = self
+            .models
+            .iter()
+            .position(|m| m.id == current)
+            .unwrap_or(0);
     }
 
     fn refresh(&mut self, cfg: &Config) {
@@ -537,7 +561,17 @@ impl App {
         let mut settings = SettingsState::empty();
         settings.refresh(&cfg);
         let accessibility_hint = needs_accessibility();
-        App::assemble(cfg, capture, capture_error, settings, source_override, command_take, accessibility_hint, quick, setup)
+        App::assemble(
+            cfg,
+            capture,
+            capture_error,
+            settings,
+            source_override,
+            command_take,
+            accessibility_hint,
+            quick,
+            setup,
+        )
     }
 
     /// The window's state from parts already in hand: no devices, files or
@@ -555,9 +589,13 @@ impl App {
         setup: bool,
     ) -> App {
         let rates = capture.as_ref().map(|c| c.rates).unwrap_or([16_000; 2]);
-        let engine_missing = engine::available(&cfg.engine, cfg.api_key_for(&cfg.engine).as_deref()).err();
+        let engine_missing =
+            engine::available(&cfg.engine, cfg.api_key_for(&cfg.engine).as_deref()).err();
 
-        let viz_modes = [VizMode::from_name(&cfg.viz), VizMode::from_second(&cfg.viz2)];
+        let viz_modes = [
+            VizMode::from_name(&cfg.viz),
+            VizMode::from_second(&cfg.viz2),
+        ];
         App {
             cfg,
             capture,
@@ -570,7 +608,11 @@ impl App {
             hotkey_capture: false,
             hotkey_slot: 0,
             hotkey_typing: false,
-            screen: if setup { Screen::Onboard } else { Screen::Record },
+            screen: if setup {
+                Screen::Onboard
+            } else {
+                Screen::Record
+            },
             return_to: Screen::Record,
             look_return: Screen::Record,
             viz_modes,
@@ -655,9 +697,15 @@ impl App {
             return;
         }
         if self.cfg.refresh() {
-            self.viz_modes = [VizMode::from_name(&self.cfg.viz), VizMode::from_second(&self.cfg.viz2)];
-            self.engine_missing =
-                engine::available(&self.cfg.engine, self.cfg.api_key_for(&self.cfg.engine).as_deref()).err();
+            self.viz_modes = [
+                VizMode::from_name(&self.cfg.viz),
+                VizMode::from_second(&self.cfg.viz2),
+            ];
+            self.engine_missing = engine::available(
+                &self.cfg.engine,
+                self.cfg.api_key_for(&self.cfg.engine).as_deref(),
+            )
+            .err();
             if self.screen == Screen::Settings {
                 self.settings.refresh(&self.cfg);
             }
@@ -739,7 +787,9 @@ impl App {
     /// paste that failed leaves the text there to paste by hand.
     fn paste_back(&mut self) {
         let before = self.clipboard_before.take();
-        let Some(app) = self.take_front.clone() else { return };
+        let Some(app) = self.take_front.clone() else {
+            return;
+        };
         let note = self.job_note.clone();
         std::thread::spawn(move || match crate::paste::paste_into(&app) {
             Ok(()) => crate::paste::restore_clipboard(before, Duration::from_millis(400)),
@@ -803,7 +853,8 @@ impl App {
     /// True when two graphs are on screen: mic and system recorded together
     /// and `desk.split` asks for one graph each. Otherwise they share one.
     pub fn two_panes(&self) -> bool {
-        self.cfg.desk.split && (self.track_labels().len() == 2 || (self.look_both && self.previewing()))
+        self.cfg.desk.split
+            && (self.track_labels().len() == 2 || (self.look_both && self.previewing()))
     }
 
     /// A take is running (or staged as one).
@@ -840,7 +891,11 @@ impl App {
     /// The look screen (in settings or the intro) is showing.
     pub fn previewing(&self) -> bool {
         self.screen == Screen::Look
-            || self.onboard.as_ref().map(|o| o.step == Step::Look).unwrap_or(false)
+            || self
+                .onboard
+                .as_ref()
+                .map(|o| o.step == Step::Look)
+                .unwrap_or(false)
     }
 
     /// Show a new view on one graph.
@@ -859,7 +914,10 @@ impl App {
     fn reroll_surprise(&mut self) {
         if self.cfg.randomize {
             surprise(&mut self.cfg);
-            self.viz_modes = [VizMode::from_name(&self.cfg.viz), VizMode::from_second(&self.cfg.viz2)];
+            self.viz_modes = [
+                VizMode::from_name(&self.cfg.viz),
+                VizMode::from_second(&self.cfg.viz2),
+            ];
             self.cfg.save();
         }
     }
@@ -929,7 +987,8 @@ impl App {
             // GPU has to render. Physics stay at 30 Hz, drawing follows the
             // chosen rate (full speed during one-shot animations), and input
             // always redraws so it never feels laggy.
-            let animating = self.finishing.is_some() || self.exiting.is_some() || self.look_finish.is_some();
+            let animating =
+                self.finishing.is_some() || self.exiting.is_some() || self.look_finish.is_some();
             let budget = if animating {
                 TICK
             } else {
@@ -1026,7 +1085,10 @@ impl App {
     fn step_theme(&mut self, dir: i32) {
         let choices = &ui::theme::CHOICES;
         let n = choices.len() as i32;
-        let i = choices.iter().position(|c| *c == ui::theme::chosen(&self.cfg)).unwrap_or(0) as i32;
+        let i = choices
+            .iter()
+            .position(|c| *c == ui::theme::chosen(&self.cfg))
+            .unwrap_or(0) as i32;
         self.cfg.look.theme = choices[(i + dir).rem_euclid(n) as usize].to_string();
     }
 
@@ -1062,7 +1124,9 @@ impl App {
                 _ => None,
             };
             match notice {
-                Some(n) if self.capture_error.is_none() || is_system_notice(&self.capture_error) => {
+                Some(n)
+                    if self.capture_error.is_none() || is_system_notice(&self.capture_error) =>
+                {
                     self.capture_error = Some(n.into());
                 }
                 None if is_system_notice(&self.capture_error) => self.capture_error = None,
@@ -1093,7 +1157,11 @@ impl App {
         }
         // Previews always move, even with no mic and nothing to hear.
         if self.previewing() {
-            let wanted = if self.look_both && self.cfg.desk.split { 2 } else { 1 };
+            let wanted = if self.look_both && self.cfg.desk.split {
+                2
+            } else {
+                1
+            };
             for pane in live..wanted {
                 let level = demo_voice(&mut self.demo[pane], self.ticks, pane);
                 self.scenes[pane].feed(&self.demo[pane], level);
@@ -1233,15 +1301,15 @@ impl App {
                             // macOS system-audio permission rather than actual
                             // silence: Apple's tap yields zeroes when it isn't
                             // granted, with no error anywhere.
-                            self.error = Some(if self.source_name() != "mic"
-                                && cfg!(target_os = "macos")
-                            {
-                                "nothing was captured. Allow Wrat Audio under System Settings > \
+                            self.error = Some(
+                                if self.source_name() != "mic" && cfg!(target_os = "macos") {
+                                    "nothing was captured. Allow Wrat Audio under System Settings > \
                                  Privacy & Security > System Audio Recording, then record again"
                                     .to_string()
-                            } else {
-                                "no speech detected".to_string()
-                            });
+                                } else {
+                                    "no speech detected".to_string()
+                                },
+                            );
                         }
                         Ok(text) => {
                             self.error = None;
@@ -1304,11 +1372,16 @@ impl App {
                 Ok(()) => {
                     // You asked for it, so it is the one in use now. It used to
                     // sit there downloaded until a second Enter picked it.
-                    self.cfg.models.insert(dl.engine.clone(), dl.model_id.clone());
+                    self.cfg
+                        .models
+                        .insert(dl.engine.clone(), dl.model_id.clone());
                     self.cfg.save();
                     format!("✓ {} downloaded and selected", short_id(&dl.model_id))
                 }
-                Err(e) if e == library::CANCELLED => format!("download of {} cancelled, nothing was kept", short_id(&dl.model_id)),
+                Err(e) if e == library::CANCELLED => format!(
+                    "download of {} cancelled, nothing was kept",
+                    short_id(&dl.model_id)
+                ),
                 Err(e) => format!("✗ download failed: {e}"),
             };
             self.settings.status = status.clone();
@@ -1326,8 +1399,11 @@ impl App {
             .and_then(|job| job.finished());
         if let Some(result) = job_result {
             self.settings.refresh(&self.cfg);
-            self.engine_missing =
-                engine::available(&self.cfg.engine, self.cfg.api_key_for(&self.cfg.engine).as_deref()).err();
+            self.engine_missing = engine::available(
+                &self.cfg.engine,
+                self.cfg.api_key_for(&self.cfg.engine).as_deref(),
+            )
+            .err();
             if let Some(ob) = &mut self.onboard {
                 let label = ob.install.take().map(|j| j.label).unwrap_or_default();
                 ob.status = match result {
@@ -1408,7 +1484,10 @@ impl App {
             Screen::Look => self.look_return,
             here => here,
         };
-        if self.screen == Screen::Settings || self.screen == Screen::Polish || self.screen == Screen::Look {
+        if self.screen == Screen::Settings
+            || self.screen == Screen::Polish
+            || self.screen == Screen::Look
+        {
             self.cfg.save();
         }
         self.look_both = false;
@@ -1443,10 +1522,16 @@ impl App {
                 // Right-click a cyclable option: open a dropdown of choices.
                 if let Some(Hit::SettingsRow { panel: 3, row }) = hit {
                     let items: Vec<String> = match row {
-                        0 => crate::config::SOURCES.iter().map(|s| s.to_string()).collect(),
+                        0 => crate::config::SOURCES
+                            .iter()
+                            .map(|s| s.to_string())
+                            .collect(),
                         1 => crate::config::LANGS.iter().map(|s| s.to_string()).collect(),
                         4 => VizMode::ALL.iter().map(|m| m.name().to_string()).collect(),
-                        5 => ui::theme::CHOICES.iter().map(|t| ui::theme::label(t).to_string()).collect(),
+                        5 => ui::theme::CHOICES
+                            .iter()
+                            .map(|t| ui::theme::label(t).to_string())
+                            .collect(),
                         7 => ui::viz::finish_choices(),
                         _ => Vec::new(),
                     };
@@ -1505,10 +1590,9 @@ impl App {
                 _ if self.dropdown.is_some() => {
                     self.dropdown = None; // click-away closes
                 }
-                Some(Hit::Key(code)) => self.on_key(crossterm::event::KeyEvent::new(
-                    code,
-                    KeyModifiers::empty(),
-                )),
+                Some(Hit::Key(code)) => {
+                    self.on_key(crossterm::event::KeyEvent::new(code, KeyModifiers::empty()))
+                }
                 Some(Hit::SettingsRow { panel, row }) => {
                     self.settings.panel = panel;
                     match panel {
@@ -1606,7 +1690,9 @@ impl App {
             // With the clean mode "on a key", c marks this take to be cleaned
             // up and pressed again unmarks it; an unmarked take is pasted as
             // it was said.
-            KeyCode::Char('c') if self.recording() && self.clean_key() => self.clean_marked = !self.clean_marked,
+            KeyCode::Char('c') if self.recording() && self.clean_key() => {
+                self.clean_marked = !self.clean_marked
+            }
             _ => {}
         }
     }
@@ -1682,13 +1768,17 @@ impl App {
     /// Filter the history by what is typed, best match first.
     pub(crate) fn run_history_search(&mut self) {
         let n = self.history.len();
-        let hits = self.history_index.search(&Query::parse(&self.history_query), &Filter::default());
+        let hits = self
+            .history_index
+            .search(&Query::parse(&self.history_query), &Filter::default());
         self.history_view = hits
             .ids
             .iter()
             .filter_map(|&id| n.checked_sub(id as usize + 1))
             .collect();
-        self.history_sel = self.history_sel.min(self.history_view.len().saturating_sub(1));
+        self.history_sel = self
+            .history_sel
+            .min(self.history_view.len().saturating_sub(1));
     }
 
     /// The history entry under the cursor.
@@ -2055,14 +2145,17 @@ impl App {
     /// the OS can: press them together, let go, and that's the hotkey.
     fn poll_hotkey_capture(&mut self) {
         const DIRTY: u64 = 1 << 63;
-        let intro = self.onboard.as_ref().is_some_and(|ob| {
-            ob.step == Step::Hotkey && ob.hotkey_phase == HotkeyPhase::Capture
-        });
+        let intro = self
+            .onboard
+            .as_ref()
+            .is_some_and(|ob| ob.step == Step::Hotkey && ob.hotkey_phase == HotkeyPhase::Capture);
         if !self.hotkey_capture && !intro {
             self.capture_mods = 0;
             return;
         }
-        let Some(now) = crate::daemon::held_modifiers() else { return };
+        let Some(now) = crate::daemon::held_modifiers() else {
+            return;
+        };
         if now != 0 {
             self.capture_mods |= now;
             // A real key in the mix means a normal shortcut: the terminal may
@@ -2150,8 +2243,7 @@ impl App {
             2 => self.cfg.hotkey_both = None,
             3 => self.cfg.hotkey_command = None,
             _ => {
-                self.settings.status =
-                    "the main hotkey can be changed but not removed".into();
+                self.settings.status = "the main hotkey can be changed but not removed".into();
                 return;
             }
         }
@@ -2184,7 +2276,10 @@ impl App {
                 self.set_view(0, VizMode::from_name(value));
             }
             5 => {
-                let name = ui::theme::CHOICES.iter().find(|c| ui::theme::label(c) == value).unwrap_or(&"terminal");
+                let name = ui::theme::CHOICES
+                    .iter()
+                    .find(|c| ui::theme::label(c) == value)
+                    .unwrap_or(&"terminal");
                 self.cfg.look.theme = name.to_string();
             }
             7 => self.cfg.finish_anim = value.to_string(),
@@ -2315,7 +2410,11 @@ impl App {
                     }
                     // 8 main, 9 system audio, 10 mic+system, 13 voice command
                     slot => {
-                        self.hotkey_slot = if slot == 13 { 3 } else { slot.saturating_sub(8) };
+                        self.hotkey_slot = if slot == 13 {
+                            3
+                        } else {
+                            slot.saturating_sub(8)
+                        };
                         self.hotkey_capture = true;
                         self.settings.status = format!(
                             "press the new {} now (needs ctrl/alt) · t types one · x removes it · esc cancels",
@@ -2439,8 +2538,7 @@ impl App {
                             } else if let Some((bin, args)) = onboard::install_command(&id) {
                                 let label = format!("{bin} {}", args.join(" "));
                                 ob.status.clear();
-                                ob.install =
-                                    Some(onboard::spawn_install(label, bin, args));
+                                ob.install = Some(onboard::spawn_install(label, bin, args));
                             } else {
                                 let cmd = hint
                                     .split_once(": ")
@@ -2489,10 +2587,8 @@ impl App {
                         ModelStatus::AutoDownload => {
                             let ob = self.onboard.as_mut().unwrap();
                             ob.status.clear();
-                            ob.install = Some(onboard::spawn_warm(
-                                self.cfg.engine.clone(),
-                                model.id,
-                            ));
+                            ob.install =
+                                Some(onboard::spawn_warm(self.cfg.engine.clone(), model.id));
                         }
                     }
                 }
@@ -2589,8 +2685,7 @@ impl App {
                     KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
                     _ => {
                         ob.status =
-                            "that had no ctrl/alt in it, plain keys make bad global hotkeys"
-                                .into();
+                            "that had no ctrl/alt in it, plain keys make bad global hotkeys".into();
                     }
                 }
             }
@@ -2674,8 +2769,7 @@ impl App {
                         }
                     } else {
                         let _ = clipboard::copy(&target.snippet);
-                        ob.hotkey_done =
-                            Some(format!("snippet copied, {}", target.reload_hint));
+                        ob.hotkey_done = Some(format!("snippet copied, {}", target.reload_hint));
                         ob.step = Step::Done;
                     }
                 }
@@ -2728,8 +2822,11 @@ impl App {
     fn finish_onboard(&mut self) {
         self.cfg.save(); // creates the config file → onboarding won't re-run
         self.onboard = None;
-        self.engine_missing =
-            engine::available(&self.cfg.engine, self.cfg.api_key_for(&self.cfg.engine).as_deref()).err();
+        self.engine_missing = engine::available(
+            &self.cfg.engine,
+            self.cfg.api_key_for(&self.cfg.engine).as_deref(),
+        )
+        .err();
         self.restart_recording();
     }
 
@@ -2772,26 +2869,44 @@ impl App {
         };
         match m.state {
             library::State::Missing => self.start_download(m.id.clone()),
-            library::State::Ready { .. } => self.settings.status = format!("{} is already here", m.label),
+            library::State::Ready { .. } => {
+                self.settings.status = format!("{} is already here", m.label)
+            }
             library::State::ByTool => {
-                self.settings.status = format!("{} is fetched by {} the first time it runs", m.label, engine::label(m.engine))
+                self.settings.status = format!(
+                    "{} is fetched by {} the first time it runs",
+                    m.label,
+                    engine::label(m.engine)
+                )
             }
         }
     }
 
     /// `x` in the model panel: the first press asks, the second deletes.
     pub(crate) fn delete_selected(&mut self, sel: usize) {
-        let Some(m) = self.settings.library.get(sel).cloned() else { return };
+        let Some(m) = self.settings.library.get(sel).cloned() else {
+            return;
+        };
         match m.state {
-            library::State::Ready { removable: true, on_disk } => {
+            library::State::Ready {
+                removable: true,
+                on_disk,
+            } => {
                 if self.settings.confirm_delete.as_deref() != Some(m.id.as_str()) {
                     self.settings.confirm_delete = Some(m.id.clone());
-                    self.settings.status = format!("x again deletes {} ({}), any other key keeps it", m.label, library::size(on_disk));
+                    self.settings.status = format!(
+                        "x again deletes {} ({}), any other key keeps it",
+                        m.label,
+                        library::size(on_disk)
+                    );
                     return;
                 }
                 self.settings.status = match library::delete(m.engine, &m.id) {
                     Ok(()) if m.id == self.cfg.model_for(&self.cfg.engine) => {
-                        format!("{} deleted; it was in use, pick or download another", m.label)
+                        format!(
+                            "{} deleted; it was in use, pick or download another",
+                            m.label
+                        )
                     }
                     Ok(()) => format!("{} deleted, {} freed", m.label, library::size(on_disk)),
                     Err(e) => format!("✗ {e}"),
@@ -2799,8 +2914,13 @@ impl App {
                 self.settings.refresh_models(&self.cfg);
                 self.settings.model_idx = sel.min(self.settings.models.len().saturating_sub(1));
             }
-            library::State::Ready { removable: false, .. } => {
-                self.settings.status = format!("{} lives in the Hugging Face cache, wrat leaves it alone", m.label)
+            library::State::Ready {
+                removable: false, ..
+            } => {
+                self.settings.status = format!(
+                    "{} lives in the Hugging Face cache, wrat leaves it alone",
+                    m.label
+                )
             }
             _ => self.settings.status = format!("{} is not on disk", m.label),
         }
@@ -2922,7 +3042,6 @@ impl App {
     }
 }
 
-
 /// Should the "grant Accessibility" banner show?
 ///
 /// The launch script drops a `window-bounds.needs-accessibility` marker when
@@ -2947,7 +3066,11 @@ fn needs_accessibility() -> bool {
     };
     let fresh = std::fs::metadata(&marker)
         .and_then(|m| m.modified())
-        .map(|t| t.elapsed().map(|age| age < Duration::from_secs(3600)).unwrap_or(true))
+        .map(|t| {
+            t.elapsed()
+                .map(|age| age < Duration::from_secs(3600))
+                .unwrap_or(true)
+        })
         .unwrap_or(false);
     if !fresh || accessibility_granted() {
         let _ = std::fs::remove_file(&marker);
@@ -2969,7 +3092,6 @@ pub(crate) fn short_id(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2981,12 +3103,28 @@ mod tests {
         let mut cfg = Config::default();
         cfg.desk.split = split;
         cfg.look.split = "side".into();
-        let mut app = App::assemble(cfg, None, None, SettingsState::empty(), None, false, false, false, false);
+        let mut app = App::assemble(
+            cfg,
+            None,
+            None,
+            SettingsState::empty(),
+            None,
+            false,
+            false,
+            false,
+            false,
+        );
         app.screen = Screen::Look;
         app.look_both = true;
         let mut term = Terminal::new(TestBackend::new(120, 30)).unwrap();
-        term.draw(|f| ui::draw_record_in(f, f.area(), &app, None)).unwrap();
-        term.backend().buffer().content().iter().map(|c| c.symbol()).collect()
+        term.draw(|f| ui::draw_record_in(f, f.area(), &app, None))
+            .unwrap();
+        term.backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
     }
 
     #[test]
@@ -2994,14 +3132,19 @@ mod tests {
         let one = preview_both(false);
         assert!(!one.contains("system ·"), "split off drew two graphs");
         let two = preview_both(true);
-        assert!(two.contains("mic ·") && two.contains("system ·"), "split on did not draw two graphs");
+        assert!(
+            two.contains("mic ·") && two.contains("system ·"),
+            "split on did not draw two graphs"
+        );
     }
 
     fn render(app: &mut App, w: u16, h: u16) -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
         term.draw(|f| ui::draw(f, app)).unwrap();
         let buf = term.backend().buffer();
-        (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect()).collect()
+        (0..h)
+            .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
     }
 
     /// Every screen at the smallest supported size and a big one: nothing
@@ -3011,25 +3154,117 @@ mod tests {
         use demo::*;
         type Make = Box<dyn Fn() -> App>;
         let screens: Vec<(&str, Make, &[&str])> = vec![
-            ("record", Box::new(|| recording("terminal", VizMode::Waterfall)), &["mic · waterfall", " time ", " level ", " loudness ", " take ", "REC"]),
-            ("both", Box::new(|| recording_both("magma")), &["mic · waterfall", "system · bars", " level "]),
-            ("transcribing", Box::new(|| transcribing("ice")), &[" job ", "transcribing"]),
-            ("result", Box::new(|| result("paper")), &[" transcript ", "copied"]),
+            (
+                "record",
+                Box::new(|| recording("terminal", VizMode::Waterfall)),
+                &[
+                    "mic · waterfall",
+                    " time ",
+                    " level ",
+                    " loudness ",
+                    " take ",
+                    "REC",
+                ],
+            ),
+            (
+                "both",
+                Box::new(|| recording_both("magma")),
+                &["mic · waterfall", "system · bars", " level "],
+            ),
+            (
+                "transcribing",
+                Box::new(|| transcribing("ice")),
+                &[" job ", "transcribing"],
+            ),
+            (
+                "result",
+                Box::new(|| result("paper")),
+                &[" transcript ", "copied"],
+            ),
             ("tucked", Box::new(|| tucked("terminal")), &[" last take "]),
-            ("locked", Box::new(|| recording_locked("spectrum")), &["locked", "REC", "next press of the hotkey stops"]),
-            ("marked", Box::new(|| recording_marked("spectrum")), &["locked", "clean", "c unmark"]),
-            ("history", Box::new(|| history("aurora", "")), &[" search ", " transcripts ", "when", "Reply to Jonas"]),
-            ("settings", Box::new(|| settings_screen("ember")), &[" engine ", " model ", " microphone ", " options ", "theme"]),
-            ("models", Box::new(|| settings_models("citrus")), &[" model ", "on disk ", "small", "42%", "205 MB/488 MB", "not here"]),
-            ("setup models", Box::new(|| setup_models("terminal")), &[" model ", "recommended", "42%", "cancel download"]),
-            ("look", Box::new(|| look("synthwave")), &[" look ", "mic · waterfall"]),
-            ("clean-up", Box::new(|| polish("moss")), &[" clean-up ", " try it "]),
-            ("dictionary", Box::new(|| polish_dictionary("rose")), &[" dictionary ", "10 words", "Kubernetes", "add › Grafa"]),
-            ("replacements", Box::new(|| polish_replacements("paper")), &[" replacements ", "you say", "it becomes", "sign off", "Thanks, ⏎ Mira"]),
-            ("app styles", Box::new(|| polish_apps("graphite")), &[" styles per app ", "Slack", "casual", "as set", "app › Obs"]),
-            ("setup", Box::new(|| setup("terminal", Step::Engine)), &[" engine ", "step 2 of 7"]),
-            ("mic check", Box::new(|| setup("terminal", Step::Mic)), &[" microphone ", " level ", " spectrogram "]),
-            ("help", Box::new(|| help("terminal")), &[" keys ", "stop and transcribe"]),
+            (
+                "locked",
+                Box::new(|| recording_locked("spectrum")),
+                &["locked", "REC", "next press of the hotkey stops"],
+            ),
+            (
+                "marked",
+                Box::new(|| recording_marked("spectrum")),
+                &["locked", "clean", "c unmark"],
+            ),
+            (
+                "history",
+                Box::new(|| history("aurora", "")),
+                &[" search ", " transcripts ", "when", "Reply to Jonas"],
+            ),
+            (
+                "settings",
+                Box::new(|| settings_screen("ember")),
+                &[" engine ", " model ", " microphone ", " options ", "theme"],
+            ),
+            (
+                "models",
+                Box::new(|| settings_models("citrus")),
+                &[
+                    " model ",
+                    "on disk ",
+                    "small",
+                    "42%",
+                    "205 MB/488 MB",
+                    "not here",
+                ],
+            ),
+            (
+                "setup models",
+                Box::new(|| setup_models("terminal")),
+                &[" model ", "recommended", "42%", "cancel download"],
+            ),
+            (
+                "look",
+                Box::new(|| look("synthwave")),
+                &[" look ", "mic · waterfall"],
+            ),
+            (
+                "clean-up",
+                Box::new(|| polish("moss")),
+                &[" clean-up ", " try it "],
+            ),
+            (
+                "dictionary",
+                Box::new(|| polish_dictionary("rose")),
+                &[" dictionary ", "10 words", "Kubernetes", "add › Grafa"],
+            ),
+            (
+                "replacements",
+                Box::new(|| polish_replacements("paper")),
+                &[
+                    " replacements ",
+                    "you say",
+                    "it becomes",
+                    "sign off",
+                    "Thanks, ⏎ Mira",
+                ],
+            ),
+            (
+                "app styles",
+                Box::new(|| polish_apps("graphite")),
+                &[" styles per app ", "Slack", "casual", "as set", "app › Obs"],
+            ),
+            (
+                "setup",
+                Box::new(|| setup("terminal", Step::Engine)),
+                &[" engine ", "step 2 of 7"],
+            ),
+            (
+                "mic check",
+                Box::new(|| setup("terminal", Step::Mic)),
+                &[" microphone ", " level ", " spectrogram "],
+            ),
+            (
+                "help",
+                Box::new(|| help("terminal")),
+                &[" keys ", "stop and transcribe"],
+            ),
         ];
         let mut apps: Vec<App> = screens.iter().map(|(_, make, _)| make()).collect();
         for (w, h) in [(80, 24), (160, 50)] {
@@ -3037,18 +3272,26 @@ mod tests {
                 let rows = render(app, w, h);
                 let all = rows.join("\n");
                 for want in *wanted {
-                    assert!(all.contains(want), "{name} at {w}x{h} lacks {want:?}:\n{all}");
+                    assert!(
+                        all.contains(want),
+                        "{name} at {w}x{h} lacks {want:?}:\n{all}"
+                    );
                 }
                 if !name.starts_with("setup") && *name != "mic check" {
                     for tab in ui::TABS {
-                        assert!(rows[0].contains(tab), "{name} at {w}x{h}: tab {tab} clipped");
+                        assert!(
+                            rows[0].contains(tab),
+                            "{name} at {w}x{h}: tab {tab} clipped"
+                        );
                     }
                 }
                 let last = &rows[h as usize - 1];
                 match *name {
                     "help" => {}
                     // Setup has its keys, but no key list to point at.
-                    "setup" | "mic check" | "setup models" => assert!(last.contains("quit"), "{name} at {w}x{h}: no key bar"),
+                    "setup" | "mic check" | "setup models" => {
+                        assert!(last.contains("quit"), "{name} at {w}x{h}: no key bar")
+                    }
                     _ => assert!(last.contains("? keys"), "{name} at {w}x{h}: no key bar"),
                 }
             }
@@ -3089,7 +3332,10 @@ mod tests {
         assert!(app.help);
         app.on_key(key(KeyCode::Down));
         assert!(!app.help);
-        assert_eq!(app.settings.option_idx, 0, "the closing key did something else too");
+        assert_eq!(
+            app.settings.option_idx, 0,
+            "the closing key did something else too"
+        );
     }
 
     fn key(c: KeyCode) -> crossterm::event::KeyEvent {
@@ -3107,7 +3353,10 @@ mod tests {
                 let body = body.clone();
                 std::thread::spawn(move || {
                     let _ = s.read(&mut [0u8; 2048]);
-                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
                     let _ = s.write_all(head.as_bytes());
                     for chunk in body.chunks(8192) {
                         if s.write_all(chunk).is_err() {
@@ -3132,12 +3381,22 @@ mod tests {
         std::fs::write(&probe, &body).unwrap();
         let sha = Box::leak(library::sha256_of(&probe).unwrap().into_boxed_str());
         std::fs::remove_file(probe).unwrap();
-        library::File { url: stand_in(body.clone(), slow), sha256: sha, bytes: body.len() as u64, dest: dir.join("ggml-test.bin"), executable: false }
+        library::File {
+            url: stand_in(body.clone(), slow),
+            sha256: sha,
+            bytes: body.len() as u64,
+            dest: dir.join("ggml-test.bin"),
+            executable: false,
+        }
     }
 
     fn settle(app: &mut App) {
         for _ in 0..4000 {
-            if app.download.as_ref().is_some_and(|d| d.finished().is_some()) {
+            if app
+                .download
+                .as_ref()
+                .is_some_and(|d| d.finished().is_some())
+            {
                 app.poll_background();
                 return;
             }
@@ -3158,20 +3417,38 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         let all = render(&mut app, 80, 24).join("\n");
-        assert!(all.contains("test ") && all.contains("/600 KB"), "no gauge:\n{all}");
+        assert!(
+            all.contains("test ") && all.contains("/600 KB"),
+            "no gauge:\n{all}"
+        );
         app.on_key(key(KeyCode::Char('c')));
         settle(&mut app);
         assert!(app.download.is_none());
-        assert!(app.settings.status.contains("cancelled"), "{}", app.settings.status);
-        let left: Vec<_> = std::fs::read_dir(file.dest.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(
+            app.settings.status.contains("cancelled"),
+            "{}",
+            app.settings.status
+        );
+        let left: Vec<_> = std::fs::read_dir(file.dest.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
         assert!(left.is_empty(), "left behind: {left:?}");
 
         let file = stand_in_file("done", false);
         app.download = Some(Download::spawn("whispercpp", "test", vec![file.clone()]));
         settle(&mut app);
         assert!(file.dest.is_file());
-        assert_eq!(app.cfg.models.get("whispercpp").map(String::as_str), Some("test"));
-        assert!(app.settings.status.contains("downloaded and selected"), "{}", app.settings.status);
+        assert_eq!(
+            app.cfg.models.get("whispercpp").map(String::as_str),
+            Some("test")
+        );
+        assert!(
+            app.settings.status.contains("downloaded and selected"),
+            "{}",
+            app.settings.status
+        );
     }
 
     /// `x` asks first; a second `x` deletes, only inside wrat's own folder.
@@ -3181,12 +3458,21 @@ mod tests {
         let mut app = demo::settings_screen("terminal");
         app.cfg.engine = "whispercpp".into();
         let path = library::whisper_cpp_path("tiny.en-q5_1");
-        assert!(path.starts_with(&home), "would touch real models: {}", path.display());
+        assert!(
+            path.starts_with(&home),
+            "would touch real models: {}",
+            path.display()
+        );
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"not really a model").unwrap();
         app.settings.refresh_models(&app.cfg);
         app.settings.panel = 1;
-        app.settings.model_idx = app.settings.models.iter().position(|m| m.id == "tiny.en-q5_1").unwrap();
+        app.settings.model_idx = app
+            .settings
+            .models
+            .iter()
+            .position(|m| m.id == "tiny.en-q5_1")
+            .unwrap();
         assert!(app.settings.library[app.settings.model_idx].ready());
         app.on_key(key(KeyCode::Char('x')));
         assert!(path.exists() && app.settings.status.contains("x again"));
@@ -3234,18 +3520,30 @@ mod tests {
         type_in(&mut app, "  supabase ");
         press(&mut app, &[KeyCode::Enter]);
         assert_eq!(app.cfg.polish.dictionary, ["Supabase"]);
-        assert!(app.polish_ui.note.as_deref().unwrap_or("").contains("already"));
+        assert!(app
+            .polish_ui
+            .note
+            .as_deref()
+            .unwrap_or("")
+            .contains("already"));
         press(&mut app, &[KeyCode::Char('a')]);
         type_in(&mut app, "ratatui");
         press(&mut app, &[KeyCode::Enter, KeyCode::Up, KeyCode::Char('e')]);
         retype(&mut app, "Postgres");
         press(&mut app, &[KeyCode::Enter]);
-        assert_eq!(app.cfg.polish.dictionary, ["Postgres", "ratatui"], "edited in place");
+        assert_eq!(
+            app.cfg.polish.dictionary,
+            ["Postgres", "ratatui"],
+            "edited in place"
+        );
         let file = home.join("words.txt");
         press(&mut app, &[KeyCode::Char('x')]);
         retype(&mut app, file.to_str().unwrap());
         press(&mut app, &[KeyCode::Enter]);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Postgres\nratatui\n");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "Postgres\nratatui\n"
+        );
         press(&mut app, &[KeyCode::Char('d'), KeyCode::Char('d')]);
         assert!(app.cfg.polish.dictionary.is_empty());
         press(&mut app, &[KeyCode::Char('i')]);
@@ -3256,7 +3554,10 @@ mod tests {
         assert!(!app.polish_ui.list_focus);
 
         // Replacements: the phrase, then its text, \n for a new line.
-        press(&mut app, &[KeyCode::Down, KeyCode::Enter, KeyCode::Char('a')]);
+        press(
+            &mut app,
+            &[KeyCode::Down, KeyCode::Enter, KeyCode::Char('a')],
+        );
         type_in(&mut app, "sign off");
         press(&mut app, &[KeyCode::Enter]);
         type_in(&mut app, "Thanks,\\nMira");
@@ -3264,12 +3565,24 @@ mod tests {
         assert_eq!(app.cfg.polish.replacements.len(), 1);
         assert_eq!(app.cfg.polish.replacements[0].text, "Thanks,\nMira");
         press(&mut app, &[KeyCode::Enter]);
-        assert_eq!(app.polish_ui.input.as_ref().map(|i| i.text.as_str()), Some("sign off"));
+        assert_eq!(
+            app.polish_ui.input.as_ref().map(|i| i.text.as_str()),
+            Some("sign off")
+        );
         retype(&mut app, "signature");
         press(&mut app, &[KeyCode::Enter]);
-        assert_eq!(app.polish_ui.input.as_ref().map(|i| i.text.as_str()), Some("Thanks,\\nMira"));
+        assert_eq!(
+            app.polish_ui.input.as_ref().map(|i| i.text.as_str()),
+            Some("Thanks,\\nMira")
+        );
         press(&mut app, &[KeyCode::Enter]);
-        let said: Vec<_> = app.cfg.polish.replacements.iter().map(|r| r.say.as_str()).collect();
+        let said: Vec<_> = app
+            .cfg
+            .polish
+            .replacements
+            .iter()
+            .map(|r| r.say.as_str())
+            .collect();
         assert_eq!(said, ["signature"], "the renamed phrase left no old entry");
         press(&mut app, &[KeyCode::Esc]);
 
@@ -3277,19 +3590,46 @@ mod tests {
         if let Ok(mut running) = app.polish_ui.running.lock() {
             *running = vec![("Slack".into(), "com.tinyspeck.slackmacgap".into())];
         }
-        press(&mut app, &[KeyCode::Down, KeyCode::Enter, KeyCode::Char('a')]);
+        press(
+            &mut app,
+            &[KeyCode::Down, KeyCode::Enter, KeyCode::Char('a')],
+        );
         type_in(&mut app, "sl");
-        press(&mut app, &[KeyCode::Tab, KeyCode::Enter, KeyCode::Right, KeyCode::Right, KeyCode::Char('t'), KeyCode::Char('e')]);
+        press(
+            &mut app,
+            &[
+                KeyCode::Tab,
+                KeyCode::Enter,
+                KeyCode::Right,
+                KeyCode::Right,
+                KeyCode::Char('t'),
+                KeyCode::Char('e'),
+            ],
+        );
         type_in(&mut app, "no greeting");
         press(&mut app, &[KeyCode::Enter]);
         let rule = &app.cfg.polish.apps[0];
-        assert_eq!((rule.app.as_str(), rule.name.as_str()), ("com.tinyspeck.slackmacgap", "Slack"));
+        assert_eq!(
+            (rule.app.as_str(), rule.name.as_str()),
+            ("com.tinyspeck.slackmacgap", "Slack")
+        );
         assert_eq!(rule.style, crate::polish::STYLES[1].0);
-        assert_eq!((rule.translate.as_str(), rule.instructions.as_str()), ("off", "no greeting"));
+        assert_eq!(
+            (rule.translate.as_str(), rule.instructions.as_str()),
+            ("off", "no greeting")
+        );
         // What a take into Slack is written as now.
-        assert_eq!(crate::polish::style_for(&app.cfg, Some("com.tinyspeck.slackmacgap")), crate::polish::STYLES[1].0);
+        assert_eq!(
+            crate::polish::style_for(&app.cfg, Some("com.tinyspeck.slackmacgap")),
+            crate::polish::STYLES[1].0
+        );
         let shown = render(&mut app, 80, 24).join("\n");
-        assert!(shown.contains(" styles per app ") && shown.contains("Slack") && shown.contains("no greeting"), "{shown}");
+        assert!(
+            shown.contains(" styles per app ")
+                && shown.contains("Slack")
+                && shown.contains("no greeting"),
+            "{shown}"
+        );
     }
 
     /// The hands-free lock through the daemon's signals: a let-go waits for
@@ -3305,17 +3645,24 @@ mod tests {
         app.on_signal(Signal::Toggle(None));
         assert!(app.locked() && app.screen == Screen::Record);
         app.on_signal(Signal::Stop);
-        assert!(app.locked() && !app.latch.waiting(), "a let-go stopped a locked take");
+        assert!(
+            app.locked() && !app.latch.waiting(),
+            "a let-go stopped a locked take"
+        );
         let shown = render(&mut app, 80, 24);
         assert!(shown[0].contains("locked"), "{}", shown[0]);
         assert!(shown.join("\n").contains("next press of the hotkey stops"));
 
         let mut app = demo::recording("terminal", VizMode::Waterfall);
         app.on_signal(Signal::Stop);
-        assert!(!app.latch.waiting() && !app.locked(), "with the lock off a let-go stops");
+        assert!(
+            !app.latch.waiting() && !app.locked(),
+            "with the lock off a let-go stops"
+        );
         // A tap too late is an ordinary press, never a lock.
         app.cfg.double_tap_lock = true;
-        app.latch.release(true, Instant::now() - Duration::from_secs(2));
+        app.latch
+            .release(true, Instant::now() - Duration::from_secs(2));
         assert!(!app.latch.press(Instant::now()));
     }
 
@@ -3331,7 +3678,10 @@ mod tests {
         app.screen = Screen::Settings;
         app.open_polish();
         press(&mut app, &[KeyCode::Down, KeyCode::Down]);
-        assert_eq!(app.polish_rows()[app.polish_ui.sel], ("clean", "every take".to_string()));
+        assert_eq!(
+            app.polish_rows()[app.polish_ui.sel],
+            ("clean", "every take".to_string())
+        );
         assert_eq!(app.cfg.polish.clean, CleanMode::Always, "the default");
         let shown = render(&mut app, 100, 30).join("\n");
         assert!(shown.contains("every take is cleaned up"), "{shown}");
@@ -3339,7 +3689,10 @@ mod tests {
         assert_eq!(app.cfg.polish.clean, CleanMode::Key);
         assert_eq!(Config::load().polish.clean, CleanMode::Key, "saved");
         let shown = render(&mut app, 100, 30).join("\n");
-        assert!(shown.contains("on a key") && shown.contains("only takes you press c during"), "{shown}");
+        assert!(
+            shown.contains("on a key") && shown.contains("only takes you press c during"),
+            "{shown}"
+        );
         press(&mut app, &[KeyCode::Right]);
         assert_eq!(app.cfg.polish.clean, CleanMode::Off);
         press(&mut app, &[KeyCode::Right]);
@@ -3349,7 +3702,10 @@ mod tests {
         // The rows below still do what they did.
         press(&mut app, &[KeyCode::Down, KeyCode::Down]);
         assert_eq!(app.polish_rows()[app.polish_ui.sel].0, "style");
-        press(&mut app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
+        press(
+            &mut app,
+            &[KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Enter],
+        );
         assert_eq!(app.polish_list(), Some(ListKind::Words));
         assert!(app.polish_ui.list_focus);
 
@@ -3358,16 +3714,30 @@ mod tests {
         app.polish_ui.list_focus = false;
         app.screen = Screen::Record;
         let shown = render(&mut app, 100, 24);
-        assert!(shown[0].contains("as said") && !shown[0].contains(" clean"), "{}", shown[0]);
-        assert!(shown.join("\n").contains("c clean"), "the key bar offers it");
+        assert!(
+            shown[0].contains("as said") && !shown[0].contains(" clean"),
+            "{}",
+            shown[0]
+        );
+        assert!(
+            shown.join("\n").contains("c clean"),
+            "the key bar offers it"
+        );
         press(&mut app, &[KeyCode::Char('c')]);
         assert!(app.marked());
         let shown = render(&mut app, 100, 24);
-        assert!(shown[0].contains("clean") && !shown[0].contains("as said"), "{}", shown[0]);
+        assert!(
+            shown[0].contains("clean") && !shown[0].contains("as said"),
+            "{}",
+            shown[0]
+        );
         assert!(shown.join("\n").contains("c unmark"));
         press(&mut app, &[KeyCode::Char('c')]);
         assert!(!app.marked(), "pressed again: as said");
-        assert!(!app.take_job("x.wav".into()).clean, "unmarked: pasted as said");
+        assert!(
+            !app.take_job("x.wav".into()).clean,
+            "unmarked: pasted as said"
+        );
         press(&mut app, &[KeyCode::Char('c')]);
         assert!(app.take_job("x.wav".into()).clean, "marked: cleaned");
         assert!(!app.clean_marked, "the mark goes with the take");
@@ -3382,7 +3752,10 @@ mod tests {
             press(&mut app, &[KeyCode::Char('c')]);
             assert!(!app.marked() && !app.clean_marked, "{mode:?}");
             let shown = render(&mut app, 100, 24);
-            assert!(!shown[0].contains("as said") && !shown.join("\n").contains("c clean"), "{mode:?}");
+            assert!(
+                !shown[0].contains("as said") && !shown.join("\n").contains("c clean"),
+                "{mode:?}"
+            );
         }
         // No AI rewrite: the key means nothing in any mode.
         app.cfg.polish.clean = CleanMode::Key;

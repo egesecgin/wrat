@@ -35,7 +35,11 @@ pub fn ext_of(path: &Path) -> String {
 /// Every extension `is_media` takes, audio first: for a file picker's filter
 /// and a bundle's document types.
 pub fn extensions() -> Vec<&'static str> {
-    AUDIO_EXTS.iter().chain(VIDEO_EXTS.iter()).copied().collect()
+    AUDIO_EXTS
+        .iter()
+        .chain(VIDEO_EXTS.iter())
+        .copied()
+        .collect()
 }
 
 pub fn is_media(path: &Path) -> bool {
@@ -72,7 +76,12 @@ pub fn parse_dropped_paths(text: &str) -> Vec<PathBuf> {
             out.push(whole);
             continue;
         }
-        out.extend(shell_words(line).into_iter().map(PathBuf::from).filter(|p| p.is_file()));
+        out.extend(
+            shell_words(line)
+                .into_iter()
+                .map(PathBuf::from)
+                .filter(|p| p.is_file()),
+        );
     }
     out
 }
@@ -182,7 +191,10 @@ fn convert(path: &Path, target_ext: &str) -> Result<PathBuf, String> {
     // one) must not write the same file.
     static SERIAL: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let out = std::env::temp_dir().join(format!("wrat-file-{stamp}-{}-{n}.{target_ext}", std::process::id()));
+    let out = std::env::temp_dir().join(format!(
+        "wrat-file-{stamp}-{}-{n}.{target_ext}",
+        std::process::id()
+    ));
 
     if let Some(ffmpeg) = crate::engine::find_bin(&["ffmpeg"]) {
         let mut cmd = std::process::Command::new(ffmpeg);
@@ -242,7 +254,9 @@ pub fn is_temp_conversion(original: &Path, prepared: &Path) -> bool {
 
 /// The file's name as people see it in Finder.
 pub fn file_name(path: &Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string())
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string())
 }
 
 /// Whether `path` is a file wrat can transcribe, as one plain line when not.
@@ -288,21 +302,41 @@ pub fn prepare_file(path: &Path, engine: &str) -> Result<Prepared, String> {
     prepare_file_with(path, engine, CLOUD_MAX_BYTES, CHUNK_SECS)
 }
 
-fn prepare_file_with(path: &Path, engine: &str, cap: u64, chunk_secs: u32) -> Result<Prepared, String> {
+fn prepare_file_with(
+    path: &Path,
+    engine: &str,
+    cap: u64,
+    chunk_secs: u32,
+) -> Result<Prepared, String> {
     check_file(path)?;
     let name = file_name(path);
-    let unreadable = |e: String| format!("{name} could not be read as audio ({})", e.lines().last().unwrap_or("").trim());
+    let unreadable = |e: String| {
+        format!(
+            "{name} could not be read as audio ({})",
+            e.lines().last().unwrap_or("").trim()
+        )
+    };
     if !crate::engine::is_cloud(engine) {
         let prepared = prepare(path, engine).map_err(unreadable)?;
-        let temp = if is_temp_conversion(path, &prepared) { vec![prepared.clone()] } else { Vec::new() };
-        return Ok(Prepared { pieces: vec![prepared], temp });
+        let temp = if is_temp_conversion(path, &prepared) {
+            vec![prepared.clone()]
+        } else {
+            Vec::new()
+        };
+        return Ok(Prepared {
+            pieces: vec![prepared],
+            temp,
+        });
     }
     // Always squeezed to speech-sized m4a (16 kHz mono, 48 kbps): an upload
     // is never raw PCM or a video track, and a file that does not decode is
     // found here, before anything is sent.
     let m4a = convert(path, "m4a").map_err(unreadable)?;
     if std::fs::metadata(&m4a).map(|m| m.len()).unwrap_or(0) <= cap {
-        return Ok(Prepared { pieces: vec![m4a.clone()], temp: vec![m4a] });
+        return Ok(Prepared {
+            pieces: vec![m4a.clone()],
+            temp: vec![m4a],
+        });
     }
     let _ = std::fs::remove_file(&m4a);
     // Too long for one upload even compressed: pieces, each its own upload.
@@ -310,7 +344,10 @@ fn prepare_file_with(path: &Path, engine: &str, cap: u64, chunk_secs: u32) -> Re
     let cut = split_wav(&wav, chunk_secs);
     let _ = std::fs::remove_file(&wav);
     let cut = cut?;
-    let mut prepared = Prepared { pieces: Vec::new(), temp: Vec::new() };
+    let mut prepared = Prepared {
+        pieces: Vec::new(),
+        temp: Vec::new(),
+    };
     for piece in cut {
         let out = piece.with_extension("m4a");
         let done = transcode_m4a(&piece, &out);
@@ -327,7 +364,8 @@ fn prepare_file_with(path: &Path, engine: &str, cap: u64, chunk_secs: u32) -> Re
 
 /// Cut a 16 kHz mono wav into pieces of `secs` seconds, next to it.
 fn split_wav(wav: &Path, secs: u32) -> Result<Vec<PathBuf>, String> {
-    let mut reader = hound::WavReader::open(wav).map_err(|e| format!("could not read the converted audio: {e}"))?;
+    let mut reader = hound::WavReader::open(wav)
+        .map_err(|e| format!("could not read the converted audio: {e}"))?;
     let spec = reader.spec();
     let per = (spec.sample_rate as usize * spec.channels as usize * secs.max(1) as usize).max(1);
     let mut pieces = Vec::new();
@@ -341,7 +379,9 @@ fn split_wav(wav: &Path, secs: u32) -> Result<Vec<PathBuf>, String> {
             }
             let path = wav.with_file_name(format!(
                 "{}-part{}.wav",
-                wav.file_stem().and_then(|s| s.to_str()).unwrap_or("wrat-file"),
+                wav.file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("wrat-file"),
                 pieces.len() + 1
             ));
             writer = Some(hound::WavWriter::create(&path, spec).map_err(|e| e.to_string())?);
@@ -373,7 +413,9 @@ pub fn transcode_m4a(src: &Path, dest: &Path) -> Result<(), String> {
         let ok = std::process::Command::new(ffmpeg)
             .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
             .arg(src)
-            .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "48k"])
+            .args([
+                "-vn", "-ac", "1", "-ar", "16000", "-c:a", "aac", "-b:a", "48k",
+            ])
             .arg(dest)
             .status()
             .map(|s| s.success())
@@ -405,13 +447,20 @@ mod tests {
 
     /// A few seconds of a tone as 16 kHz mono wav, in a fresh folder.
     fn tone(name: &str, secs: u32) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("wrat-media-test-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wrat-media-test-{}-{name}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join(format!("{name}.wav"));
-        let spec = hound::WavSpec { channels: 1, sample_rate: 16_000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
         let mut w = hound::WavWriter::create(&path, spec).unwrap();
         for i in 0..16_000 * secs {
-            w.write_sample(((i as f32 * 0.07).sin() * 8000.0) as i16).unwrap();
+            w.write_sample(((i as f32 * 0.07).sin() * 8000.0) as i16)
+                .unwrap();
         }
         w.finalize().unwrap();
         path
@@ -419,17 +468,29 @@ mod tests {
 
     #[test]
     fn files_that_are_not_media_say_so_in_one_line() {
-        let dir = std::env::temp_dir().join(format!("wrat-media-test-{}-check", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("wrat-media-test-{}-check", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let notes = dir.join("notes.pdf");
         std::fs::write(&notes, b"%PDF").unwrap();
-        assert_eq!(check_file(&notes).unwrap_err(), "notes.pdf is not an audio or video file");
-        assert_eq!(check_file(&dir.join("gone.mp3")).unwrap_err(), "gone.mp3 could not be read");
+        assert_eq!(
+            check_file(&notes).unwrap_err(),
+            "notes.pdf is not an audio or video file"
+        );
+        assert_eq!(
+            check_file(&dir.join("gone.mp3")).unwrap_err(),
+            "gone.mp3 could not be read"
+        );
         assert!(check_file(&dir).unwrap_err().contains("folder"));
         let bad = dir.join("broken.m4a");
         std::fs::write(&bad, b"not audio at all").unwrap();
-        let e = prepare_file(&bad, "groq").err().expect("garbage is refused");
-        assert!(e.starts_with("broken.m4a could not be read as audio") || e.contains("broken.m4a"), "{e}");
+        let e = prepare_file(&bad, "groq")
+            .err()
+            .expect("garbage is refused");
+        assert!(
+            e.starts_with("broken.m4a could not be read as audio") || e.contains("broken.m4a"),
+            "{e}"
+        );
         assert!(!e.contains('\n'), "{e}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -441,8 +502,15 @@ mod tests {
         let wav = tone("cloud", 3);
         let one = prepare_file(&wav, "groq").unwrap();
         assert_eq!(one.pieces.len(), 1);
-        assert_eq!(ext_of(&one.pieces[0]), "m4a", "wav is compressed before it is sent");
-        assert!(std::fs::metadata(&one.pieces[0]).unwrap().len() < std::fs::metadata(&wav).unwrap().len());
+        assert_eq!(
+            ext_of(&one.pieces[0]),
+            "m4a",
+            "wav is compressed before it is sent"
+        );
+        assert!(
+            std::fs::metadata(&one.pieces[0]).unwrap().len()
+                < std::fs::metadata(&wav).unwrap().len()
+        );
         one.cleanup();
         assert!(!one.pieces[0].exists());
         // A cap no single upload fits: one-second pieces.
@@ -460,9 +528,18 @@ mod tests {
 
     #[test]
     fn dropped_names_are_unescaped_like_a_shell_would() {
-        assert_eq!(shell_words(r"/tmp/Meeting\ \(1\).m4a"), ["/tmp/Meeting (1).m4a"]);
-        assert_eq!(shell_words(r"/a/one.mp3 /a/two\ three.mp3"), ["/a/one.mp3", "/a/two three.mp3"]);
-        assert_eq!(shell_words("'/a/it''s.wav' \"/b/c d.wav\""), ["/a/its.wav", "/b/c d.wav"]);
+        assert_eq!(
+            shell_words(r"/tmp/Meeting\ \(1\).m4a"),
+            ["/tmp/Meeting (1).m4a"]
+        );
+        assert_eq!(
+            shell_words(r"/a/one.mp3 /a/two\ three.mp3"),
+            ["/a/one.mp3", "/a/two three.mp3"]
+        );
+        assert_eq!(
+            shell_words("'/a/it''s.wav' \"/b/c d.wav\""),
+            ["/a/its.wav", "/b/c d.wav"]
+        );
         assert_eq!(shell_words("'"), [""]);
         assert!(shell_words("   ").is_empty());
     }

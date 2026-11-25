@@ -12,9 +12,9 @@
 //!   warp, starfield accelerating with your voice
 //!   scope, classic triggered oscilloscope
 
-use crate::ui::theme::Heat;
-use crate::scene::Scene;
 use crate::dsp::trigger_offset;
+use crate::scene::Scene;
+use crate::ui::theme::Heat;
 use crate::ui::theme::{self, Palette};
 
 use ratatui::layout::Rect;
@@ -637,7 +637,9 @@ impl FinishFx {
 
     /// A random effect other than the one that played last.
     pub fn random(seed: u32, last: Option<FinishFx>) -> FinishFx {
-        let last = last.and_then(|l| Self::ALL.iter().position(|f| *f == l)).unwrap_or(0);
+        let last = last
+            .and_then(|l| Self::ALL.iter().position(|f| *f == l))
+            .unwrap_or(0);
         Self::ALL[pick_new(seed, Self::ALL.len(), last)]
     }
 }
@@ -689,7 +691,14 @@ fn paint_or_clear(
     }
 }
 
-pub fn draw_finish(f: &mut Frame, area: Rect, pal: &Palette, progress: f32, fx: FinishFx, seed: u32) {
+pub fn draw_finish(
+    f: &mut Frame,
+    area: Rect,
+    pal: &Palette,
+    progress: f32,
+    fx: FinishFx,
+    seed: u32,
+) {
     match fx {
         FinishFx::Rings => finish_rings(f, area, progress, seed),
         FinishFx::Kaleido => finish_kaleido(f, area, progress, seed),
@@ -734,7 +743,9 @@ fn finish_rings(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
     for y in area.y..area.y + area.height {
         for x in area.x..area.x + area.width {
             let (r, a) = polar(x, y, area);
-            let Some(cell) = buf.cell_mut((x, y)) else { continue };
+            let Some(cell) = buf.cell_mut((x, y)) else {
+                continue;
+            };
             if r < progress * 1.35 {
                 blank(cell);
             }
@@ -744,7 +755,11 @@ fn finish_rings(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
                 if (r - front).abs() < 0.06 && front > 0.0 && front < 1.2 {
                     let t = 0.95 - i as f32 * 0.18;
                     cell.set_char(if i == 0 { '◦' } else { '·' });
-                    cell.set_fg(crate::ui::mix(pa.heat(t), pb.heat(t), (a.sin() * 0.5 + 0.5).abs()));
+                    cell.set_fg(crate::ui::mix(
+                        pa.heat(t),
+                        pb.heat(t),
+                        (a.sin() * 0.5 + 0.5).abs(),
+                    ));
                     cell.set_bg(ratatui::style::Color::Reset);
                 }
             }
@@ -778,8 +793,14 @@ fn finish_kaleido(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
             // Expanding envelope so the mandala grows out of the centre.
             let env = ((front - r) * 2.2).clamp(0.0, 1.0);
             let inten = (ripple * 0.55 + petal * 0.65) * env * (1.0 - progress * 0.3);
-            let Some(cell) = buf.cell_mut((x, y)) else { continue };
-            let color = crate::ui::mix(pa.heat(inten.min(1.0)), pb.heat(petal), bias * 0.6 + af * 0.6);
+            let Some(cell) = buf.cell_mut((x, y)) else {
+                continue;
+            };
+            let color = crate::ui::mix(
+                pa.heat(inten.min(1.0)),
+                pb.heat(petal),
+                bias * 0.6 + af * 0.6,
+            );
             let ch = SHADE[((inten * 4.6) as usize).min(4)];
             paint_or_clear(cell, inten, front, r, ch, color);
         }
@@ -807,9 +828,19 @@ fn finish_bloom(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
             } else {
                 0.0
             };
-            let Some(cell) = buf.cell_mut((x, y)) else { continue };
-            let color = crate::ui::mix(pa.heat(inten.min(1.0)), pb.heat(0.75), (a * petals).sin().abs());
-            let ch = if d < 0.09 { '●' } else { SHADE[((inten * 4.6) as usize).min(4)] };
+            let Some(cell) = buf.cell_mut((x, y)) else {
+                continue;
+            };
+            let color = crate::ui::mix(
+                pa.heat(inten.min(1.0)),
+                pb.heat(0.75),
+                (a * petals).sin().abs(),
+            );
+            let ch = if d < 0.09 {
+                '●'
+            } else {
+                SHADE[((inten * 4.6) as usize).min(4)]
+            };
             paint_or_clear(cell, inten, front, r, ch, color);
         }
     }
@@ -843,7 +874,9 @@ fn finish_ripple(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
             // that only reaches the first shade level reads as static.
             let crest = (h / drops as f32 * 2.6).abs().min(1.0);
             let inten = crest * ((front - r) * 2.0).clamp(0.0, 1.0) * (1.0 - progress * 0.35);
-            let Some(cell) = buf.cell_mut((x, y)) else { continue };
+            let Some(cell) = buf.cell_mut((x, y)) else {
+                continue;
+            };
             let color = crate::ui::mix(pa.heat(inten.min(1.0)), pb.heat(crest.min(1.0)), 0.45);
             let ch = SHADE[((inten * 4.6) as usize).min(4)];
             paint_or_clear(cell, inten, front, r, ch, color);
@@ -870,7 +903,9 @@ fn finish_spiral(f: &mut Frame, area: Rect, progress: f32, seed: u32) {
             let inten = ((1.0 - off / width).max(0.0))
                 * ((front - r) * 2.4).clamp(0.0, 1.0)
                 * (1.0 - progress * 0.25);
-            let Some(cell) = buf.cell_mut((x, y)) else { continue };
+            let Some(cell) = buf.cell_mut((x, y)) else {
+                continue;
+            };
             let color = crate::ui::mix(pa.heat(inten.min(1.0)), pb.heat(1.0 - r.min(1.0)), 0.5);
             let ch = SHADE[((inten * 4.6) as usize).min(4)];
             paint_or_clear(cell, inten, front, r, ch, color);
@@ -898,7 +933,9 @@ pub fn fresh_seed() -> u32 {
     // splitmix64 finalizer over the time, the pid and a call counter.
     let mut z = nanos
         ^ ((std::process::id() as u64) << 40)
-        ^ CALLS.fetch_add(1, Ordering::Relaxed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        ^ CALLS
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
     z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     ((z ^ (z >> 31)) >> 16) as u32
@@ -954,12 +991,13 @@ pub fn draw_sparkles(f: &mut Frame, area: Rect, pal: &Palette, progress: f32) {
         for x in area.x..area.x + area.width {
             let gone_at = cell_noise(x, y, 7);
             if progress >= gone_at {
-                let Some(cell) = buf.cell_mut((x, y)) else { continue };
+                let Some(cell) = buf.cell_mut((x, y)) else {
+                    continue;
+                };
                 let since = progress - gone_at;
                 if since < 0.12 {
                     // flare: bright spark right as the cell dies
-                    let pick = (cell_noise(x, y, 11 + twinkle_salt) * SPARKS.len() as f32)
-                        as usize;
+                    let pick = (cell_noise(x, y, 11 + twinkle_salt) * SPARKS.len() as f32) as usize;
                     cell.set_char(SPARKS[pick.min(SPARKS.len() - 1)]);
                     cell.set_fg(pal.heat(0.75 + cell_noise(x, y, 3) * 0.25));
                     cell.set_bg(ratatui::style::Color::Reset);
@@ -1068,7 +1106,9 @@ fn draw_melt(f: &mut Frame, area: Rect, pal: &Palette, progress: f32, seed: u32)
         let speed = 0.6 + cell_noise(x, 41, seed) * 1.2;
         let offset = (progress * speed * h as f32 * 1.4) as i32;
         for (yi, y) in (area.y..area.y + area.height).enumerate() {
-            let Some(cell) = buf.cell_mut((x, y)) else { continue };
+            let Some(cell) = buf.cell_mut((x, y)) else {
+                continue;
+            };
             let src = yi as i32 - offset;
             if src >= 0 {
                 let (sym, fg, bg) = &snap[src as usize][xi];
@@ -1264,7 +1304,8 @@ mod tests {
             }
             scene.feed(&samples, env * 0.4);
             let start = std::time::Instant::now();
-            term.draw(|f| draw(f, f.area(), &scene, &theme::PALETTES[0])).unwrap();
+            term.draw(|f| draw(f, f.area(), &scene, &theme::PALETTES[0]))
+                .unwrap();
             time += start.elapsed();
             let buf = term.backend().buffer().clone();
             changed += prev.diff(&buf).len();
@@ -1276,7 +1317,11 @@ mod tests {
     #[test]
     fn heavy_views_stay_cheap() {
         for (name, draw, budget) in [
-            ("plasma", draw_plasma as fn(&mut Frame, Rect, &Scene, &Palette), 500.0),
+            (
+                "plasma",
+                draw_plasma as fn(&mut Frame, Rect, &Scene, &Palette),
+                500.0,
+            ),
             ("flame", draw_flame, 500.0),
         ] {
             let (cells, time) = repaint(draw);
@@ -1297,7 +1342,10 @@ mod tests {
             seen[FinishFx::ALL.iter().position(|f| *f == fx).unwrap()] = true;
             last = Some(fx);
         }
-        assert!(seen.iter().all(|s| *s), "some finish effects never came up: {seen:?}");
+        assert!(
+            seen.iter().all(|s| *s),
+            "some finish effects never came up: {seen:?}"
+        );
         let mut views = [0; 12];
         for _ in 0..1200 {
             views[fresh_seed() as usize % 12] += 1;

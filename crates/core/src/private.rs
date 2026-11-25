@@ -49,7 +49,9 @@ pub fn tighten(path: &Path) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let Ok(meta) = std::fs::symlink_metadata(path) else { return };
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return;
+        };
         if meta.file_type().is_symlink() {
             return;
         }
@@ -67,7 +69,9 @@ pub fn tighten(path: &Path) {
 #[cfg(unix)]
 pub fn mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).ok().map(|m| m.permissions().mode() & 0o777)
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o777)
 }
 
 /// `text` with every copy of `secret` in it replaced: for errors that quote a
@@ -93,7 +97,10 @@ fn owner_only(o: &mut OpenOptions) {
 #[test]
 fn a_key_quoted_in_an_error_is_replaced() {
     let e = "Groq returned HTTP 401: invalid key gsk_abc123 for this project".to_string();
-    assert_eq!(redact(e.clone(), Some("gsk_abc123")), "Groq returned HTTP 401: invalid key [API key] for this project");
+    assert_eq!(
+        redact(e.clone(), Some("gsk_abc123")),
+        "Groq returned HTTP 401: invalid key [API key] for this project"
+    );
     assert_eq!(redact(e.clone(), None), e);
 }
 
@@ -103,7 +110,8 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     fn scratch(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("wrat-private-test-{}-{name}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("wrat-private-test-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

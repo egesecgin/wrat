@@ -17,7 +17,11 @@ fn front_file() -> std::path::PathBuf {
 
 #[cfg(not(windows))]
 fn stdout_of(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(cmd).args(args).stderr(Stdio::null()).output().ok()?;
+    let out = Command::new(cmd)
+        .args(args)
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !text.is_empty()).then_some(text)
 }
@@ -70,7 +74,9 @@ fn parse_bundle_id(info: &str) -> Option<String> {
     let id = value.strip_prefix('"')?.split('"').next()?;
     let plausible = !id.is_empty()
         && id.len() < 200
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
     plausible.then(|| id.to_string())
 }
 
@@ -79,7 +85,9 @@ fn parse_bundle_id(info: &str) -> Option<String> {
 pub fn running_apps() -> Vec<(String, String)> {
     #[cfg(target_os = "macos")]
     {
-        stdout_of("lsappinfo", &["list"]).map(|list| parse_app_list(&list)).unwrap_or_default()
+        stdout_of("lsappinfo", &["list"])
+            .map(|list| parse_app_list(&list))
+            .unwrap_or_default()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -121,14 +129,25 @@ fn parse_app_list(list: &str) -> Vec<(String, String)> {
 /// The app the current take was started from, unless that's wrat's own terminal
 /// (dictating into wrat itself isn't a thing).
 pub fn front_app() -> Option<String> {
-    let id = std::fs::read_to_string(front_file()).ok()?.trim().to_string();
+    let id = std::fs::read_to_string(front_file())
+        .ok()?
+        .trim()
+        .to_string();
     // A file written by an older build can still hold a multi-line record.
     if id.contains(char::is_whitespace) || id.contains('"') {
         return None;
     }
-    let own = ["com.apple.Terminal", "com.mitchellh.ghostty", "net.kovidgoyal.kitty", "org.alacritty", "com.github.wez.wezterm"];
+    let own = [
+        "com.apple.Terminal",
+        "com.mitchellh.ghostty",
+        "net.kovidgoyal.kitty",
+        "org.alacritty",
+        "com.github.wez.wezterm",
+    ];
     let terminal = crate::onboard::terminal_app();
-    let hosting = own.iter().any(|o| o.to_lowercase().contains(&terminal.to_lowercase()) && *o == id);
+    let hosting = own
+        .iter()
+        .any(|o| o.to_lowercase().contains(&terminal.to_lowercase()) && *o == id);
     (!id.is_empty() && !hosting).then_some(id)
 }
 
@@ -136,12 +155,18 @@ fn activate(app: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let ok = Command::new("open").args(["-b", app]).status();
     #[cfg(target_os = "linux")]
-    let ok = Command::new("xdotool").args(["windowactivate", "--sync", app]).status();
+    let ok = Command::new("xdotool")
+        .args(["windowactivate", "--sync", app])
+        .status();
     #[cfg(target_os = "windows")]
     let ok = {
         let _ = app;
         Command::new("powershell")
-            .args(["-NoProfile", "-Command", "(New-Object -ComObject WScript.Shell).SendKeys('%{TAB}')"])
+            .args([
+                "-NoProfile",
+                "-Command",
+                "(New-Object -ComObject WScript.Shell).SendKeys('%{TAB}')",
+            ])
             .status()
     };
     match ok {
@@ -170,13 +195,21 @@ fn shortcut(key: char) -> Result<(), String> {
         .status();
     #[cfg(target_os = "linux")]
     let status = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        Command::new("wtype").args(["-M", "ctrl", &key.to_string(), "-m", "ctrl"]).status()
+        Command::new("wtype")
+            .args(["-M", "ctrl", &key.to_string(), "-m", "ctrl"])
+            .status()
     } else {
-        Command::new("xdotool").args(["key", "--clearmodifiers", &format!("ctrl+{key}")]).status()
+        Command::new("xdotool")
+            .args(["key", "--clearmodifiers", &format!("ctrl+{key}")])
+            .status()
     };
     #[cfg(target_os = "windows")]
     let status = Command::new("powershell")
-        .args(["-NoProfile", "-Command", &format!("(New-Object -ComObject WScript.Shell).SendKeys('^{key}')")])
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!("(New-Object -ComObject WScript.Shell).SendKeys('^{key}')"),
+        ])
         .status();
     match status {
         Ok(s) if s.success() => Ok(()),
@@ -379,21 +412,42 @@ mod tests {
                     2) \"Slack\" ASN:0x0-0x9: \n    bundleID=\"com.tinyspeck.slackmacgap\"\n    pid = 7 type=\"Foreground\" flavor=3\n \
                     3) \"helper\" ASN:0x0-0xa: \n    bundleID=[ NULL ] \n    pid = 8 type=\"Foreground\"\n \
                     4) \"Mail\" ASN:0x0-0xb: \n    bundleID=\"com.apple.mail\"\n    pid = 9 !signalled type=\"Foreground\" flavor=3\n";
-        assert_eq!(parse_app_list(list), vec![("Mail".to_string(), "com.apple.mail".to_string()), ("Slack".to_string(), "com.tinyspeck.slackmacgap".to_string())]);
+        assert_eq!(
+            parse_app_list(list),
+            vec![
+                ("Mail".to_string(), "com.apple.mail".to_string()),
+                ("Slack".to_string(), "com.tinyspeck.slackmacgap".to_string())
+            ]
+        );
     }
 
     #[test]
     fn bundle_ids_come_out_clean() {
-        assert_eq!(parse_bundle_id("\"CFBundleIdentifier\"=\"com.apple.Terminal\"").as_deref(), Some("com.apple.Terminal"));
+        assert_eq!(
+            parse_bundle_id("\"CFBundleIdentifier\"=\"com.apple.Terminal\"").as_deref(),
+            Some("com.apple.Terminal")
+        );
         // The whole-record answer that used to be stored verbatim.
         let record = "\"CFBundleIdentifier\"=\"com.apple.Terminal\"\n    bundle path=[ NULL ] \n    executable path=[ NULL ] \n !cgsConnection !signalled type=[ NULL ]";
-        assert_eq!(parse_bundle_id(record).as_deref(), Some("com.apple.Terminal"));
+        assert_eq!(
+            parse_bundle_id(record).as_deref(),
+            Some("com.apple.Terminal")
+        );
         assert_eq!(parse_bundle_id("\"CFBundleIdentifier\"=[ NULL ]"), None);
         assert_eq!(parse_bundle_id(""), None);
         // What macOS 27 actually prints, `-only bundleid` or not.
         let full = "[ NULL ]  ASN:0x0-0x316d16a: (in front) \n    bundleID=\"com.tinyspeck.slackmacgap\"\n    bundle path=[ NULL ] \n !cgsConnection";
-        assert_eq!(parse_bundle_id(full).as_deref(), Some("com.tinyspeck.slackmacgap"));
-        assert_eq!(parse_bundle_id("[ NULL ]  ASN:0x0-0x1: \n    bundleID=[ NULL ] \n"), None);
-        assert_eq!(parse_bundle_id("\"CFBundleIdentifier\"=\"not a bundle id\""), None);
+        assert_eq!(
+            parse_bundle_id(full).as_deref(),
+            Some("com.tinyspeck.slackmacgap")
+        );
+        assert_eq!(
+            parse_bundle_id("[ NULL ]  ASN:0x0-0x1: \n    bundleID=[ NULL ] \n"),
+            None
+        );
+        assert_eq!(
+            parse_bundle_id("\"CFBundleIdentifier\"=\"not a bundle id\""),
+            None
+        );
     }
 }

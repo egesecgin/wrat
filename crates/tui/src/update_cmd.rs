@@ -60,7 +60,11 @@ pub fn run(args: Vec<String>) -> i32 {
     }
     let (exe, by) = update::this_install();
     if let Some(cmd) = by.upgrade_command() {
-        let how = if by == Installed::Homebrew { "Homebrew" } else { "cargo" };
+        let how = if by == Installed::Homebrew {
+            "Homebrew"
+        } else {
+            "cargo"
+        };
         println!("installed with {how}; update with:\n  {cmd}");
         return 0;
     }
@@ -92,7 +96,10 @@ pub fn run(args: Vec<String>) -> i32 {
         Ok(()) => {
             println!("updated {} to wrat {}", exe.display(), release.version);
             if wrat_core::daemon::daemon_alive() {
-                println!("the hotkey daemon still runs {VERSION}; `wrat service restart` moves it to {}", release.version);
+                println!(
+                    "the hotkey daemon still runs {VERSION}; `wrat service restart` moves it to {}",
+                    release.version
+                );
             }
             0
         }
@@ -125,7 +132,10 @@ pub fn notice(on: bool) -> Option<String> {
         return None;
     }
     let newer = update::known_newer(Product::Terminal, VERSION)?;
-    let how = update::this_install().1.upgrade_command().unwrap_or_else(|| "wrat update".into());
+    let how = update::this_install()
+        .1
+        .upgrade_command()
+        .unwrap_or_else(|| "wrat update".into());
     Some(format!("wrat {newer} is out (you have {VERSION}): {how}"))
 }
 

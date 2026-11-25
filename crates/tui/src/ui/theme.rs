@@ -14,9 +14,9 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Borders};
 
-pub use wrat_core::palette::{Palette, PALETTES};
 use wrat_core::config::Config;
 use wrat_core::palette;
+pub use wrat_core::palette::{Palette, PALETTES};
 
 /// The shared palettes, as terminal colours.
 pub trait Heat {
@@ -318,8 +318,20 @@ pub const THEMES: [Theme; 12] = [
 /// its own colours, the app's palette, the nine palettes, the custom one,
 /// and the two that are the terminal's alone.
 pub const CHOICES: [&str; 14] = [
-    "terminal", "app", "magma", "aurora", "synthwave", "ember", "ice", "spectrum", "rose", "citrus", "graphite",
-    CUSTOM, "moss", "paper",
+    "terminal",
+    "app",
+    "magma",
+    "aurora",
+    "synthwave",
+    "ember",
+    "ice",
+    "spectrum",
+    "rose",
+    "citrus",
+    "graphite",
+    CUSTOM,
+    "moss",
+    "paper",
 ];
 
 /// Follow the app: draw with whatever palette it is set to.
@@ -366,8 +378,15 @@ pub fn resolve(cfg: &Config) -> Theme {
             let graph = palette::resolve(app_theme, &cfg.desk.colors);
             // The app has only its palettes; one the terminal also knows
             // brings its interface colours along.
-            let base = THEMES.iter().find(|t| t.name == graph.name).unwrap_or(&THEMES[1]);
-            Theme { name: APP, graph, ..*base }
+            let base = THEMES
+                .iter()
+                .find(|t| t.name == graph.name)
+                .unwrap_or(&THEMES[1]);
+            Theme {
+                name: APP,
+                graph,
+                ..*base
+            }
         }
         fixed => *by_name(fixed),
     }
@@ -428,7 +447,9 @@ impl Theme {
     }
 
     pub fn key(&self) -> Style {
-        Style::default().fg(self.accent).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.accent)
+            .add_modifier(Modifier::BOLD)
     }
 
     pub fn selected(&self) -> Style {
@@ -439,7 +460,9 @@ impl Theme {
     pub fn block<'a>(&self, title: &'a str, focused: bool) -> Block<'a> {
         let edge = if focused { self.accent } else { self.border };
         let title_style = if focused {
-            Style::default().fg(self.accent).add_modifier(Modifier::BOLD)
+            Style::default()
+                .fg(self.accent)
+                .add_modifier(Modifier::BOLD)
         } else {
             Style::default().fg(self.fg).add_modifier(Modifier::BOLD)
         };
@@ -447,7 +470,10 @@ impl Theme {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(edge))
-            .title(ratatui::text::Span::styled(format!(" {title} "), title_style))
+            .title(ratatui::text::Span::styled(
+                format!(" {title} "),
+                title_style,
+            ))
     }
 
     /// The graph's silence, replaced by the window background so graphs sit
@@ -540,10 +566,19 @@ mod tests {
     #[test]
     fn text_is_readable() {
         for t in THEMES.iter().filter(|t| t.bg != Color::Reset) {
-            for (what, c) in [("fg", t.fg), ("dim", t.dim), ("accent", t.accent), ("value", t.value)] {
+            for (what, c) in [
+                ("fg", t.fg),
+                ("dim", t.dim),
+                ("accent", t.accent),
+                ("value", t.value),
+            ] {
                 assert!(contrast(c, t.bg) >= 4.5, "{} {what} is too faint", t.name);
             }
-            assert!(contrast(t.sel_fg, t.sel_bg) >= 4.5, "{} selection is unreadable", t.name);
+            assert!(
+                contrast(t.sel_fg, t.sel_bg) >= 4.5,
+                "{} selection is unreadable",
+                t.name
+            );
             for (what, c) in [("ok", t.ok), ("warn", t.warn), ("err", t.err)] {
                 assert!(contrast(c, t.bg) >= 4.0, "{} {what} is too faint", t.name);
             }
@@ -592,7 +627,11 @@ mod tests {
     /// what they become around the window still reads.
     #[test]
     fn a_custom_theme_reads_whatever_its_colours() {
-        for colors in [["#000000", "#010203"], ["#102030", "#ffd23f"], ["#ffffff", "#ff0000"]] {
+        for colors in [
+            ["#000000", "#010203"],
+            ["#102030", "#ffd23f"],
+            ["#ffffff", "#ff0000"],
+        ] {
             let colors: Vec<String> = colors.iter().map(|c| c.to_string()).collect();
             let t = custom(CUSTOM, palette::resolve(CUSTOM, &colors));
             for c in [t.accent, t.value, t.system] {

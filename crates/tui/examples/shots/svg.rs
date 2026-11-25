@@ -88,7 +88,9 @@ fn blend(a: [u8; 3], b: [u8; 3], f: f32) -> [u8; 3] {
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Rectangles (in cell fractions) that draw a block element exactly.
@@ -130,7 +132,11 @@ fn block_rects(c: char) -> Option<Rects> {
                 _ => [0, 1, 1, 1],
             };
             let spots = [(0.0, 0.0), (0.5, 0.0), (0.0, 0.5), (0.5, 0.5)];
-            q.iter().zip(spots).filter(|(on, _)| **on == 1).map(|(_, (x, y))| r(x, y, 0.5, 0.5)).collect()
+            q.iter()
+                .zip(spots)
+                .filter(|(on, _)| **on == 1)
+                .map(|(_, (x, y))| r(x, y, 0.5, 0.5))
+                .collect()
         }
         _ => return None,
     };
@@ -187,9 +193,9 @@ fn draw_box(out: &mut String, x: f32, y: f32, arms: [u8; 4], color: &str) {
         let r = CW / 2.0;
         let (sx, sy, ex, ey, sweep) = match arms {
             [0, 4, 4, 0] => (cx, y + CH, cx + r, cy, 1), // ╭ from bottom to right
-            [0, 0, 4, 4] => (x, cy, cx, cy + r, 1),       // ╮ from left to bottom
-            [4, 4, 0, 0] => (cx, y, cx + r, cy, 0),       // ╰ from top to right
-            _ => (cx, y, cx - r, cy, 1),                  // ╯ from top to left
+            [0, 0, 4, 4] => (x, cy, cx, cy + r, 1),      // ╮ from left to bottom
+            [4, 4, 0, 0] => (cx, y, cx + r, cy, 0),      // ╰ from top to right
+            _ => (cx, y, cx - r, cy, 1),                 // ╯ from top to left
         };
         let (lx, ly) = match arms {
             [0, 4, 4, 0] => (cx, cy + r),
@@ -198,12 +204,24 @@ fn draw_box(out: &mut String, x: f32, y: f32, arms: [u8; 4], color: &str) {
             _ => (cx, cy - r),
         };
         let path = match arms {
-            [0, 4, 4, 0] => format!("M{sx},{sy} L{lx},{ly} A{r},{r} 0 0 {sweep} {ex},{ey} L{},{ey}", x + CW),
-            [0, 0, 4, 4] => format!("M{sx},{sy} L{lx},{ly} A{r},{r} 0 0 {sweep} {ex},{ey} L{ex},{}", y + CH),
-            [4, 4, 0, 0] => format!("M{sx},{sy} L{lx},{ly} A{r},{r} 0 0 {sweep} {ex},{ey} L{},{ey}", x + CW),
+            [0, 4, 4, 0] => format!(
+                "M{sx},{sy} L{lx},{ly} A{r},{r} 0 0 {sweep} {ex},{ey} L{},{ey}",
+                x + CW
+            ),
+            [0, 0, 4, 4] => format!(
+                "M{sx},{sy} L{lx},{ly} A{r},{r} 0 0 {sweep} {ex},{ey} L{ex},{}",
+                y + CH
+            ),
+            [4, 4, 0, 0] => format!(
+                "M{sx},{sy} L{lx},{ly} A{r},{r} 0 0 {sweep} {ex},{ey} L{},{ey}",
+                x + CW
+            ),
             _ => format!("M{sx},{sy} L{lx},{ly} A{r},{r} 0 0 {sweep} {ex},{ey} L{x},{ey}"),
         };
-        let _ = write!(out, r#"<path d="{path}" fill="none" stroke="{color}" stroke-width="1.3"/>"#);
+        let _ = write!(
+            out,
+            r#"<path d="{path}" fill="none" stroke="{color}" stroke-width="1.3"/>"#
+        );
         return;
     }
     let seg = |out: &mut String, x1: f32, y1: f32, x2: f32, y2: f32, w: u8| {
@@ -213,11 +231,18 @@ fn draw_box(out: &mut String, x: f32, y: f32, arms: [u8; 4], color: &str) {
                 let _ = write!(
                     out,
                     r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke="{color}" stroke-width="1"/>"#,
-                    x1 + dx * s, y1 + dy * s, x2 + dx * s, y2 + dy * s
+                    x1 + dx * s,
+                    y1 + dy * s,
+                    x2 + dx * s,
+                    y2 + dy * s
                 );
             }
         } else {
-            let _ = write!(out, r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{color}" stroke-width="{}"/>"#, width(w));
+            let _ = write!(
+                out,
+                r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{color}" stroke-width="{}"/>"#,
+                width(w)
+            );
         }
     };
     let [up, right, down, left] = arms;
@@ -247,7 +272,11 @@ struct Style {
 pub fn render(buf: &Buffer, o: &Opts) -> String {
     let (w, h) = (buf.area.width as usize, buf.area.height as usize);
     let (tw, th) = (w as f32 * CW, h as f32 * CH);
-    let (pad, bar, margin) = if o.frame { (14.0, 34.0, 36.0) } else { (0.0, 0.0, 0.0) };
+    let (pad, bar, margin) = if o.frame {
+        (14.0, 34.0, 36.0)
+    } else {
+        (0.0, 0.0, 0.0)
+    };
     let win_w = tw + pad * 2.0;
     let win_h = th + pad * 2.0 + bar;
     let (total_w, total_h) = (win_w + margin * 2.0, win_h + margin * 2.0);
@@ -287,7 +316,12 @@ pub fn render(buf: &Buffer, o: &Opts) -> String {
             x2 = margin + win_w
         );
         for (i, c) in ["#ff5f57", "#febc2e", "#28c840"].iter().enumerate() {
-            let _ = write!(s, r##"<circle cx="{}" cy="{}" r="6.5" fill="{c}"/>"##, margin + 22.0 + i as f32 * 21.0, margin + bar / 2.0);
+            let _ = write!(
+                s,
+                r##"<circle cx="{}" cy="{}" r="6.5" fill="{c}"/>"##,
+                margin + 22.0 + i as f32 * 21.0,
+                margin + bar / 2.0
+            );
         }
         let _ = write!(
             s,
@@ -317,7 +351,11 @@ pub fn render(buf: &Buffer, o: &Opts) -> String {
             while x < w {
                 let next = &buf[(x as u16, y as u16)];
                 let nr = next.modifier.contains(Modifier::REVERSED);
-                let nc = resolve(if nr { next.fg } else { next.bg }, if nr { o.fg } else { o.bg }, o);
+                let nc = resolve(
+                    if nr { next.fg } else { next.bg },
+                    if nr { o.fg } else { o.bg },
+                    o,
+                );
                 if nc != col {
                     break;
                 }
@@ -354,7 +392,9 @@ pub fn render(buf: &Buffer, o: &Opts) -> String {
                         i += 1;
                     }
                     let from = i;
-                    while i < chars.len() && !(chars[i] == ' ' && chars.get(i + 1).is_none_or(|c| *c == ' ')) {
+                    while i < chars.len()
+                        && !(chars[i] == ' ' && chars.get(i + 1).is_none_or(|c| *c == ' '))
+                    {
                         i += 1;
                     }
                     if i > from {
@@ -371,7 +411,11 @@ pub fn render(buf: &Buffer, o: &Opts) -> String {
                 if st.underline {
                     class.push("u");
                 }
-                let class = if class.is_empty() { String::new() } else { format!(r#" class="{}""#, class.join(" ")) };
+                let class = if class.is_empty() {
+                    String::new()
+                } else {
+                    format!(r#" class="{}""#, class.join(" "))
+                };
                 for (lead, body) in pieces {
                     let n = body.chars().count();
                     let _ = write!(
@@ -390,20 +434,35 @@ pub fn render(buf: &Buffer, o: &Opts) -> String {
             let cell = &buf[(x as u16, y as u16)];
             let sym = cell.symbol();
             let reversed = cell.modifier.contains(Modifier::REVERSED);
-            let mut fg = resolve(if reversed { cell.bg } else { cell.fg }, if reversed { o.bg } else { o.fg }, o);
-            let bgc = resolve(if reversed { cell.fg } else { cell.bg }, if reversed { o.fg } else { o.bg }, o);
+            let mut fg = resolve(
+                if reversed { cell.bg } else { cell.fg },
+                if reversed { o.bg } else { o.fg },
+                o,
+            );
+            let bgc = resolve(
+                if reversed { cell.fg } else { cell.bg },
+                if reversed { o.fg } else { o.bg },
+                o,
+            );
             if cell.modifier.contains(Modifier::DIM) {
                 fg = blend(fg, bgc, 0.45);
             }
             let ch = sym.chars().next().unwrap_or(' ');
             let px = x as f32 * CW;
-            let shape = sym.chars().count() == 1 && (block_rects(ch).is_some() || box_arms(ch).is_some() || ('\u{2800}'..='\u{28ff}').contains(&ch));
+            let shape = sym.chars().count() == 1
+                && (block_rects(ch).is_some()
+                    || box_arms(ch).is_some()
+                    || ('\u{2800}'..='\u{28ff}').contains(&ch));
             if shape {
                 flush(&mut s, &mut run);
                 let color = hex(fg);
                 if let Some(rects) = block_rects(ch) {
                     for (rx, ry, rw, rh, op) in rects {
-                        let opacity = if op < 1.0 { format!(r#" fill-opacity="{op}""#) } else { String::new() };
+                        let opacity = if op < 1.0 {
+                            format!(r#" fill-opacity="{op}""#)
+                        } else {
+                            String::new()
+                        };
                         let _ = write!(
                             s,
                             r#"<rect x="{}" y="{}" width="{}" height="{}" fill="{color}"{opacity}/>"#,
@@ -417,7 +476,16 @@ pub fn render(buf: &Buffer, o: &Opts) -> String {
                     draw_box(&mut s, px, py, arms, &color);
                 } else {
                     let bits = ch as u32 - 0x2800;
-                    let dots = [(0, 0, 0x1), (0, 1, 0x2), (0, 2, 0x4), (1, 0, 0x8), (1, 1, 0x10), (1, 2, 0x20), (0, 3, 0x40), (1, 3, 0x80)];
+                    let dots = [
+                        (0, 0, 0x1),
+                        (0, 1, 0x2),
+                        (0, 2, 0x4),
+                        (1, 0, 0x8),
+                        (1, 1, 0x10),
+                        (1, 2, 0x20),
+                        (0, 3, 0x40),
+                        (1, 3, 0x80),
+                    ];
                     for (dx, dy, bit) in dots {
                         if bits & bit != 0 {
                             let _ = write!(
@@ -440,7 +508,10 @@ pub fn render(buf: &Buffer, o: &Opts) -> String {
             let sym = if sym.is_empty() { " " } else { sym };
             match &mut run {
                 Some((_, text, cur))
-                    if cur.fg == st.fg && cur.bold == st.bold && cur.italic == st.italic && cur.underline == st.underline =>
+                    if cur.fg == st.fg
+                        && cur.bold == st.bold
+                        && cur.italic == st.italic
+                        && cur.underline == st.underline =>
                 {
                     text.push_str(sym)
                 }

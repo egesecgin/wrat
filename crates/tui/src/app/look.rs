@@ -39,7 +39,12 @@ impl App {
         let l = &self.cfg.look;
         let on = |b: bool| if b { "on" } else { "off" }.to_string();
         vec![
-            ("style", matching_preset(l).map(|i| PRESETS[i].0.to_string()).unwrap_or_else(|| "custom".into())),
+            (
+                "style",
+                matching_preset(l)
+                    .map(|i| PRESETS[i].0.to_string())
+                    .unwrap_or_else(|| "custom".into()),
+            ),
             ("view", self.viz_modes[0].name().to_string()),
             ("system view", self.viz_modes[1].name().to_string()),
             ("theme", ui::theme::label(self.theme().name).to_string()),
@@ -47,12 +52,15 @@ impl App {
             ("level meter", on(l.meter)),
             ("info line", on(l.info)),
             ("key hints", on(l.keys)),
-            ("two sources", match l.split.as_str() {
-                _ if !self.cfg.desk.split => "one graph".to_string(),
-                "side" => "side by side".to_string(),
-                "stacked" => "stacked".to_string(),
-                _ => "auto".to_string(),
-            }),
+            (
+                "two sources",
+                match l.split.as_str() {
+                    _ if !self.cfg.desk.split => "one graph".to_string(),
+                    "side" => "side by side".to_string(),
+                    "stacked" => "stacked".to_string(),
+                    _ => "auto".to_string(),
+                },
+            ),
             ("done animation", self.cfg.finish_label().to_string()),
             ("surprise me", on(self.cfg.randomize)),
             ("smoothness", format!("{} fps", l.fps)),
@@ -98,7 +106,9 @@ impl App {
         match self.look_sel {
             0 => {
                 let n = PRESETS.len() as i32;
-                let i = matching_preset(&self.cfg.look).map(|i| i as i32).unwrap_or(-1);
+                let i = matching_preset(&self.cfg.look)
+                    .map(|i| i as i32)
+                    .unwrap_or(-1);
                 let (_, clock, meter, info, keys) = PRESETS[(i + dir).rem_euclid(n) as usize];
                 let l = &mut self.cfg.look;
                 l.clock = clock.to_string();
@@ -109,13 +119,20 @@ impl App {
             1 => self.set_view(0, step(self.viz_modes[0])),
             2 => self.set_view(1, step(self.viz_modes[1])),
             3 => self.step_theme(dir),
-            4 => self.cfg.look.clock = cycle(&["big", "small", "off"], &self.cfg.look.clock, dir).to_string(),
+            4 => {
+                self.cfg.look.clock =
+                    cycle(&["big", "small", "off"], &self.cfg.look.clock, dir).to_string()
+            }
             5 => self.cfg.look.meter = !self.cfg.look.meter,
             6 => self.cfg.look.info = !self.cfg.look.info,
             7 => self.cfg.look.keys = !self.cfg.look.keys,
             8 => {
                 // "one" is desk.split off; the rest are layouts of two graphs.
-                let now = if self.cfg.desk.split { self.cfg.look.split.as_str() } else { "one" };
+                let now = if self.cfg.desk.split {
+                    self.cfg.look.split.as_str()
+                } else {
+                    "one"
+                };
                 match cycle(&["one", "auto", "side", "stacked"], now, dir) {
                     "one" => self.cfg.desk.split = false,
                     layout => {

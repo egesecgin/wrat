@@ -18,4 +18,3 @@ pub const LOGO_GRID: [&str; 15] = [
     "wwwwwwwwwwwwrrr...rrraaa......ttt...",
     "wwwwwwwwwwwwrrr...rrraaa......ttt...",
 ];
-

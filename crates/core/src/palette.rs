@@ -125,7 +125,11 @@ impl Palette {
             if t <= stop.0 {
                 let span = stop.0 - prev.0;
                 let f = if span > 0.0 { (t - prev.0) / span } else { 0.0 };
-                return [lerp(prev.1, stop.1, f), lerp(prev.2, stop.2, f), lerp(prev.3, stop.3, f)];
+                return [
+                    lerp(prev.1, stop.1, f),
+                    lerp(prev.2, stop.2, f),
+                    lerp(prev.3, stop.3, f),
+                ];
             }
             prev = stop;
         }
@@ -160,7 +164,11 @@ pub const MARKS: [f32; 4] = [0.5, 0.7, 0.85, 1.0];
 /// names and unreadable colours fall back the way `by_name` does.
 pub fn resolve(theme: &str, colors: &[String]) -> Palette {
     if theme == CUSTOM {
-        let picked: Vec<[u8; 3]> = colors.iter().filter_map(|c| parse_hex(c)).take(CUSTOM_MAX).collect();
+        let picked: Vec<[u8; 3]> = colors
+            .iter()
+            .filter_map(|c| parse_hex(c))
+            .take(CUSTOM_MAX)
+            .collect();
         if !picked.is_empty() {
             return custom(&picked);
         }
@@ -200,15 +208,28 @@ pub fn custom(colors: &[[u8; 3]]) -> Palette {
         if t <= knots[0] {
             return blend(dim, first, (t - 0.25) / (knots[0] - 0.25));
         }
-        let i = knots.windows(2).position(|w| t <= w[1]).unwrap_or(knots.len() - 2);
-        blend(colors[i], colors[i + 1], (t - knots[i]) / (knots[i + 1] - knots[i]))
+        let i = knots
+            .windows(2)
+            .position(|w| t <= w[1])
+            .unwrap_or(knots.len() - 2);
+        blend(
+            colors[i],
+            colors[i + 1],
+            (t - knots[i]) / (knots[i + 1] - knots[i]),
+        )
     };
     let mut stops = [(0.0, 0, 0, 0); 6];
-    for (stop, t) in stops.iter_mut().zip([0.0, 0.25, MARKS[0], MARKS[1], MARKS[2], MARKS[3]]) {
+    for (stop, t) in stops
+        .iter_mut()
+        .zip([0.0, 0.25, MARKS[0], MARKS[1], MARKS[2], MARKS[3]])
+    {
         let c = at(t);
         *stop = (t, c[0], c[1], c[2]);
     }
-    Palette { name: CUSTOM, stops }
+    Palette {
+        name: CUSTOM,
+        stops,
+    }
 }
 
 impl Palette {
@@ -231,9 +252,16 @@ impl Palette {
 /// "#ff4f8b" or "ff4f8b" (or the short "#f48"), any case.
 pub fn parse_hex(s: &str) -> Option<[u8; 3]> {
     let h = s.trim().trim_start_matches('#');
-    let digits: Vec<u8> = h.chars().map(|c| c.to_digit(16).map(|d| d as u8)).collect::<Option<_>>()?;
+    let digits: Vec<u8> = h
+        .chars()
+        .map(|c| c.to_digit(16).map(|d| d as u8))
+        .collect::<Option<_>>()?;
     match digits.len() {
-        6 => Some([digits[0] * 16 + digits[1], digits[2] * 16 + digits[3], digits[4] * 16 + digits[5]]),
+        6 => Some([
+            digits[0] * 16 + digits[1],
+            digits[2] * 16 + digits[3],
+            digits[4] * 16 + digits[5],
+        ]),
         3 => Some([digits[0] * 17, digits[1] * 17, digits[2] * 17]),
         _ => None,
     }
@@ -248,7 +276,11 @@ pub fn hex(c: [u8; 3]) -> String {
 pub fn luminance(c: [u8; 3]) -> f32 {
     let lin = |v: u8| {
         let v = v as f32 / 255.0;
-        if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        if v <= 0.040_45 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
     };
     0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
 }
@@ -264,7 +296,11 @@ pub fn contrast(a: [u8; 3], b: [u8; 3]) -> f32 {
 pub fn text_on(fill: [u8; 3]) -> [u8; 3] {
     const WHITE: [u8; 3] = [255, 255, 255];
     const BLACK: [u8; 3] = [0, 0, 0];
-    if contrast(fill, WHITE) >= contrast(fill, BLACK) { WHITE } else { BLACK }
+    if contrast(fill, WHITE) >= contrast(fill, BLACK) {
+        WHITE
+    } else {
+        BLACK
+    }
 }
 
 /// Hue (0..360), saturation and value (0..1) to RGB.
@@ -304,7 +340,11 @@ pub fn to_hsv(c: [u8; 3]) -> (f32, f32, f32) {
 }
 
 fn blend(a: [u8; 3], b: [u8; 3], f: f32) -> [u8; 3] {
-    [lerp(a[0], b[0], f), lerp(a[1], b[1], f), lerp(a[2], b[2], f)]
+    [
+        lerp(a[0], b[0], f),
+        lerp(a[1], b[1], f),
+        lerp(a[2], b[2], f),
+    ]
 }
 
 #[cfg(test)]
@@ -319,8 +359,16 @@ mod tests {
         assert_eq!(names.len(), PALETTES.len());
         assert!(!names.contains(&CUSTOM));
         for p in &PALETTES {
-            assert!(luminance(p.rgb(0.0)) < 0.02, "{} should start near black", p.name);
-            assert!(p.stops.windows(2).all(|w| w[0].0 < w[1].0), "{} stops in order", p.name);
+            assert!(
+                luminance(p.rgb(0.0)) < 0.02,
+                "{} should start near black",
+                p.name
+            );
+            assert!(
+                p.stops.windows(2).all(|w| w[0].0 < w[1].0),
+                "{} stops in order",
+                p.name
+            );
         }
     }
 
@@ -347,10 +395,21 @@ mod tests {
         assert_eq!(parse_hex("f48"), Some([0xff, 0x44, 0x88]));
         assert_eq!(parse_hex("#12345"), None);
         assert_eq!(parse_hex("#gg0000"), None);
-        for c in [[0xff, 0x4f, 0x8b], [0, 0, 0], [255, 255, 255], [0x3d, 0xdc, 0x84], [12, 200, 77]] {
+        for c in [
+            [0xff, 0x4f, 0x8b],
+            [0, 0, 0],
+            [255, 255, 255],
+            [0x3d, 0xdc, 0x84],
+            [12, 200, 77],
+        ] {
             let (h, s, v) = to_hsv(c);
             let back = from_hsv(h, s, v);
-            assert!(back.iter().zip(c).all(|(a, b)| (*a as i32 - b as i32).abs() <= 1), "{c:?} came back {back:?}");
+            assert!(
+                back.iter()
+                    .zip(c)
+                    .all(|(a, b)| (*a as i32 - b as i32).abs() <= 1),
+                "{c:?} came back {back:?}"
+            );
         }
     }
 

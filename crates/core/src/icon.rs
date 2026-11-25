@@ -39,18 +39,45 @@ fn in_letter(c: char, x: f32, y: f32) -> bool {
     match c {
         'W' => {
             let (w, b) = (0.25, 0.235);
-            in_poly(&[(0.0, 0.0), (w, 0.0), (b + w / 2.0, 1.0), (b - w / 2.0, 1.0)], x, y)
-                || in_poly(&[(0.5 - w / 2.0, 0.22), (0.5 + w / 2.0, 0.22), (b + w / 2.0, 1.0), (b - w / 2.0, 1.0)], x, y)
-                || in_poly(&[(0.5 - w / 2.0, 0.22), (0.5 + w / 2.0, 0.22), (1.0 - b + w / 2.0, 1.0), (1.0 - b - w / 2.0, 1.0)], x, y)
-                || in_poly(&[(1.0 - w, 0.0), (1.0, 0.0), (1.0 - b + w / 2.0, 1.0), (1.0 - b - w / 2.0, 1.0)], x, y)
+            in_poly(
+                &[(0.0, 0.0), (w, 0.0), (b + w / 2.0, 1.0), (b - w / 2.0, 1.0)],
+                x,
+                y,
+            ) || in_poly(
+                &[
+                    (0.5 - w / 2.0, 0.22),
+                    (0.5 + w / 2.0, 0.22),
+                    (b + w / 2.0, 1.0),
+                    (b - w / 2.0, 1.0),
+                ],
+                x,
+                y,
+            ) || in_poly(
+                &[
+                    (0.5 - w / 2.0, 0.22),
+                    (0.5 + w / 2.0, 0.22),
+                    (1.0 - b + w / 2.0, 1.0),
+                    (1.0 - b - w / 2.0, 1.0),
+                ],
+                x,
+                y,
+            ) || in_poly(
+                &[
+                    (1.0 - w, 0.0),
+                    (1.0, 0.0),
+                    (1.0 - b + w / 2.0, 1.0),
+                    (1.0 - b - w / 2.0, 1.0),
+                ],
+                x,
+                y,
+            )
         }
         'R' => {
-            let bowl = in_rect(x, y, 0.0, 0.0, 0.7, 0.66)
-                || {
-                    // The bowl's right side is a half circle.
-                    let (dx, dy) = (x - 0.67, y - 0.33);
-                    dx > 0.0 && dx * dx + dy * dy <= 0.33 * 0.33
-                };
+            let bowl = in_rect(x, y, 0.0, 0.0, 0.7, 0.66) || {
+                // The bowl's right side is a half circle.
+                let (dx, dy) = (x - 0.67, y - 0.33);
+                dx > 0.0 && dx * dx + dy * dy <= 0.33 * 0.33
+            };
             let counter = in_rect(x, y, 0.3, 0.23, 0.66, 0.43) || {
                 let (dx, dy) = (x - 0.66, y - 0.33);
                 dx > 0.0 && dx * dx + dy * dy <= 0.1 * 0.1
@@ -60,7 +87,16 @@ fn in_letter(c: char, x: f32, y: f32) -> bool {
                 || in_poly(&[(0.36, 0.6), (0.68, 0.6), (1.0, 1.0), (0.66, 1.0)], x, y)
         }
         'A' => {
-            let outer = [(0.335, 0.0), (0.665, 0.0), (1.0, 1.0), (0.69, 1.0), (0.625, 0.8), (0.375, 0.8), (0.31, 1.0), (0.0, 1.0)];
+            let outer = [
+                (0.335, 0.0),
+                (0.665, 0.0),
+                (1.0, 1.0),
+                (0.69, 1.0),
+                (0.625, 0.8),
+                (0.375, 0.8),
+                (0.31, 1.0),
+                (0.0, 1.0),
+            ];
             in_poly(&outer, x, y) && !in_poly(&[(0.5, 0.27), (0.565, 0.56), (0.435, 0.56)], x, y)
         }
         'T' => in_rect(x, y, 0.0, 0.0, 1.0, 0.27) || in_rect(x, y, 0.35, 0.0, 0.65, 1.0),
@@ -89,7 +125,11 @@ pub fn render(size: usize) -> Vec<Rgba> {
     let small = size <= 48;
     // Everything below is laid out on the 1024 grid and scaled.
     let k = ICON as f32 / size as f32;
-    let (inset, wave_on, shadow_on) = if small { (40.0, false, false) } else { (100.0, true, true) };
+    let (inset, wave_on, shadow_on) = if small {
+        (40.0, false, false)
+    } else {
+        (100.0, true, true)
+    };
     let body = ICON as f32 - 2.0 * inset;
     let mid = ICON as f32 / 2.0;
     let shape = |x: f32, y: f32| {
@@ -175,7 +215,11 @@ pub fn render(size: usize) -> Vec<Rgba> {
             if alpha <= 0.0 {
                 continue;
             }
-            let t = if body_hits == 0 { 0.0 } else { ink_hits as f32 / body_hits as f32 };
+            let t = if body_hits == 0 {
+                0.0
+            } else {
+                ink_hits as f32 / body_hits as f32
+            };
             let mix = |f: u8, i: u8| (f as f32 + (i as f32 - f as f32) * t) * cover / alpha;
             px[py * size + qx] = [
                 mix(FIELD.0, INK.0) as u8,
@@ -198,7 +242,11 @@ pub fn write_png(path: &Path, size: usize, pixels: &[Rgba]) -> Result<(), String
         for &b in bytes {
             crc ^= b as u32;
             for _ in 0..8 {
-                crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
             }
         }
         !crc
@@ -259,7 +307,11 @@ mod tests {
             let px = super::render(size);
             assert_eq!(px.len(), size * size);
             assert_eq!(px[0][3], 0, "{size}: corner should be transparent");
-            assert_eq!(px[size * size / 2 + size / 2][3], 255, "{size}: middle should be opaque");
+            assert_eq!(
+                px[size * size / 2 + size / 2][3],
+                255,
+                "{size}: middle should be opaque"
+            );
             let out = std::env::temp_dir().join(format!("wrat-icon-test-{size}.png"));
             super::write_png(&out, size, &px).unwrap();
             let bytes = std::fs::read(&out).unwrap();

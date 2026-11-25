@@ -19,7 +19,10 @@ pub fn install() -> Result<String, String> {
         ),
     )
     .map_err(|e| e.to_string())?;
-    Ok(format!("installed {}, wrat is in your app menu", entry.display()))
+    Ok(format!(
+        "installed {}, wrat is in your app menu",
+        entry.display()
+    ))
 }
 
 #[cfg(target_os = "linux")]
