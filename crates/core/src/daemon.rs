@@ -352,12 +352,17 @@ fn push_app_signal(line: &str) {
 
 /// What the daemon heard for the app since the last call (consumes it).
 pub fn take_app_signals() -> Vec<crate::hotkeys::Fired> {
-    use crate::hotkeys::Fired;
     let path = app_signal_path();
     if !path.exists() {
         return Vec::new();
     }
     let Some(text) = take_file(&path) else { return Vec::new() };
+    parse_app_signals(&text)
+}
+
+/// The presses and releases in what the daemon wrote for the app, in order.
+pub fn parse_app_signals(text: &str) -> Vec<crate::hotkeys::Fired> {
+    use crate::hotkeys::Fired;
     text.lines()
         .filter_map(|line| match line.trim() {
             "release" => Some(Fired::Release),
