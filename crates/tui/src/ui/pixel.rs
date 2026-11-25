@@ -1,51 +1,12 @@
-//! The pixel-art skin: chunky quadrant frames, tab-like title chips, and a
-//! 3×5 pixel font for headings, the record clock and the "copied" badge.
-//!
-//! The font is drawn the same way the logo is: each terminal cell holds two
-//! vertical pixels through half blocks, so a 5-pixel glyph is 3 cells tall
-//! and a character is 3 cells wide plus a 1-cell gap. Body text (settings
-//! rows, transcripts) stays in the terminal font on purpose: a pixel font at
-//! that size is unreadable, and a transcript is the thing you came for.
+//! A 3×5 pixel font for the large recording clock. Each terminal cell holds
+//! two vertical pixels through half blocks, so a glyph is 3 cells tall and a
+//! character is 3 cells wide plus a 1-cell gap.
 
 use ratatui::buffer::Buffer;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::symbols::border;
-use ratatui::text::{Line, Span};
-
-/// `▛▀▜ ▌▐ ▙▄▟`: every frame in the app. ratatui ships this set, so frames
-/// stay plain `Block`s and keep working with `Paragraph::block`.
-pub const FRAME: border::Set = border::QUADRANT_OUTSIDE;
-
-/// Near-black ink for text sitting on a lit pixel chip. The same backdrop
-/// the app icon uses, so the two read as one palette.
-pub const INK: Color = Color::Rgb(0x12, 0x10, 0x1c);
+use ratatui::style::Color;
 
 /// Height of the pixel font in terminal rows.
 pub const BIG_H: u16 = 3;
-
-/// A frame title drawn as a lit tab on the top edge: `▐ title ▌`.
-pub fn chip(text: &str, color: Color) -> Line<'static> {
-    Line::from(vec![
-        Span::styled("▐", Style::default().fg(color)),
-        Span::styled(
-            format!(" {text} "),
-            Style::default()
-                .fg(chip_ink(color))
-                .bg(color)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("▌", Style::default().fg(color)),
-    ])
-}
-
-/// Text colour for a chip: dark ink on bright chips, light on dark ones.
-pub fn chip_ink(color: Color) -> Color {
-    if super::theme::luminance(color) > 0.2 {
-        INK
-    } else {
-        super::theme::TEXT
-    }
-}
 
 /// 3×5 glyphs, one row per byte, bit 2 = left pixel. Lowercase draws as
 /// uppercase; anything unknown draws as a blank.

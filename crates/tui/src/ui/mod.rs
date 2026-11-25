@@ -1,4 +1,3 @@
-pub mod logo;
 mod look;
 mod onboard;
 pub(crate) mod pixel;
@@ -6,24 +5,27 @@ mod spectrogram;
 pub mod theme;
 pub mod viz;
 
-use crate::ui::theme::Heat;
 use crate::app::{App, Hit, Screen, VizMode, OPTION_COUNT};
 use crate::engine::{self, ModelStatus};
 use crate::history;
+use crate::ui::theme::{Heat, Theme};
 
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
+use ratatui::symbols;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, Paragraph, Wrap};
+use ratatui::widgets::{
+    Bar, BarChart, BarGroup, Block, Cell, Clear, LineGauge, Paragraph, Row, Sparkline, SparklineBar, Table,
+    TableState, Tabs, Wrap,
+};
 use ratatui::Frame;
 use spectrogram::SpectrogramWidget;
-pub use viz::cell_noise as viz_noise;
 use std::time::Instant;
 
 type Hits = Vec<(Rect, Hit)>;
 
-/// Seconds since the first frame, drives the "always alive" animations
-/// (breathing borders, shimmer) without threading state everywhere.
+/// Seconds since the first frame, drives the one-shot animations without
+/// threading state everywhere.
 pub(crate) fn anim_t() -> f32 {
     use std::sync::OnceLock;
     static START: OnceLock<Instant> = OnceLock::new();
@@ -31,7 +33,8 @@ pub(crate) fn anim_t() -> f32 {
 }
 
 /// Blend two RGB colors; falls back to `a` for non-RGB colors.
-pub(crate) fn mix(a: Color, b: Color, f: f32) -> Color {
+pub(crate) fn mix(a: ratatui::style::Color, b: ratatui::style::Color, f: f32) -> ratatui::style::Color {
+    use ratatui::style::Color;
     let f = f.clamp(0.0, 1.0);
     match (a, b) {
         (Color::Rgb(ar, ag, ab), Color::Rgb(br, bg, bb)) => Color::Rgb(
@@ -43,44 +46,13 @@ pub(crate) fn mix(a: Color, b: Color, f: f32) -> Color {
     }
 }
 
-// ── pixel sprites (no emojis) ───────────────────────────────────────────────
-// Tiny 3-cell half-block drawings: each char packs two vertical pixels
-// (fg = upper, bg would bleed, so lone pixels use ▀/▄ with fg only).
-
-const SPRITE_DEVICE: Color = Color::Rgb(0x7d, 0xd4, 0xa8);
-const SPRITE_CLOUD: Color = Color::Rgb(0x8f, 0xb8, 0xf2);
-
-/// Monitor: full top row (screen), single center pixel below (stand).
-pub(crate) fn sprite_device() -> Vec<Span<'static>> {
-    vec![
-        Span::styled("▀", Style::default().fg(SPRITE_DEVICE)),
-        Span::styled("█", Style::default().fg(SPRITE_DEVICE)),
-        Span::styled("▀", Style::default().fg(SPRITE_DEVICE)),
-    ]
-}
-
-/// Cloud: single top bump, full lower body.
-pub(crate) fn sprite_cloud() -> Vec<Span<'static>> {
-    vec![
-        Span::styled("▄", Style::default().fg(SPRITE_CLOUD)),
-        Span::styled("█", Style::default().fg(SPRITE_CLOUD)),
-        Span::styled("▄", Style::default().fg(SPRITE_CLOUD)),
-    ]
-}
-
-pub(crate) fn engine_sprite(engine_id: &str) -> Vec<Span<'static>> {
-    if engine::is_cloud(engine_id) {
-        sprite_cloud()
-    } else {
-        sprite_device()
-    }
-}
-
 pub fn draw(f: &mut Frame, app: &mut App) {
     let mut hits: Hits = Vec::new();
+    let t = app.theme();
+    f.render_widget(Block::default().style(Style::default().bg(t.bg).fg(t.fg)), f.area());
     match app.screen {
         Screen::Record => draw_record(f, app, &mut hits),
-        Screen::Transcribing => draw_transcribing(f, app),
+        Screen::Transcribing => draw_transcribing(f, app, &mut hits),
         Screen::Result => draw_result(f, app, &mut hits),
         Screen::Settings => draw_settings(f, app, &mut hits),
         Screen::Tucked => draw_tucked(f, app, &mut hits),
@@ -88,6 +60,10 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::Onboard => onboard::draw_onboard(f, app, &mut hits),
         Screen::Look => look::draw_look(f, app, &mut hits),
         Screen::Polish => look::draw_polish(f, app, &mut hits),
+    }
+    if app.help {
+        draw_help(f, app);
+        hits.clear();
     }
     if let Some(anim) = &app.finishing {
         let secs = viz::FINISH_MS as f32 / 1000.0;
@@ -101,6 +77,334 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         hits.clear(); // no clicking mid-animation
     }
     app.hits = hits;
+}
+
+// ── chrome: top bar, message line, key bar ──────────────────────────────────
+
+/// What clicking a key hint should synthesize.
+#[derive(Clone, Copy)]
+pub(crate) enum KeyHit {
+    Code(char),
+    Tab,
+    Esc,
+    None,
+}
+
+pub(crate) type Keys<'a> = &'a [(&'a str, &'a str, KeyHit)];
+
+pub(crate) const TABS: [&str; 4] = ["record", "history", "settings", "look"];
+
+/// The window's frame: tabs and status on top, the screen's body, an optional
+/// message line, key hints at the bottom. Returns the body.
+pub(crate) fn chrome(
+    f: &mut Frame,
+    app: &App,
+    hits: &mut Hits,
+    status: Line,
+    message: Option<Line>,
+    keys: Option<Keys>,
+) -> Rect {
+    let area = f.area();
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(message.is_some() as u16),
+        Constraint::Length(keys.is_some() as u16),
+    ])
+    .split(area);
+    if app.screen == Screen::Onboard {
+        top_bar(f, rows[0], app, hits, &["setup"], 0, status);
+    } else {
+        top_bar(f, rows[0], app, hits, &TABS, app.tab(), status);
+    }
+    if let Some(msg) = message {
+        f.render_widget(Paragraph::new(msg), rows[2].inner(ratatui::layout::Margin::new(1, 0)));
+    }
+    if let Some(keys) = keys {
+        key_bar(f, rows[3], app.theme(), keys, app.screen != Screen::Onboard, Some(hits));
+    }
+    rows[1]
+}
+
+/// ` wrat  record │ history │ …            status `
+pub(crate) fn top_bar(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    hits: &mut Hits,
+    tabs: &[&str],
+    selected: usize,
+    status: Line,
+) {
+    let t = app.theme();
+    f.render_widget(Block::default().style(Style::default().bg(t.bar_bg)), area);
+    let status_w = (status.width() as u16 + 1).min(area.width.saturating_sub(8));
+    let cols = Layout::horizontal([Constraint::Length(6), Constraint::Fill(1), Constraint::Length(status_w)])
+        .split(area);
+    f.render_widget(
+        Paragraph::new(Span::styled(" wrat", t.text().add_modifier(Modifier::BOLD))),
+        cols[0],
+    );
+    let titles: Vec<Line> = tabs.iter().map(|s| Line::from(*s)).collect();
+    f.render_widget(
+        Tabs::new(titles)
+            .select(selected)
+            .style(t.muted())
+            .highlight_style(Style::default().fg(t.accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED))
+            .divider(Span::styled("│", Style::default().fg(t.border))),
+        cols[1],
+    );
+    // Same arithmetic as `Tabs`: a space each side and a divider between.
+    let mut x = cols[1].x;
+    for (i, title) in tabs.iter().enumerate() {
+        let w = title.chars().count() as u16 + 2;
+        let rect = Rect { x, y: area.y, width: w, height: 1 }.intersection(cols[1]);
+        if !rect.is_empty() && tabs.len() > 1 {
+            hits.push((rect, Hit::Tab(i)));
+        }
+        x += w + 1;
+    }
+    f.render_widget(Paragraph::new(status).alignment(Alignment::Right), cols[2]);
+}
+
+/// `key action  key action  …`, as many as fit; the rest are one `?` away.
+pub(crate) fn key_bar(f: &mut Frame, area: Rect, t: &Theme, keys: Keys, help: bool, mut hits: Option<&mut Hits>) {
+    use crossterm::event::KeyCode;
+    let mut spans = vec![Span::raw(" ")];
+    let mut x = area.x + 1;
+    let room = area.right().saturating_sub(10); // keep space for "? keys"
+    for (i, (key, action, hit)) in keys.iter().enumerate() {
+        let w = (key.chars().count() + 1 + action.chars().count()) as u16;
+        let gap = if i > 0 { 2 } else { 0 };
+        if x + gap + w > room {
+            break;
+        }
+        if gap > 0 {
+            spans.push(Span::raw("  "));
+            x += gap;
+        }
+        if let Some(hits) = hits.as_deref_mut() {
+            let code = match hit {
+                KeyHit::Code('\r') => Some(KeyCode::Enter),
+                KeyHit::Code(c) => Some(KeyCode::Char(*c)),
+                KeyHit::Tab => Some(KeyCode::Tab),
+                KeyHit::Esc => Some(KeyCode::Esc),
+                KeyHit::None => None,
+            };
+            if let Some(code) = code {
+                hits.push((Rect { x, y: area.y, width: w, height: 1 }, Hit::Key(code)));
+            }
+        }
+        x += w;
+        spans.push(Span::styled(*key, t.key()));
+        spans.push(Span::styled(format!(" {action}"), t.muted()));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    if help {
+        let hint = Line::from(vec![Span::styled("?", t.key()), Span::styled(" keys ", t.muted())]);
+        f.render_widget(Paragraph::new(hint).alignment(Alignment::Right), area);
+    }
+}
+
+/// A text-entry popup in the middle of `area`.
+pub(crate) fn draw_input(f: &mut Frame, area: Rect, t: &Theme, title: &str, shown: &str) {
+    f.render_widget(Clear, area);
+    let block = t.block(title, true).style(Style::default().bg(t.bg));
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(shown.to_string(), t.text()),
+            Span::styled("▏", Style::default().fg(t.accent)),
+        ]))
+        .block(block),
+        area,
+    );
+}
+
+pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let w = width.min(area.width);
+    let h = height.min(area.height);
+    Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    }
+}
+
+/// `label  value` pairs as a two-column table.
+pub(crate) fn facts<'a>(t: &Theme, rows: Vec<(&'a str, String)>, label_w: u16) -> Table<'a> {
+    let rows: Vec<Row> = rows
+        .into_iter()
+        .map(|(k, v)| Row::new(vec![Cell::from(Span::styled(k, t.muted())), Cell::from(Span::styled(v, t.text()))]))
+        .collect();
+    Table::new(rows, [Constraint::Length(label_w), Constraint::Fill(1)]).column_spacing(1)
+}
+
+fn mmss(secs: f32) -> String {
+    let s = secs.max(0.0) as u32;
+    format!("{:02}:{:02}", s / 60, s % 60)
+}
+
+/// Loudness as dBFS for the readouts.
+fn db(level: f32) -> String {
+    if level < 0.001 {
+        "-inf dB".into()
+    } else {
+        format!("{:.0} dB", 20.0 * level.log10())
+    }
+}
+
+fn short_model(app: &App) -> String {
+    let id = app.cfg.model_for(&app.cfg.engine);
+    id.rsplit('/').next().unwrap_or(&id).to_string()
+}
+
+fn source_name(app: &App) -> &'static str {
+    match app.source_label() {
+        "system" => "system audio",
+        "mic+sys" => "mic + system",
+        _ => "microphone",
+    }
+}
+
+// ── record ──────────────────────────────────────────────────────────────────
+
+pub(crate) fn record_keys(app: &App) -> Vec<(&'static str, &'static str, KeyHit)> {
+    let mut keys = if app.recording() {
+        vec![("enter", "transcribe", KeyHit::Code('\r'))]
+    } else {
+        vec![("r", "record", KeyHit::Code('r'))]
+    };
+    if app.two_panes() {
+        keys.push(("tab", "graph", KeyHit::Tab));
+    }
+    keys.extend([
+        ("v", "view", KeyHit::Code('v')),
+        ("t", "theme", KeyHit::Code('t')),
+        ("l", "look", KeyHit::Code('l')),
+        ("h", "history", KeyHit::Code('h')),
+        ("s", "settings", KeyHit::Code('s')),
+        ("q", "quit", KeyHit::Code('q')),
+    ]);
+    keys
+}
+
+fn record_status(app: &App) -> Line<'static> {
+    let t = app.theme();
+    let mut spans = Vec::new();
+    if app.recording() {
+        spans.push(Span::styled("● ", Style::default().fg(t.err)));
+        spans.push(Span::styled("REC", Style::default().fg(t.err).add_modifier(Modifier::BOLD)));
+        if app.cfg.look.clock != "off" {
+            spans.push(Span::styled(format!(" {}", mmss(app.rec_seconds)), t.text().add_modifier(Modifier::BOLD)));
+        }
+    } else {
+        spans.push(Span::styled("○ stopped", t.muted()));
+    }
+    spans.push(Span::styled(format!("  {} ", app.source_label()), t.muted()));
+    Line::from(spans)
+}
+
+fn draw_record(f: &mut Frame, app: &App, hits: &mut Hits) {
+    let message = record_message(app);
+    let keys = record_keys(app);
+    let body = chrome(f, app, hits, record_status(app), message, app.cfg.look.keys.then_some(&keys[..]));
+    draw_record_in(f, body, app, Some(hits));
+}
+
+/// A problem worth a line under the graph, if there is one.
+fn record_message(app: &App) -> Option<Line<'static>> {
+    let t = app.theme();
+    let (color, text) = if let Some(e) = app.capture_error.as_deref() {
+        (t.warn, e.to_string())
+    } else if let Some(why) = app.engine_missing.as_deref() {
+        (t.warn, format!("{} unavailable: {why} (s opens settings)", engine::label(&app.cfg.engine)))
+    } else if app.accessibility_hint {
+        (
+            t.warn,
+            "placing the window on the second display needs Accessibility for Terminal: System Settings > Privacy & Security > Accessibility"
+                .to_string(),
+        )
+    } else {
+        return None;
+    };
+    Some(Line::from(Span::styled(text, Style::default().fg(color))))
+}
+
+/// The record screen's body in any rectangle: the real one fills the window,
+/// the look screen draws the very same thing as its preview (and passes no
+/// hits, since a preview isn't clickable). Everything optional follows
+/// `cfg.look`.
+pub(crate) fn draw_record_in(f: &mut Frame, area: Rect, app: &App, hits: Option<&mut Hits>) {
+    let look = &app.cfg.look;
+    let wants_side = look.meter || look.info || look.clock == "big";
+    let side_w = match area.width {
+        w if w >= 100 => 32,
+        w if w >= 70 => 26,
+        _ => 0,
+    };
+    let (main, side) = if wants_side && side_w > 0 && area.height >= 8 {
+        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(side_w)]).split(area);
+        (cols[0], Some(cols[1]))
+    } else {
+        (area, None)
+    };
+    draw_graphs(f, main, app, side.is_none() && look.meter, hits);
+    if let Some(side) = side {
+        draw_sidebar(f, side, app);
+    }
+}
+
+/// One graph, or mic and system as two, each in its own panel.
+fn draw_graphs(f: &mut Frame, area: Rect, app: &App, inline_meter: bool, mut hits: Option<&mut Hits>) {
+    let t = app.theme();
+    let two = app.two_panes();
+    let panes: Vec<Rect> = if two {
+        let side = match app.cfg.look.split.as_str() {
+            "side" => true,
+            "stacked" => false,
+            _ => area.width >= 90 && area.width as f32 / area.height.max(1) as f32 > 2.6,
+        };
+        let layout = if side { Layout::horizontal([Constraint::Fill(1); 2]) } else { Layout::vertical([Constraint::Fill(1); 2]) };
+        layout.split(area).to_vec()
+    } else {
+        vec![area]
+    };
+    for (pane, rect) in panes.into_iter().enumerate() {
+        let label = if two {
+            app.pane_label(pane)
+        } else if app.track_labels().len() == 2 {
+            "mic + system"
+        } else {
+            match app.source_label() {
+                "system" => "system",
+                _ => "mic",
+            }
+        };
+        let tint = if label == "system" { t.system } else { t.accent };
+        let focused = two && app.pane == pane;
+        let title = format!("{label} · {}", app.viz_modes[pane].name());
+        let scene = &app.scenes[pane];
+        let mut block = t.block(&title, focused).title(
+            Line::from(Span::styled(format!(" {} ", db(scene.level)), t.muted())).right_aligned(),
+        );
+        if focused {
+            block = block.border_style(Style::default().fg(tint));
+        }
+        let inner = block.inner(rect);
+        f.render_widget(block, rect);
+        let graph = if inline_meter && inner.height > 4 {
+            let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).split(inner);
+            level_gauge(f, rows[1], t, "", scene.level);
+            rows[0]
+        } else {
+            inner
+        };
+        render_viz(f, graph, app, pane);
+        if let Some(hits) = hits.as_deref_mut() {
+            hits.push((rect, Hit::Viz(pane)));
+        }
+    }
 }
 
 fn render_viz(f: &mut Frame, area: Rect, app: &App, pane: usize) {
@@ -127,708 +431,467 @@ fn render_viz(f: &mut Frame, area: Rect, app: &App, pane: usize) {
         VizMode::Warp => viz::draw_warp(f, area, s, pal),
         VizMode::Scope => viz::draw_scope(f, area, s, pal, false),
     }
+    app.theme().clear_floor(f.buffer_mut(), area);
 }
 
-// ── record ──────────────────────────────────────────────────────────────────
-
-fn draw_record(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let area = f.area();
-    draw_record_in(f, area, app, Some(hits));
-}
-
-/// The record screen, in any rectangle: the real one fills the window, the look
-/// screen draws the very same thing as its preview (and passes no hits, since a
-/// preview isn't clickable). Everything optional follows `cfg.look`.
-pub(crate) fn draw_record_in(f: &mut Frame, area: Rect, app: &App, mut hits: Option<&mut Hits>) {
-    let look = &app.cfg.look;
-    let banner =
-        app.engine_missing.is_some() || app.capture_error.is_some() || app.accessibility_hint;
-    let two = app.two_panes();
-    // The pixel clock wants three rows; a small area keeps one line so the
-    // visualizer isn't squeezed out.
-    let header_rows = match (look.clock.as_str(), look.info) {
-        ("big", _) if area.height >= 16 && area.width >= 40 => pixel::BIG_H,
-        ("off", false) => 0,
-        _ => 1,
-    };
-    let keybar = look.keys && (hits.is_some() || area.height >= 10);
-    let chunks = Layout::vertical([
-        Constraint::Length(header_rows),
-        Constraint::Length(banner as u16),
-        Constraint::Length((look.meter && !two) as u16),
-        Constraint::Min(3),
-        Constraint::Length(keybar as u16),
-    ])
-    .split(area);
-
-    draw_header(f, chunks[0], app);
-
-    if banner {
-        let msg = if let Some(e) = app.capture_error.as_deref() {
-            format!("⚠ {e}")
-        } else if app.engine_missing.is_some() {
-            format!(
-                "⚠ {} unavailable, {} · press s",
-                engine::label(&app.cfg.engine),
-                app.engine_missing.as_deref().unwrap_or("")
-            )
-        } else {
-            "⚠ second-display position needs one grant: System Settings → Privacy & Security → Accessibility → enable Terminal".to_string()
-        };
-        f.render_widget(
-            Paragraph::new(msg).style(Style::default().fg(theme::WARN)),
-            chunks[1],
-        );
-    }
-
-    if two {
-        draw_two_panes(f, chunks[3], app, hits.as_deref_mut());
-    } else {
-        if look.meter {
-            draw_meter(f, chunks[2], app.scenes[0].level, app.scenes[0].peak_hold);
-        }
-        render_viz(f, chunks[3], app, 0);
-        if let Some(hits) = hits.as_deref_mut() {
-            hits.push((chunks[3], Hit::Viz(0)));
-        }
-    }
-
-    if keybar {
-        let keys: &[(&str, &str, KeyHit)] = if app.capture.is_some() && two {
-            &[
-                ("enter", "transcribe", KeyHit::Code('\r')),
-                ("tab", "pick graph", KeyHit::Tab),
-                ("v", "its view", KeyHit::Code('v')),
-                ("l", "look", KeyHit::Code('l')),
-                ("h", "history", KeyHit::Code('h')),
-                ("s", "settings", KeyHit::Code('s')),
-                ("q", "quit", KeyHit::Code('q')),
-            ]
-        } else if app.capture.is_some() {
-            &[
-                ("enter", "transcribe", KeyHit::Code('\r')),
-                ("v", "view", KeyHit::Code('v')),
-                ("l", "look", KeyHit::Code('l')),
-                ("h", "history", KeyHit::Code('h')),
-                ("s", "settings", KeyHit::Code('s')),
-                ("q", "quit", KeyHit::Code('q')),
-            ]
-        } else {
-            &[
-                ("r", "retry", KeyHit::Code('r')),
-                ("l", "look", KeyHit::Code('l')),
-                ("h", "history", KeyHit::Code('h')),
-                ("s", "settings", KeyHit::Code('s')),
-                ("q", "quit", KeyHit::Code('q')),
-            ]
-        };
-        draw_keybar(f, chunks[4], keys, hits);
-    }
-}
-
-/// Mic and system as two labelled graphs, each with its own level strip and
-/// its own view. The focused one (tab, or a click) is what `v` changes.
-fn draw_two_panes(f: &mut Frame, area: Rect, app: &App, mut hits: Option<&mut Hits>) {
-    let side = match app.cfg.look.split.as_str() {
-        "side" => true,
-        "stacked" => false,
-        _ => area.width >= 90 && area.width as f32 / area.height.max(1) as f32 > 2.2,
-    };
-    let split = if side {
-        Layout::horizontal([Constraint::Fill(1), Constraint::Fill(1)]).split(area)
-    } else {
-        Layout::vertical([Constraint::Fill(1), Constraint::Fill(1)]).split(area)
-    };
-    for pane in 0..2 {
-        let rect = split[pane];
-        let label = app.pane_label(pane);
-        let tint = if label == "system" { theme::SYSTEM } else { theme::ACCENT };
-        let focused = app.pane == pane;
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_set(pixel::FRAME)
-            .border_style(Style::default().fg(if focused { tint } else { theme::PANEL }))
-            .title(pixel::chip(
-                &format!("{label} · {}", app.viz_modes[pane].name()),
-                tint,
-            ));
-        let inner = block.inner(rect);
-        f.render_widget(block, rect);
-        let scene = &app.scenes[pane];
-        let viz_area = if app.cfg.look.meter && inner.height > 3 {
-            let rows = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).split(inner);
-            draw_meter(f, rows[0], scene.level, scene.peak_hold);
-            rows[1]
-        } else {
-            inner
-        };
-        render_viz(f, viz_area, app, pane);
-        if let Some(hits) = hits.as_deref_mut() {
-            hits.push((rect, Hit::Viz(pane)));
-        }
-    }
-}
-
-fn draw_header(f: &mut Frame, area: Rect, app: &App) {
-    if area.height == 0 {
-        return;
-    }
-    let look = &app.cfg.look;
-    let secs = app.rec_seconds as u32;
-    let blink = app.rec_seconds.fract() < 0.5;
-    let (rec_color, label) = if app.capture.is_some() {
-        (if blink { theme::REC_RED } else { theme::DIM }, "REC")
-    } else {
-        (theme::DIM, "OFF")
-    };
-    let source = Span::styled(
-        format!(" {}", app.source_label()),
-        Style::default().fg(if app.source_label() == "mic" {
-            theme::DIM
-        } else {
-            theme::WARN
-        }),
+/// `label ━━━━━━━━━──── -12 dB`
+pub(crate) fn level_gauge(f: &mut Frame, area: Rect, t: &Theme, label: &str, level: f32) {
+    let level = level.clamp(0.0, 1.0);
+    let readout = format!("{label}{:>7}", db(level));
+    f.render_widget(
+        LineGauge::default()
+            .ratio(level as f64)
+            .label(Span::styled(readout, t.muted()))
+            .line_set(symbols::line::THICK)
+            .filled_style(Style::default().fg(theme::level_color(t, level)))
+            .unfilled_style(Style::default().fg(t.border)),
+        area,
     );
-    let device = app
-        .capture
-        .as_ref()
-        .map(|c| c.device_name.clone())
-        .unwrap_or_else(|| "no input".into());
-    let mut engine_spans = engine_sprite(&app.cfg.engine);
-    engine_spans.push(Span::styled(
-        format!(
-            " {} · {}",
-            engine::label(&app.cfg.engine),
-            short_model(app)
-        ),
-        Style::default().fg(theme::ACCENT),
-    ));
-    engine_spans.push(Span::raw(" "));
+}
 
-    if area.height < pixel::BIG_H {
-        if look.clock != "off" {
-            let left = Line::from(vec![
-                Span::styled(" ● ", Style::default().fg(rec_color)),
-                Span::styled(
-                    format!("{label} {:02}:{:02}", secs / 60, secs % 60),
-                    Style::default().fg(theme::TEXT).add_modifier(Modifier::BOLD),
-                ),
-                source,
-            ]);
-            f.render_widget(Paragraph::new(left), area);
-        }
-        if look.info {
-            let mut spans = vec![
-                Span::styled(device, Style::default().fg(theme::DIM)),
-                Span::raw("  "),
-            ];
-            spans.extend(engine_spans);
-            f.render_widget(
-                Paragraph::new(Line::from(spans)).alignment(Alignment::Right),
-                area,
-            );
-        }
-        return;
+/// Time, level, loudness history, spectrum and the take's facts.
+fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
+    let t = app.theme();
+    let look = &app.cfg.look;
+    let tracks = if app.two_panes() { 2 } else { 1 };
+    let info_rows = 5u16;
+    let mut parts: Vec<(Constraint, &str)> = Vec::new();
+    if look.clock == "big" {
+        parts.push((Constraint::Length(pixel::BIG_H + 2), "time"));
     }
-
-    // Pixel header: the clock in the pixel font on the left, the three facts
-    // (what, with what, how it looks) stacked on the right.
-    let clock = format!("{label} {:02}:{:02}", secs / 60, secs % 60);
-    pixel::draw_big(f.buffer_mut(), area.x + 1, area.y, &clock, |i| {
-        if i < label.len() {
-            rec_color
-        } else {
-            theme::TEXT
+    if look.meter {
+        parts.push((Constraint::Length(tracks + 2), "level"));
+        parts.push((Constraint::Min(4), "loudness"));
+        // The spectrum gets a panel when the window is tall enough for both.
+        let used: u16 = (pixel::BIG_H + 2) * (look.clock == "big") as u16 + tracks + 2 + (info_rows + 2) * look.info as u16;
+        if area.height >= used + 14 {
+            parts.push((Constraint::Length(8), "spectrum"));
         }
-    });
-    if !look.info {
-        return;
     }
-    let views = if app.two_panes() {
-        format!("{} + {}", app.viz_modes[0].name(), app.viz_modes[1].name())
-    } else {
-        app.viz_modes[0].name().to_string()
-    };
-    let facts = vec![
-        Line::from(vec![
-            Span::styled(
-                format!("{} ", app.source_label()),
-                Style::default().fg(if app.source_label() == "mic" {
-                    theme::DIM
+    if look.info {
+        parts.push((Constraint::Length(info_rows + 2), "take"));
+    }
+    if !look.meter {
+        // Nothing stretches: keep the panels at the top, not floating apart.
+        parts.push((Constraint::Fill(1), ""));
+    }
+    let rects = Layout::vertical(parts.iter().map(|(c, _)| *c)).split(area);
+    for ((_, what), rect) in parts.iter().zip(rects.iter()) {
+        let rect = *rect;
+        match *what {
+            "time" => {
+                let block = t.block("time", false);
+                let inner = block.inner(rect);
+                f.render_widget(block, rect);
+                let clock = mmss(app.rec_seconds);
+                let x = inner.x + inner.width.saturating_sub(pixel::big_width(&clock)) / 2;
+                let color = if app.recording() { t.fg } else { t.dim };
+                pixel::draw_big(f.buffer_mut(), x, inner.y, &clock, |_| color);
+                // Kept inside the panel when it is narrower than the digits.
+                let _ = inner;
+            }
+            "level" => {
+                let block = t.block("level", false);
+                let inner = block.inner(rect);
+                f.render_widget(block, rect);
+                for pane in 0..tracks.min(inner.height) {
+                    let label = if tracks == 2 { format!("{:<4}", short_label(app.pane_label(pane as usize))) } else { String::new() };
+                    let row = Rect { y: inner.y + pane, height: 1, ..inner };
+                    level_gauge(f, row, t, &label, app.scenes[pane as usize].level);
+                }
+            }
+            "loudness" => {
+                let block = t.block("loudness", false)
+                    .title(Line::from(Span::styled(" 8 s ", t.muted())).right_aligned());
+                let inner = block.inner(rect);
+                f.render_widget(block, rect);
+                let rows: Vec<Rect> = if tracks == 2 {
+                    Layout::vertical([Constraint::Fill(1); 2]).split(inner).to_vec()
                 } else {
-                    theme::WARN
-                }),
-            ),
-            Span::styled(device, Style::default().fg(theme::DIM)),
-            Span::raw(" "),
-        ]),
-        Line::from(engine_spans),
-        Line::from(Span::styled(
-            format!("{views} · {} ", app.palette().name),
-            Style::default().fg(theme::DIM),
-        )),
-    ];
-    let clock_end = pixel::big_width(&clock) + 3;
-    let facts_area = Rect {
-        x: area.x + clock_end.min(area.width),
-        width: area.width.saturating_sub(clock_end),
-        ..area
-    };
-    f.render_widget(Paragraph::new(facts).alignment(Alignment::Right), facts_area);
-}
-
-/// Rows a screen title gets: the pixel font when the window has room.
-pub(crate) fn title_rows(area: Rect) -> u16 {
-    if area.height >= 22 && area.width >= 50 {
-        pixel::BIG_H + 1
-    } else {
-        1
-    }
-}
-
-/// Screen heading. In the pixel font, with the palette running across it,
-/// when `area` is tall enough; plain bold text otherwise.
-pub(crate) fn draw_title(f: &mut Frame, area: Rect, app: &App, text: &str, aside: &str) {
-    if area.height < pixel::BIG_H {
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!(" {text}"),
-                    Style::default()
-                        .fg(theme::ACCENT)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(format!("   {aside}"), Style::default().fg(theme::DIM)),
-            ])),
-            area,
-        );
-        return;
-    }
-    let pal = app.palette();
-    let n = text.chars().count().max(1) as f32;
-    pixel::draw_big(f.buffer_mut(), area.x + 1, area.y, text, |i| {
-        pal.heat(0.6 + 0.38 * i as f32 / n)
-    });
-    let x = area.x + 1 + pixel::big_width(text) + 3;
-    if x < area.right() && !aside.is_empty() {
-        f.render_widget(
-            Paragraph::new(Span::styled(aside.to_string(), Style::default().fg(theme::DIM))),
-            Rect {
-                x,
-                y: area.y + 1,
-                width: area.right() - x,
-                height: 1,
-            },
-        );
-    }
-}
-
-fn short_model(app: &App) -> String {
-    let id = app.cfg.model_for(&app.cfg.engine);
-    id.rsplit('/').next().unwrap_or(&id).to_string()
-}
-
-pub(crate) fn draw_meter(f: &mut Frame, area: Rect, level: f32, peak_hold: f32) {
-    let width = area.width as usize;
-    if width == 0 {
-        return;
-    }
-    let filled = ((level.clamp(0.0, 1.0) * width as f32) as usize).min(width);
-    let peak_cell = ((peak_hold.clamp(0.0, 1.0) * width as f32) as usize).min(width - 1);
-    let mut spans: Vec<Span> = Vec::with_capacity(width);
-    for x in 0..width {
-        let t = x as f32 / width as f32;
-        if x == peak_cell && peak_hold > 0.01 {
-            spans.push(Span::styled("▌", Style::default().fg(theme::meter(t))));
-        } else if x < filled {
-            spans.push(Span::styled("█", Style::default().fg(theme::meter(t))));
-        } else {
-            spans.push(Span::styled("·", Style::default().fg(theme::PANEL)));
+                    vec![inner]
+                };
+                for (pane, row) in rows.into_iter().enumerate() {
+                    let tint = if pane == 1 { t.system } else { t.accent };
+                    let trace = &app.levels[pane];
+                    let n = (row.width as usize).min(trace.len());
+                    let data: Vec<SparklineBar> = trace
+                        .iter()
+                        .skip(trace.len() - n)
+                        .map(|v| SparklineBar::from((v.clamp(0.0, 1.0).sqrt() * 100.0) as u64))
+                        .collect();
+                    f.render_widget(Sparkline::default().data(data).max(100).style(Style::default().fg(tint)), row);
+                }
+            }
+            "spectrum" => {
+                let block = t.block("spectrum", false)
+                    .title(Line::from(Span::styled(" 40 Hz–12 kHz ", t.muted())).right_aligned());
+                let inner = block.inner(rect);
+                f.render_widget(block, rect);
+                let scene = &app.scenes[app.pane.min(1)];
+                let n = inner.width.div_ceil(2).max(1) as usize;
+                let bands = &scene.bands;
+                let bars: Vec<Bar> = (0..n)
+                    .map(|i| {
+                        let lo = i * bands.len() / n;
+                        let hi = ((i + 1) * bands.len() / n).max(lo + 1);
+                        let v = bands[lo..hi.min(bands.len())].iter().copied().fold(0.0f32, f32::max);
+                        Bar::default()
+                            .value((v.clamp(0.0, 1.0) * 100.0) as u64)
+                            .text_value(String::new())
+                            .style(Style::default().fg(app.palette().heat(0.45 + 0.5 * i as f32 / n as f32)))
+                    })
+                    .collect();
+                f.render_widget(
+                    BarChart::default().data(BarGroup::default().bars(&bars)).bar_width(1).bar_gap(1).max(100),
+                    inner,
+                );
+            }
+            "take" => {
+                let block = t.block("take", false);
+                let inner = block.inner(rect);
+                f.render_widget(block, rect);
+                let input = app.input_name().unwrap_or("none").to_string();
+                let rows = vec![
+                    ("source", source_name(app).to_string()),
+                    ("input", input),
+                    ("engine", engine::label(&app.cfg.engine).to_string()),
+                    ("model", short_model(app)),
+                    ("language", app.cfg.language_label().to_string()),
+                ];
+                f.render_widget(facts(t, rows, 8), inner);
+            }
+            _ => {}
         }
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn short_label(label: &str) -> &str {
+    match label {
+        "system" => "sys",
+        other => other,
+    }
 }
 
 // ── transcribing ────────────────────────────────────────────────────────────
 
-fn draw_transcribing(f: &mut Frame, app: &App) {
-    let area = f.area();
-    f.render_widget(
-        SpectrogramWidget {
-            spectro: &app.scenes[0].spectro,
-            palette: app.palette(),
-            dim: true,
-        },
-        area,
-    );
-
-    let elapsed = app
-        .transcribe_started
-        .map(|t| t.elapsed().as_secs_f32())
-        .unwrap_or(0.0);
-    let frame_idx = (elapsed * 12.0) as usize % theme::SPINNER.len();
-
-    let box_area = centered(area, 44, 5);
-    f.render_widget(Clear, box_area);
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(pixel::FRAME)
-        .border_style(Style::default().fg(theme::ACCENT));
-    let title = match &app.current_file {
-        Some((name, i, total)) if *total > 1 => format!(" {name} ({i}/{total})…"),
-        Some((name, ..)) => format!(" {name}…"),
-        None if app.job_stage.load(std::sync::atomic::Ordering::Relaxed) == crate::app::STAGE_POLISHING => {
-            " cleaning it up…".to_string()
-        }
-        None => " transcribing…".to_string(),
+fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
+    let t = app.theme();
+    let elapsed = app.transcribe_started.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.0);
+    let spin = theme::SPINNER[(elapsed * 12.0) as usize % theme::SPINNER.len()];
+    let polishing = app.job_stage.load(std::sync::atomic::Ordering::Relaxed) == crate::app::STAGE_POLISHING;
+    let doing = if app.current_file.is_some() {
+        "transcribing file"
+    } else if polishing {
+        "cleaning up"
+    } else {
+        "transcribing"
     };
-    let lines = vec![
-        Line::from(vec![
-            Span::styled(theme::SPINNER[frame_idx], Style::default().fg(theme::ACCENT)),
-            Span::styled(
-                title,
-                Style::default()
-                    .fg(theme::TEXT)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
-        Line::from(Span::styled(
-            format!(
-                "{} · {} · {:.1}s",
-                engine::label(&app.cfg.engine),
-                short_model(app),
-                elapsed
-            ),
-            Style::default().fg(theme::DIM),
-        )),
-        Line::from(Span::styled("q cancel", Style::default().fg(theme::DIM))),
-    ];
-    f.render_widget(
-        Paragraph::new(lines)
-            .alignment(Alignment::Center)
-            .block(block),
-        box_area,
-    );
+    let status = Line::from(vec![
+        Span::styled(format!("{spin} "), Style::default().fg(t.accent)),
+        Span::styled(doing, t.text().add_modifier(Modifier::BOLD)),
+        Span::styled(format!(" {elapsed:.1}s "), t.muted()),
+    ]);
+    let keys = [("q", "cancel", KeyHit::Code('q'))];
+    let body = chrome(f, app, hits, status, None, Some(&keys));
+    let (main, side) = if body.width >= 70 {
+        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(if body.width >= 100 { 32 } else { 26 })]).split(body);
+        (cols[0], Some(cols[1]))
+    } else {
+        (body, None)
+    };
+    let title = match &app.current_file {
+        Some((name, ..)) => name.clone(),
+        None => format!("take · {}", mmss(app.rec_seconds)),
+    };
+    let block = t.block(&title, false)
+        .title(Line::from(Span::styled(format!(" {doing} "), Style::default().fg(t.accent))).right_aligned());
+    let inner = block.inner(main);
+    f.render_widget(block, main);
+    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: app.palette(), dim: true }, inner);
+    t.clear_floor(f.buffer_mut(), inner);
+
+    if let Some(side) = side {
+        let block = t.block("job", true);
+        let inner = block.inner(side);
+        f.render_widget(block, side);
+        let mut rows = Vec::new();
+        if let Some((name, i, total)) = &app.current_file {
+            rows.push(("file", name.clone()));
+            if *total > 1 {
+                rows.push(("queue", format!("{i} of {total}")));
+            }
+        } else {
+            rows.push(("length", mmss(app.rec_seconds)));
+        }
+        rows.push(("engine", engine::label(&app.cfg.engine).to_string()));
+        rows.push(("model", short_model(app)));
+        rows.push(("elapsed", format!("{elapsed:.1} s")));
+        let n = rows.len() as u16;
+        let parts = Layout::vertical([Constraint::Length(n), Constraint::Length(1), Constraint::Min(0)]).split(inner);
+        f.render_widget(facts(t, rows, 8), parts[0]);
+        let step = |done: bool, now: bool, label: &str| {
+            let (mark, style) = if done {
+                ("✓", Style::default().fg(t.ok))
+            } else if now {
+                (spin, Style::default().fg(t.accent))
+            } else {
+                ("·", t.muted())
+            };
+            Line::from(vec![Span::styled(format!("{mark} "), style), Span::styled(label.to_string(), if now { t.text() } else { t.muted() })])
+        };
+        let steps = vec![
+            step(true, false, "recorded"),
+            step(polishing, !polishing, "transcribe"),
+            step(false, polishing, "clean up"),
+            step(false, false, "copy"),
+        ];
+        f.render_widget(Paragraph::new(steps), parts[2]);
+    }
 }
 
 // ── result ──────────────────────────────────────────────────────────────────
 
-fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let area = f.area();
-    let chunks = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(3),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .split(area);
-
-    let headline = if let Some(err) = &app.error {
-        Line::from(vec![
-            Span::styled(" ✗ ", Style::default().fg(theme::REC_RED)),
-            Span::styled(
-                err.clone(),
-                Style::default()
-                    .fg(theme::REC_RED)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ])
-    } else {
-        let flash = copied_flash(app.copied_at);
-        Line::from(vec![
-            Span::styled(" ✓ ", Style::default().fg(theme::OK_GREEN)),
-            Span::styled(
-                "copied to clipboard",
-                Style::default().fg(flash).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                app.soft_warning
-                    .as_deref()
-                    .map(|w| format!("   ⚠ {w}"))
-                    .unwrap_or_default(),
-                Style::default().fg(theme::WARN),
-            ),
-        ])
-    };
-    f.render_widget(Paragraph::new(headline), chunks[0]);
-
-    let body = app
-        .transcript
-        .clone()
-        .unwrap_or_else(|| "(no transcript)".into());
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(pixel::FRAME)
-        .border_style(Style::default().fg(if app.error.is_some() {
-            theme::REC_RED
-        } else {
-            theme::PANEL
-        }))
-        .title(pixel::chip("transcript", theme::PANEL));
-    f.render_widget(
-        Paragraph::new(body)
-            .wrap(Wrap { trim: false })
-            .style(Style::default().fg(theme::TEXT))
-            .block(block),
-        chunks[1],
-    );
-
-    let mut stats = format!(
-        " {} · {} · {}s recorded",
-        engine::label(&app.cfg.engine),
-        short_model(app),
-        app.rec_seconds as u32,
-    );
+fn take_facts(app: &App) -> Vec<(&'static str, String)> {
+    let mut rows = vec![("length", mmss(app.rec_seconds))];
+    if let Some(text) = &app.transcript {
+        let words = text.split_whitespace().count();
+        rows.push(("words", words.to_string()));
+        if app.rec_seconds > 1.0 {
+            rows.push(("pace", format!("{:.0} wpm", words as f32 * 60.0 / app.rec_seconds)));
+        }
+    }
+    rows.push(("engine", engine::label(&app.cfg.engine).to_string()));
+    rows.push(("model", short_model(app)));
     if let Some(took) = app.transcribe_took {
-        stats.push_str(&format!(" · transcribed in {:.1}s", took.as_secs_f32()));
+        rows.push(("took", format!("{:.1} s", took.as_secs_f32())));
     }
-    if let (Some(text), true) = (&app.transcript, app.rec_seconds > 1.0) {
-        let words = text.split_whitespace().count() as f32;
-        stats.push_str(&format!(" · {:.0} wpm", words * 60.0 / app.rec_seconds));
-    }
-    if app.raw_transcript.is_some() {
-        stats.push_str(" · cleaned up, u shows the original");
-    }
-    f.render_widget(
-        Paragraph::new(stats).style(Style::default().fg(theme::DIM)),
-        chunks[2],
-    );
-
-    draw_keybar(
-        f,
-        chunks[3],
-        &[
-            ("enter", "quit", KeyHit::Code('\r')),
-            ("r", "record again", KeyHit::Code('r')),
-            ("c", "copy", KeyHit::Code('c')),
-            ("h", "history", KeyHit::Code('h')),
-            ("s", "settings", KeyHit::Code('s')),
-        ],
-        Some(hits),
-    );
+    rows.push(("clean-up", if app.raw_transcript.is_some() { "on".into() } else { "off".into() }));
+    rows
 }
 
-// ── tucked (post-transcription idle badge) ──────────────────────────────────
-
-/// The compact resting state: the transcript is copied and waiting. One tap of
-/// the hotkey (or enter) and it wakes into a fresh recording. The terminal
-/// window is never resized, only its contents get quiet, where the window sits
-/// and how big it is stays the user's call.
-fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let full = f.area();
-    // Sit the badge in the middle of whatever window the user has, with the
-    // pixel "copied" on top when there's room for it.
-    let big = full.height >= 9 && full.width >= pixel::big_width("copied") + 4;
-    let block_h = if big { pixel::BIG_H + 1 + 3 } else { 3 };
-    let top = full.y + full.height.saturating_sub(block_h) / 2;
-    if big {
-        let w = pixel::big_width("copied");
-        let breathe = ((anim_t() * 1.6).sin() * 0.5 + 0.5) * 0.35;
-        pixel::draw_big(
-            f.buffer_mut(),
-            full.x + (full.width - w) / 2,
-            top,
-            "copied",
-            |_| mix(theme::OK_GREEN, theme::TEXT, breathe),
-        );
-    }
-    let area = Rect {
-        y: if big { top + pixel::BIG_H + 1 } else { top },
-        height: 3.min(full.height),
-        ..full
+fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
+    let t = app.theme();
+    let status = if app.error.is_some() {
+        Line::from(Span::styled("✗ failed ", Style::default().fg(t.err).add_modifier(Modifier::BOLD)))
+    } else {
+        Line::from(Span::styled("✓ copied ", Style::default().fg(t.ok).add_modifier(Modifier::BOLD)))
     };
-    let pal = app.palette();
-    // Gentle breathing dot so it reads as "alive, idle" at a glance.
-    let pulse = ((anim_t() * 1.6).sin() * 0.5 + 0.5) * 0.5 + 0.5;
-
-    let words = app
-        .transcript
-        .as_ref()
-        .map(|t| t.split_whitespace().count())
-        .unwrap_or(0);
-
-    let lines = vec![
-        Line::from(vec![
-            Span::styled("● ", Style::default().fg(mix(theme::PANEL, pal.hot(), pulse))),
-            // The pixel heading already says "copied" when it fits.
-            Span::styled(
-                if big { "in your clipboard" } else { "copied" },
-                Style::default()
-                    .fg(theme::OK_GREEN)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("  {words} words"),
-                Style::default().fg(theme::DIM),
-            ),
-        ]),
-        Line::from(Span::styled(
-            "tap hotkey to record again",
-            Style::default().fg(theme::DIM),
-        )),
-        Line::from(vec![
-            Span::styled("h", Style::default().fg(theme::ACCENT)),
-            Span::styled(" history   ", Style::default().fg(theme::DIM)),
-            Span::styled("s", Style::default().fg(theme::ACCENT)),
-            Span::styled(" settings   ", Style::default().fg(theme::DIM)),
-            Span::styled("q", Style::default().fg(theme::ACCENT)),
-            Span::styled(" quit", Style::default().fg(theme::DIM)),
-        ]),
+    let message = app
+        .soft_warning
+        .as_deref()
+        .map(|w| Line::from(Span::styled(w.to_string(), Style::default().fg(t.warn))));
+    let mut keys = vec![
+        ("enter", "quit", KeyHit::Code('\r')),
+        ("r", "record again", KeyHit::Code('r')),
+        ("c", "copy", KeyHit::Code('c')),
     ];
-    f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), area);
-    // Clicking anywhere in the window starts a new recording.
-    hits.push((full, Hit::Key(crossterm::event::KeyCode::Enter)));
+    if app.raw_transcript.is_some() {
+        keys.push(("u", "original", KeyHit::Code('u')));
+    }
+    keys.extend([("h", "history", KeyHit::Code('h')), ("s", "settings", KeyHit::Code('s'))]);
+    let body = chrome(f, app, hits, status, message, Some(&keys));
+    draw_transcript(f, body, app, false);
+}
+
+/// The transcript (or the error) with the take's facts beside it.
+fn draw_transcript(f: &mut Frame, area: Rect, app: &App, resting: bool) {
+    let t = app.theme();
+    let (main, side) = if area.width >= 70 && app.error.is_none() {
+        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(if area.width >= 100 { 32 } else { 26 })]).split(area);
+        (cols[0], Some(cols[1]))
+    } else {
+        (area, None)
+    };
+    let (title, tag, edge) = match &app.error {
+        Some(_) => ("error", Span::styled(" not copied ", Style::default().fg(t.err)), Some(t.err)),
+        None if resting => ("last take", Span::styled(" in the clipboard ", t.muted()), None),
+        None => ("transcript", Span::styled(" copied to clipboard ", Style::default().fg(t.ok)), None),
+    };
+    let mut block = t.block(title, false).title(Line::from(tag).right_aligned());
+    if let Some(edge) = edge {
+        block = block.border_style(Style::default().fg(edge));
+    }
+    if side.is_none() && app.error.is_none() {
+        let words = app.transcript.as_ref().map(|s| s.split_whitespace().count()).unwrap_or(0);
+        block = block.title_bottom(Line::from(Span::styled(
+            format!(" {} · {words} words · {} ", mmss(app.rec_seconds), engine::label(&app.cfg.engine)),
+            t.muted(),
+        )));
+    }
+    let body = match (&app.error, &app.transcript) {
+        (Some(e), _) => Paragraph::new(e.clone()).style(Style::default().fg(t.err)),
+        (None, Some(text)) => Paragraph::new(text.clone()).style(if resting { t.muted() } else { t.text() }),
+        (None, None) => Paragraph::new("no transcript").style(t.muted()),
+    };
+    f.render_widget(body.wrap(Wrap { trim: false }).block(block.padding(ratatui::widgets::Padding::horizontal(1))), main);
+    if let Some(side) = side {
+        let block = t.block("take", false);
+        let inner = block.inner(side);
+        f.render_widget(block, side);
+        f.render_widget(facts(t, take_facts(app), 8), inner);
+    }
+}
+
+// ── tucked (post-transcription rest) ────────────────────────────────────────
+
+/// The resting state: the transcript is copied and waiting. One tap of the
+/// hotkey (or enter) and it wakes into a fresh recording. The terminal window
+/// is never resized, only its contents get quiet.
+fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
+    let t = app.theme();
+    // Clicking anywhere in the window starts a new recording (the tabs and
+    // keys, registered later, still win where they are).
+    hits.push((f.area(), Hit::Key(crossterm::event::KeyCode::Enter)));
+    let status = Line::from(vec![
+        Span::styled("✓ copied", Style::default().fg(t.ok)),
+        Span::styled("  idle ", t.muted()),
+    ]);
+    let message = Line::from(Span::styled("enter or the hotkey starts the next take", t.muted()));
+    let keys = [
+        ("enter", "record", KeyHit::Code('\r')),
+        ("h", "history", KeyHit::Code('h')),
+        ("s", "settings", KeyHit::Code('s')),
+        ("q", "quit", KeyHit::Code('q')),
+    ];
+    let body = chrome(f, app, hits, status, Some(message), Some(&keys));
+    draw_transcript(f, body, app, true);
 }
 
 // ── history ─────────────────────────────────────────────────────────────────
 
 fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let area = f.area();
-    let chunks = Layout::vertical([
-        Constraint::Length(title_rows(area)),
-        Constraint::Min(4),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .split(area);
-
-    let count = app.history.len();
-    draw_title(
-        f,
-        chunks[0],
-        app,
-        "history",
-        &format!("{count} transcript{}", if count == 1 { "" } else { "s" }),
-    );
-
-    if app.history.is_empty() {
-        f.render_widget(
-            Paragraph::new(vec![
-                Line::from(""),
-                Line::from(Span::styled(
-                    "nothing here yet, your transcripts will show up as you dictate",
-                    Style::default().fg(theme::DIM),
-                )),
-                Line::from(""),
-                Line::from(Span::styled(
-                    format!("saved recordings live in {}", history::recordings_dir().display()),
-                    Style::default().fg(theme::DIM),
-                )),
-            ])
-            .alignment(Alignment::Center),
-            chunks[1],
-        );
+    let t = app.theme();
+    let total = app.history.len();
+    let status = Line::from(Span::styled(format!("{total} transcript{} ", if total == 1 { "" } else { "s" }), t.muted()));
+    let copied = app.copied_at.map(|c| c.elapsed().as_secs_f32() < 2.0).unwrap_or(false);
+    let message = copied.then(|| Line::from(Span::styled("copied to clipboard", Style::default().fg(t.ok))));
+    let keys: Keys = if app.history_searching {
+        &[("enter", "done", KeyHit::None), ("esc", "clear", KeyHit::None)]
     } else {
-        let cols =
-            Layout::horizontal([Constraint::Percentage(42), Constraint::Percentage(58)])
-                .split(chunks[1]);
+        &[
+            ("/", "search", KeyHit::Code('/')),
+            ("↑↓", "browse", KeyHit::None),
+            ("enter", "copy", KeyHit::Code('\r')),
+            ("o", "open audio", KeyHit::Code('o')),
+            ("d", "delete", KeyHit::Code('d')),
+            ("esc", "back", KeyHit::Esc),
+        ]
+    };
+    let body = chrome(f, app, hits, status, message, Some(keys));
+    let rows = Layout::vertical([Constraint::Length(3), Constraint::Min(4)]).split(body);
 
-        // Left: scrollable list of titles, each with a relative timestamp.
-        let list_block = Block::default()
-            .borders(Borders::ALL)
-            .border_set(pixel::FRAME)
-            .border_style(Style::default().fg(theme::ACCENT))
-            .title(pixel::chip("transcripts", theme::ACCENT));
-        let inner = list_block.inner(cols[0]);
-        f.render_widget(list_block, cols[0]);
-
-        let height = inner.height as usize;
-        let sel = app.history_sel.min(app.history.len().saturating_sub(1));
-        let scroll = if sel < height { 0 } else { sel + 1 - height };
-        let pulse = app.pulse_level();
-        let mut lines: Vec<Line> = Vec::new();
-        for (i, entry) in app.history.iter().enumerate().skip(scroll).take(height) {
-            let selected = i == sel;
-            let title = entry.title();
-            let width = inner.width.saturating_sub(4) as usize;
-            let shown: String = if title.chars().count() > width {
-                format!("{}…", title.chars().take(width.saturating_sub(1)).collect::<String>())
-            } else {
-                title
-            };
-            let style = if selected {
-                Style::default()
-                    .bg(mix(theme::PANEL, app.palette().hot(), pulse * 0.55))
-                    .fg(if pulse > 0.5 {
-                        Color::Rgb(0x10, 0x10, 0x18)
-                    } else {
-                        theme::TEXT
-                    })
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(theme::TEXT)
-            };
-            let marker = if selected {
-                Span::styled("▸ ", Style::default().fg(app.palette().hot()))
-            } else {
-                Span::raw("  ")
-            };
-            lines.push(Line::from(vec![marker, Span::raw(shown)]).style(style));
-            hits.push((
-                Rect {
-                    x: inner.x,
-                    y: inner.y + (i - scroll) as u16,
-                    width: inner.width,
-                    height: 1,
-                },
-                Hit::HistoryRow(i),
-            ));
+    // Search field.
+    let block = t.block("search", app.history_searching).title(
+        Line::from(Span::styled(format!(" {} of {total} ", app.history_view.len()), t.muted())).right_aligned(),
+    );
+    let field = if app.history_query.is_empty() && !app.history_searching {
+        Line::from(vec![Span::styled("/", t.key()), Span::styled(" to search: words in any order, \"a phrase\"", t.muted())])
+    } else {
+        let mut spans = vec![Span::styled(app.history_query.clone(), t.text())];
+        if app.history_searching {
+            spans.push(Span::styled("▏", Style::default().fg(t.accent)));
         }
-        f.render_widget(Paragraph::new(lines), inner);
+        Line::from(spans)
+    };
+    f.render_widget(Paragraph::new(field).block(block), rows[0]);
 
-        // Right: full transcript + metadata of the selected entry.
-        if let Some(entry) = app.history.get(sel) {
-            let meta = format!(
-                " {} · {} · {}{}",
-                relative_time(entry.timestamp),
-                if entry.engine.is_empty() {
-                    "?"
-                } else {
-                    engine::label(&entry.engine)
-                },
-                entry.model.rsplit('/').next().unwrap_or(&entry.model),
-                if entry.audio.is_some() { " · audio saved" } else { "" },
-            );
-            let detail_block = Block::default()
-                .borders(Borders::ALL)
-                .border_set(pixel::FRAME)
-                .border_style(Style::default().fg(theme::PANEL))
-                .title(pixel::chip(meta.trim(), theme::PANEL));
-            f.render_widget(
-                Paragraph::new(entry.text.clone())
-                    .wrap(Wrap { trim: false })
-                    .style(Style::default().fg(theme::TEXT))
-                    .block(detail_block),
-                cols[1],
-            );
+    let wide = rows[1].width >= 90;
+    let parts = if wide {
+        Layout::horizontal([Constraint::Percentage(46), Constraint::Percentage(54)]).split(rows[1])
+    } else {
+        Layout::vertical([Constraint::Fill(3), Constraint::Fill(2)]).split(rows[1])
+    };
+
+    let list_block = t.block("transcripts", !app.history_searching);
+    if app.history_view.is_empty() {
+        let text = if total == 0 {
+            vec![
+                Line::from(Span::styled("no transcripts yet", t.text())),
+                Line::from(Span::styled(format!("recordings: {}", history::recordings_dir().display()), t.muted())),
+            ]
+        } else {
+            vec![Line::from(Span::styled("nothing matches", t.text()))]
+        };
+        f.render_widget(Paragraph::new(text).block(list_block.padding(ratatui::widgets::Padding::horizontal(1))), parts[0]);
+    } else {
+        let inner = list_block.inner(parts[0]);
+        let header = Row::new(vec!["when", "words", "text"]).style(t.muted().add_modifier(Modifier::BOLD));
+        let rows_data: Vec<Row> = app
+            .history_view
+            .iter()
+            .filter_map(|&i| app.history.get(i))
+            .map(|e| {
+                let words = e.text.split_whitespace().count();
+                let title = match e.source_file() {
+                    Some(file) => format!("{file}: {}", e.title()),
+                    None => e.title(),
+                };
+                Row::new(vec![
+                    Cell::from(Span::styled(relative_time(e.timestamp), t.muted())),
+                    Cell::from(Line::from(Span::styled(words.to_string(), t.value())).right_aligned()),
+                    Cell::from(title),
+                ])
+            })
+            .collect();
+        let table = Table::new(rows_data, [Constraint::Length(8), Constraint::Length(5), Constraint::Fill(1)])
+            .header(header)
+            .column_spacing(2)
+            .style(t.text())
+            .row_highlight_style(t.selected().add_modifier(Modifier::BOLD))
+            .block(list_block);
+        let mut state = TableState::default().with_selected(Some(app.history_sel));
+        f.render_stateful_widget(table, parts[0], &mut state);
+        let offset = state.offset();
+        for row in 0..inner.height.saturating_sub(1) {
+            let i = offset + row as usize;
+            if i >= app.history_view.len() {
+                break;
+            }
+            hits.push((Rect { x: inner.x, y: inner.y + 1 + row, width: inner.width, height: 1 }, Hit::HistoryRow(i)));
         }
     }
 
-    // Status line: where recordings live.
-    f.render_widget(
-        Paragraph::new(format!(
-            " recordings folder: {}",
-            history::recordings_dir().display()
-        ))
-        .style(Style::default().fg(theme::DIM)),
-        chunks[2],
-    );
-
-    draw_keybar(
-        f,
-        chunks[3],
-        &[
-            ("↑↓", "browse", KeyHit::None),
-            ("enter", "copy", KeyHit::Code('\r')),
-            ("o", "open folder", KeyHit::Code('o')),
-            ("d", "delete", KeyHit::Code('d')),
-            ("esc", "back", KeyHit::Esc),
-        ],
-        Some(hits),
-    );
+    // The selected transcript, matches marked.
+    let detail = t.block("transcript", false);
+    if let Some((_, entry)) = app.history_selected() {
+        let model = entry.model.rsplit('/').next().unwrap_or(&entry.model).to_string();
+        let meta = format!(
+            " {} · {} · {model} ",
+            relative_time(entry.timestamp),
+            if entry.engine.is_empty() { "?" } else { engine::label(&entry.engine) },
+        );
+        let mut block = detail.title(Line::from(Span::styled(meta, t.muted())).right_aligned());
+        if entry.audio.is_some() {
+            block = block.title_bottom(Line::from(Span::styled(" audio kept, o opens it ", t.muted())).right_aligned());
+        }
+        let query = wrat_core::search::Query::parse(&app.history_query);
+        let mut spans = Vec::new();
+        let mut at = 0;
+        for r in query.highlights(&entry.text) {
+            if r.start > at {
+                spans.push(Span::styled(entry.text[at..r.start].to_string(), t.text()));
+            }
+            spans.push(Span::styled(
+                entry.text[r.start..r.end].to_string(),
+                Style::default().fg(t.sel_fg).bg(t.sel_bg).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            ));
+            at = r.end;
+        }
+        if at < entry.text.len() {
+            spans.push(Span::styled(entry.text[at..].to_string(), t.text()));
+        }
+        f.render_widget(
+            Paragraph::new(Line::from(spans))
+                .wrap(Wrap { trim: false })
+                .block(block.padding(ratatui::widgets::Padding::horizontal(1))),
+            parts[1],
+        );
+    } else {
+        f.render_widget(detail, parts[1]);
+    }
 }
 
-/// "3m ago", "2h ago", "5d ago", or a date for older entries.
+/// "3m ago", "2h ago", "5d ago", "3w ago".
 fn relative_time(ts: u64) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -836,7 +899,7 @@ fn relative_time(ts: u64) -> String {
         .unwrap_or(ts);
     let diff = now.saturating_sub(ts);
     match diff {
-        0..=59 => "just now".to_string(),
+        0..=59 => "now".to_string(),
         60..=3599 => format!("{}m ago", diff / 60),
         3600..=86399 => format!("{}h ago", diff / 3600),
         86400..=604799 => format!("{}d ago", diff / 86400),
@@ -844,573 +907,345 @@ fn relative_time(ts: u64) -> String {
     }
 }
 
-fn copied_flash(copied_at: Option<Instant>) -> Color {
-    let Some(at) = copied_at else {
-        return theme::OK_GREEN;
-    };
-    let t = at.elapsed().as_secs_f32();
-    if t > 1.0 {
-        return theme::OK_GREEN;
-    }
-    let pulse = 1.0 - t;
-    let mix = |a: u8| a.saturating_add(((255 - a as u16) as f32 * pulse * 0.8) as u8);
-    Color::Rgb(mix(0x67), mix(0xe0), mix(0x8a))
-}
-
 // ── settings ────────────────────────────────────────────────────────────────
 
+/// A row of a list panel: text on the left, an optional tag on the right.
+pub(crate) struct ListRow<'a> {
+    pub left: Vec<Span<'a>>,
+    pub right: Option<Span<'a>>,
+}
+
+impl<'a> ListRow<'a> {
+    pub fn new(left: Vec<Span<'a>>) -> Self {
+        ListRow { left, right: None }
+    }
+    pub fn tag(mut self, right: Span<'a>) -> Self {
+        self.right = Some(right);
+        self
+    }
+}
+
+/// A list panel. Each visible row registers a hit, so hover moves the
+/// highlight and a click selects.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_list<'a>(
+    f: &mut Frame,
+    area: Rect,
+    t: &Theme,
+    title: &str,
+    rows: Vec<ListRow<'a>>,
+    selected: usize,
+    focused: bool,
+    hit: Option<(&mut Hits, &dyn Fn(usize) -> Hit)>,
+) {
+    let block = t.block(title, focused);
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let height = inner.height as usize;
+    if height == 0 {
+        return;
+    }
+    let scroll = if selected < height { 0 } else { selected + 1 - height };
+    let mut hits = hit;
+    for (i, row) in rows.into_iter().enumerate().skip(scroll).take(height) {
+        let y = inner.y + (i - scroll) as u16;
+        let rect = Rect { x: inner.x, y, width: inner.width, height: 1 };
+        let is_sel = i == selected;
+        let base = if is_sel && focused {
+            t.selected()
+        } else if is_sel {
+            t.text().add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        f.render_widget(Block::default().style(base), rect);
+        // On the selection bar every span takes the bar's ink, or a dim
+        // label would vanish into it.
+        let ink = |span: Span<'a>| if is_sel && focused { span.patch_style(Style::default().fg(t.sel_fg)) } else { span };
+        let mut left = vec![Span::raw(" ")];
+        left.extend(row.left.into_iter().map(ink));
+        let row = ListRow { left: Vec::new(), right: row.right.map(ink) };
+        let right_w = row.right.as_ref().map(|s| s.width() as u16 + 1).unwrap_or(0);
+        let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(right_w)]).split(rect);
+        f.render_widget(Paragraph::new(Line::from(left)).style(base), cols[0]);
+        if let Some(right) = row.right {
+            f.render_widget(Paragraph::new(Line::from(vec![right, Span::raw(" ")])).alignment(Alignment::Right).style(base), cols[1]);
+        }
+        if let Some((hits, hit_fn)) = hits.as_mut() {
+            hits.push((rect, hit_fn(i)));
+        }
+    }
+}
+
+/// The options panel's rows: (label, value).
+fn option_rows(app: &App) -> Vec<(&'static str, String)> {
+    let on = |b: bool| if b { "on" } else { "off" }.to_string();
+    let key = |k: &Option<String>| k.clone().unwrap_or_else(|| "none".into());
+    let rows = vec![
+        ("record", match app.cfg.source() {
+            "desktop" => "system audio".into(),
+            "both" => "mic + system".into(),
+            _ => "microphone".to_string(),
+        }),
+        ("language", app.cfg.language_label().to_string()),
+        ("quit after copy", on(app.cfg.quit_after_copy)),
+        ("keep recordings", on(app.cfg.keep_recordings)),
+        ("view", app.viz_modes[0].name().into()),
+        ("theme", app.theme().name.into()),
+        ("surprise me", on(app.cfg.randomize)),
+        ("done animation", app.cfg.finish_label().into()),
+        ("hotkey", key(&app.cfg.hotkey)),
+        ("system hotkey", key(&app.cfg.hotkey_desktop)),
+        ("mix hotkey", key(&app.cfg.hotkey_both)),
+        ("push to talk", if app.cfg.push_to_talk() { "hold" } else { "off" }.into()),
+        ("command hotkey", key(&app.cfg.hotkey_command)),
+        ("auto paste", on(app.cfg.auto_paste)),
+        ("look", "open".into()),
+        ("clean-up", if app.cfg.polish.backend.is_empty() && !app.cfg.polish.fillers { "off" } else { "on" }.into()),
+        ("mic + system", if app.cfg.desk.split { "two graphs" } else { "one graph" }.into()),
+    ];
+    debug_assert_eq!(rows.len(), OPTION_COUNT);
+    rows
+}
+
 fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let area = f.area();
-    let chunks = Layout::vertical([
-        Constraint::Length(title_rows(area)),
-        Constraint::Min(6),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .split(area);
-
-    draw_title(f, chunks[0], app, "settings", "");
-
-    // Panels hug their content instead of stretching to the floor.
+    let t = app.theme();
     let s = &app.settings;
-    let content_rows = (s.engines.len())
-        .max(s.models.len() * 2)
-        .max(s.devices.len())
-        .max(OPTION_COUNT) as u16
-        + 2; // borders
-    let panel_area = Rect {
-        x: chunks[1].x,
-        y: chunks[1].y,
-        width: chunks[1].width,
-        height: content_rows.min(chunks[1].height),
-    };
-    // Engines and options are fixed vocabulary, so they get exactly the width
-    // their rows need; model and mic names vary and share whatever is left.
-    let cols = Layout::horizontal([
-        Constraint::Length(23),
-        Constraint::Fill(1),
-        Constraint::Fill(1),
-        Constraint::Length(26),
-    ])
-    .split(panel_area);
+    let message = settings_message(app).map(|m| Line::from(Span::styled(m, Style::default().fg(t.warn))));
+    let keys: Keys = &[
+        ("tab", "panel", KeyHit::Tab),
+        ("↑↓", "move", KeyHit::None),
+        ("enter", "select", KeyHit::Code('\r')),
+        ("esc", "back", KeyHit::Esc),
+    ];
+    let status = Line::from(Span::styled(format!("{} · {} ", engine::label(&app.cfg.engine), short_model(app)), t.muted()));
+    let body = chrome(f, app, hits, status, message, Some(keys));
 
-    // engines, on-device first (list order), icons mark the difference
-    let engine_rows: Vec<(Line, Option<Line>)> = s
+    // engine | model | microphone | options when there is room; otherwise the
+    // three lists share a column beside the options.
+    let opt_w = 36.min(body.width);
+    let rects: [Rect; 4] = if body.width >= 130 {
+        let c = Layout::horizontal([Constraint::Length(30), Constraint::Fill(3), Constraint::Fill(2), Constraint::Length(opt_w)]).split(body);
+        [c[0], c[1], c[2], c[3]]
+    } else if body.width >= 72 {
+        let c = Layout::horizontal([Constraint::Fill(1), Constraint::Length(opt_w)]).split(body);
+        let l = Layout::vertical([
+            Constraint::Length((s.engines.len() as u16 + 2).min(c[0].height / 2)),
+            Constraint::Fill(3),
+            Constraint::Fill(2),
+        ])
+        .split(c[0]);
+        [l[0], l[1], l[2], c[1]]
+    } else {
+        let l = Layout::vertical([Constraint::Fill(1); 4]).split(body);
+        [l[0], l[1], l[2], l[3]]
+    };
+
+    let engine_rows: Vec<ListRow> = s
         .engines
         .iter()
         .map(|row| {
             let (mark, color) = match row.available {
-                Ok(()) => ("●", theme::OK_GREEN),
-                Err(_) => ("○", theme::DIM),
+                Ok(()) => ("●", t.ok),
+                Err(_) => ("○", t.dim),
             };
             let active = row.id == app.cfg.engine;
-            let mut spans = vec![Span::styled(format!("{mark} "), Style::default().fg(color))];
-            spans.extend(engine_sprite(&row.id));
-            spans.push(Span::raw(format!(" {}", row.label)));
-            if active {
-                spans.push(Span::styled(" ✓", Style::default().fg(theme::ACCENT)));
-            }
-            (Line::from(spans), None)
+            let kind = if engine::is_cloud(&row.id) { "cloud" } else { "local" };
+            let name = if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() };
+            ListRow::new(vec![Span::styled(format!("{mark} "), Style::default().fg(color)), Span::styled(row.label.clone(), name)])
+                .tag(Span::styled(if active { "in use" } else { kind }, if active { t.value() } else { t.muted() }))
         })
         .collect();
-    draw_list(
-        f,
-        cols[0],
-        "engine",
-        &engine_rows,
-        s.engine_idx,
-        s.panel == 0,
-        Some((hits, &|row| Hit::SettingsRow { panel: 0, row })),
-        app.palette(),
-        app.pulse_level(),
-    );
+    draw_list(f, rects[0], t, "engine", engine_rows, s.engine_idx, s.panel == 0, Some((hits, &|row| Hit::SettingsRow { panel: 0, row })));
 
-    // models
-    let model_rows: Vec<(Line, Option<Line>)> = s
+    let model_rows: Vec<ListRow> = s
         .models
         .iter()
         .map(|m| {
             let active = m.id == app.cfg.model_for(&app.cfg.engine);
-            let downloading = app
-                .download
-                .as_ref()
-                .filter(|d| d.model_id == m.id && d.engine == app.cfg.engine);
-            let badge = if let Some(dl) = downloading {
+            let downloading = app.download.as_ref().filter(|d| d.model_id == m.id && d.engine == app.cfg.engine);
+            let tag = if let Some(dl) = downloading {
                 match dl.progress() {
-                    Some(p) => Span::styled(
-                        format!(" ⇣ {:>3.0}%", p * 100.0),
-                        Style::default().fg(theme::WARN),
-                    ),
-                    None => Span::styled(" ⇣ …", Style::default().fg(theme::WARN)),
+                    Some(p) => Span::styled(format!("{:>3.0}%", p * 100.0), Style::default().fg(t.warn)),
+                    None => Span::styled("fetching", Style::default().fg(t.warn)),
                 }
             } else {
                 match m.status {
-                    ModelStatus::Installed => {
-                        Span::styled(" ●", Style::default().fg(theme::OK_GREEN))
-                    }
-                    ModelStatus::AutoDownload => {
-                        Span::styled(" ◌ auto", Style::default().fg(theme::DIM))
-                    }
-                    ModelStatus::NeedsDownload { .. } => {
-                        Span::styled(" ⇣ get", Style::default().fg(theme::WARN))
-                    }
-                    ModelStatus::Cloud => Span::styled(" · api", Style::default().fg(theme::DIM)),
+                    ModelStatus::Installed => Span::styled("ready", Style::default().fg(t.ok)),
+                    ModelStatus::AutoDownload => Span::styled("on first use", t.muted()),
+                    ModelStatus::NeedsDownload { .. } => Span::styled("download", Style::default().fg(t.warn)),
+                    ModelStatus::Cloud => Span::styled("api", t.muted()),
                 }
             };
-            let mut spans = vec![Span::raw(m.label.clone()), badge];
-            if active {
-                spans.push(Span::styled(" ✓", Style::default().fg(theme::ACCENT)));
-            }
-            let detail = Line::from(Span::styled(
-                format!("  {}", m.detail),
-                Style::default().fg(theme::DIM),
-            ));
-            (Line::from(spans), Some(detail))
+            let name = if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() };
+            ListRow::new(vec![
+                Span::styled(m.label.clone(), name),
+                Span::styled(format!("  {}", m.detail), t.muted()),
+            ])
+            .tag(tag)
         })
         .collect();
-    draw_list(
-        f,
-        cols[1],
-        "model",
-        &model_rows,
-        s.model_idx,
-        s.panel == 1,
-        Some((hits, &|row| Hit::SettingsRow { panel: 1, row })),
-        app.palette(),
-        app.pulse_level(),
-    );
+    draw_list(f, rects[1], t, "model", model_rows, s.model_idx, s.panel == 1, Some((hits, &|row| Hit::SettingsRow { panel: 1, row })));
 
-    // microphones
-    let device_rows: Vec<(Line, Option<Line>)> = if s.devices.is_empty() {
-        vec![(
-            Line::from(Span::styled("no devices", Style::default().fg(theme::DIM))),
-            None,
-        )]
+    let device_rows: Vec<ListRow> = if s.devices.is_empty() {
+        vec![ListRow::new(vec![Span::styled("no input devices", t.muted())])]
     } else {
         s.devices
             .iter()
             .map(|d| {
                 let active = app.cfg.device.as_deref() == Some(d.as_str());
-                let mut spans = vec![Span::raw(d.clone())];
-                if active {
-                    spans.push(Span::styled(" ✓", Style::default().fg(theme::ACCENT)));
-                }
-                (Line::from(spans), None)
+                let row = ListRow::new(vec![Span::styled(d.clone(), if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() })]);
+                if active { row.tag(Span::styled("in use", t.value())) } else { row }
             })
             .collect()
     };
-    draw_list(
-        f,
-        cols[2],
-        "microphone",
-        &device_rows,
-        s.device_idx,
-        s.panel == 2,
-        Some((hits, &|row| Hit::SettingsRow { panel: 2, row })),
-        app.palette(),
-        app.pulse_level(),
-    );
+    draw_list(f, rects[2], t, "microphone", device_rows, s.device_idx, s.panel == 2, Some((hits, &|row| Hit::SettingsRow { panel: 2, row })));
 
-    // options
-    let opt = |label: &str, value: String| -> (Line, Option<Line>) {
-        (
-            Line::from(vec![
-                Span::raw(format!("{label} ")),
-                Span::styled(value, Style::default().fg(theme::ACCENT)),
-            ]),
-            None,
-        )
-    };
-    let option_rows = vec![
-        opt(
-            "record:",
-            match app.cfg.source() {
-                "desktop" => "desktop audio".into(),
-                "both" => "mic + desktop".into(),
-                _ => "microphone".to_string(),
-            },
-        ),
-        opt("language:", app.cfg.language_label().to_string()),
-        opt(
-            "quit after copy:",
-            if app.cfg.quit_after_copy { "on" } else { "off" }.into(),
-        ),
-        opt(
-            "keep recordings:",
-            if app.cfg.keep_recordings { "on" } else { "off" }.into(),
-        ),
-        opt("visualizer:", app.viz_modes[0].name().into()),
-        opt("theme:", app.palette().name.into()),
-        opt(
-            "surprise me:",
-            if app.cfg.randomize { "on" } else { "off" }.into(),
-        ),
-        opt("done animation:", app.cfg.finish_label().into()),
-        opt(
-            "hotkey:",
-            app.cfg.hotkey.clone().unwrap_or_else(|| "not set".into()),
-        ),
-        opt(
-            "sys hotkey:",
-            app.cfg
-                .hotkey_desktop
-                .clone()
-                .unwrap_or_else(|| "not set".into()),
-        ),
-        opt(
-            "mix hotkey:",
-            app.cfg
-                .hotkey_both
-                .clone()
-                .unwrap_or_else(|| "not set".into()),
-        ),
-        opt(
-            "push to talk:",
-            if app.cfg.push_to_talk() { "hold" } else { "off" }.into(),
-        ),
-        opt(
-            "cmd hotkey:",
-            app.cfg
-                .hotkey_command
-                .clone()
-                .unwrap_or_else(|| "not set".into()),
-        ),
-        opt("auto paste:", if app.cfg.auto_paste { "on" } else { "off" }.into()),
-        opt("your look:", "open →".into()),
-        opt(
-            "clean-up:",
-            if app.cfg.polish.backend.is_empty() && !app.cfg.polish.fillers {
-                "off →".into()
-            } else {
-                "on →".into()
-            },
-        ),
-        opt(
-            "mic + desktop:",
-            if app.cfg.desk.split { "two graphs" } else { "one graph" }.into(),
-        ),
-    ];
-    debug_assert_eq!(option_rows.len(), OPTION_COUNT);
-    draw_list(
-        f,
-        cols[3],
-        "options",
-        &option_rows,
-        s.option_idx,
-        s.panel == 3,
-        Some((hits, &|row| Hit::SettingsRow { panel: 3, row })),
-        app.palette(),
-        app.pulse_level(),
-    );
+    let options: Vec<ListRow> = option_rows(app)
+        .into_iter()
+        .map(|(label, value)| ListRow::new(vec![Span::styled(format!("{label:<16}"), t.muted()), Span::styled(value, t.value())]))
+        .collect();
+    draw_list(f, rects[3], t, "options", options, s.option_idx, s.panel == 3, Some((hits, &|row| Hit::SettingsRow { panel: 3, row })));
 
-    // status line
-    let status = if app.hotkey_capture {
-        " press a combo, or hold modifiers together and let go · t types one · x removes it · esc cancels"
-            .to_string()
-    } else if app.hotkey_typing {
-        " type the combo and press enter · esc cancels".to_string()
-    } else if let Some(dl) = &app.download {
-        match dl.progress() {
-            Some(p) => format!(" downloading {}, {:.0}%", dl.model_id, p * 100.0),
-            None => format!(" downloading {}…", dl.model_id),
-        }
-    } else if !s.status.is_empty() {
-        format!(" {}", s.status)
-    } else if s.panel == 0 {
-        s.engines
-            .get(s.engine_idx)
-            .and_then(|r| r.available.as_ref().err())
-            .map(|hint| format!(" ○ {hint}  (enter to fix, c copies command)"))
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
-    f.render_widget(
-        Paragraph::new(status).style(Style::default().fg(theme::WARN)),
-        chunks[2],
-    );
-
-    draw_keybar(
-        f,
-        chunks[3],
-        &[
-            ("tab", "panel", KeyHit::Tab),
-            ("↑↓", "move", KeyHit::None),
-            ("enter", "select", KeyHit::Code('\r')),
-            ("esc", "back", KeyHit::Esc),
-        ],
-        Some(hits),
-    );
-
-    // API key input overlay
+    let area = f.area();
     if let Some(engine_id) = &app.key_input_engine {
-        let box_area = centered(area, 56, 3);
-        f.render_widget(Clear, box_area);
-        draw_input(
-            f,
-            box_area,
-            &format!(
-                "paste your {} API key",
-                engine::label(engine_id)
-            ),
-            &"•".repeat(app.key_input.len()),
-        );
+        draw_input(f, centered(area, 60, 3), t, &format!("{} API key", engine::label(engine_id)), &"•".repeat(app.key_input.len()));
     }
-
-    // Typed-hotkey input overlay
     if app.hotkey_typing {
-        let box_area = centered(area, 56, 3);
-        f.render_widget(Clear, box_area);
-        draw_input(
-            f,
-            box_area,
-            "type your combo, e.g. ctrl+shift or cmd+shift+d",
-            &app.key_input,
-        );
+        draw_input(f, centered(area, 60, 3), t, "combo, e.g. ctrl+shift or cmd+shift+d", &app.key_input);
     }
 
-    // Right-click dropdown
+    // Right-click dropdown.
     if let Some(dd) = &app.dropdown {
-        let w = dd
-            .items
-            .iter()
-            .map(|s| s.len() as u16)
-            .max()
-            .unwrap_or(8)
-            .max(8)
-            + 4;
+        let w = dd.items.iter().map(|s| s.chars().count() as u16).max().unwrap_or(8).max(8) + 4;
         let h = dd.items.len() as u16 + 2;
         let x = dd.anchor.0.min(area.width.saturating_sub(w));
-        let y = if dd.anchor.1 + h < area.height {
-            dd.anchor.1 + 1
-        } else {
-            dd.anchor.1.saturating_sub(h)
-        };
+        let y = if dd.anchor.1 + h < area.height { dd.anchor.1 + 1 } else { dd.anchor.1.saturating_sub(h) };
         // Clamped to the frame: Clear indexes the buffer directly and panics
         // on cells outside it, which a tall list in a short terminal reached.
         let popup = Rect { x, y, width: w, height: h }.intersection(area);
         f.render_widget(Clear, popup);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_set(pixel::FRAME)
-            .border_style(Style::default().fg(theme::ACCENT));
+        let block = t.block("", true).style(Style::default().bg(t.bg));
         let inner = block.inner(popup);
         f.render_widget(block, popup);
-        let lines: Vec<Line> = dd
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
-                let hovered = i == dd.hover;
-                let style = if hovered {
-                    Style::default()
-                        .bg(theme::PANEL)
-                        .fg(theme::TEXT)
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme::TEXT)
-                };
-                Line::from(Span::styled(
-                    format!("{}{item}", if hovered { "▸ " } else { "  " }),
-                    style,
-                ))
-            })
-            .collect();
-        for (i, _) in dd.items.iter().enumerate().take(inner.height as usize) {
-            hits.push((
-                Rect {
-                    x: inner.x,
-                    y: inner.y + i as u16,
-                    width: inner.width,
-                    height: 1,
-                },
-                Hit::DropdownItem(i),
-            ));
+        for (i, item) in dd.items.iter().enumerate().take(inner.height as usize) {
+            let rect = Rect { x: inner.x, y: inner.y + i as u16, width: inner.width, height: 1 };
+            let style = if i == dd.hover { t.selected() } else { t.text() };
+            f.render_widget(Paragraph::new(format!(" {item}")).style(style), rect);
+            hits.push((rect, Hit::DropdownItem(i)));
         }
-        f.render_widget(Paragraph::new(lines), inner);
     }
 }
 
-// ── shared bits ─────────────────────────────────────────────────────────────
-
-/// Selectable list panel with optional mouse hit registration: each visible
-/// main row registers a rect so hover moves the highlight and click selects.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_list(
-    f: &mut Frame,
-    area: Rect,
-    title: &str,
-    rows: &[(Line, Option<Line>)],
-    selected: usize,
-    focused: bool,
-    hit: Option<(&mut Hits, &dyn Fn(usize) -> Hit)>,
-    pal: &theme::Palette,
-    pulse: f32,
-) {
-    // Focused panels breathe between accent and the theme's hot color.
-    let breathe = ((anim_t() * 2.6).sin() * 0.5 + 0.5) * 0.55;
-    let border_color = if focused {
-        mix(theme::ACCENT, pal.hot(), breathe)
+fn settings_message(app: &App) -> Option<String> {
+    let s = &app.settings;
+    let text = if app.hotkey_capture {
+        "press a combo, or hold modifiers together and let go · t types one · x removes it · esc cancels".to_string()
+    } else if app.hotkey_typing {
+        "type the combo and press enter · esc cancels".to_string()
+    } else if let Some(dl) = &app.download {
+        match dl.progress() {
+            Some(p) => format!("downloading {}, {:.0}%", dl.model_id, p * 100.0),
+            None => format!("downloading {}", dl.model_id),
+        }
+    } else if !s.status.is_empty() {
+        s.status.clone()
+    } else if s.panel == 0 {
+        s.engines
+            .get(s.engine_idx)
+            .and_then(|r| r.available.as_ref().err())
+            .map(|hint| format!("{hint} · enter sets it up, c copies the command"))?
     } else {
-        theme::PANEL
+        return None;
     };
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(pixel::FRAME)
-        .border_style(Style::default().fg(border_color))
-        .title(pixel::chip(
-            title,
-            if focused { theme::ACCENT } else { theme::PANEL },
-        ));
-    let inner = block.inner(area);
-    f.render_widget(block, area);
+    Some(text)
+}
 
-    let mut lines: Vec<Line> = Vec::new();
-    let mut line_owner: Vec<Option<usize>> = Vec::new(); // row index per line
-    let mut selected_line = 0usize;
-    for (i, (main, detail)) in rows.iter().enumerate() {
-        let is_sel = i == selected;
-        if is_sel {
-            selected_line = lines.len();
-        }
-        let style = if is_sel && focused {
-            // Fresh selection flashes hot and settles back into the panel bar.
-            Style::default()
-                .bg(mix(theme::PANEL, pal.hot(), pulse * 0.55))
-                .fg(if pulse > 0.5 { Color::Rgb(0x10, 0x10, 0x18) } else { theme::TEXT })
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::TEXT)
-        };
-        let mut spans = if is_sel && focused {
-            vec![Span::styled("▸ ", Style::default().fg(pal.hot()))]
-        } else {
-            vec![Span::raw("  ")]
-        };
-        spans.extend(main.spans.iter().cloned());
-        lines.push(Line::from(spans).style(style));
-        line_owner.push(Some(i));
-        if let Some(d) = detail {
-            lines.push(d.clone());
-            line_owner.push(Some(i)); // detail line clicks select the row too
-        }
-    }
+// ── help ────────────────────────────────────────────────────────────────────
 
-    let height = inner.height as usize;
-    let scroll = if height == 0 || selected_line < height {
-        0
-    } else {
-        selected_line + 1 - height
+/// Every key of the current screen, including the ones the bar has no room for.
+fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
+    let mut rows: Vec<(&str, &str)> = match app.screen {
+        Screen::Record => {
+            let mut r = vec![("enter, space", "stop and transcribe"), ("r", "record again (when stopped)")];
+            if app.two_panes() {
+                r.push(("tab", "pick a graph"));
+            }
+            r.extend([
+                ("v", "next view for the graph"),
+                ("t", "next theme"),
+                ("l", "look: what this screen shows"),
+                ("h", "history"),
+                ("s", "settings"),
+            ]);
+            if cfg!(target_os = "macos") {
+                r.push(("g", "system audio permission"));
+            }
+            r.extend([("q, esc", "quit"), ("click graph", "next view"), ("scroll", "next theme")]);
+            r
+        }
+        Screen::Result | Screen::Tucked => vec![
+            ("enter", if app.screen == Screen::Tucked { "record again" } else { "quit" }),
+            ("r", "record again"),
+            ("c", "copy again"),
+            ("u", "swap cleaned and original text"),
+            ("h", "history"),
+            ("s", "settings"),
+            ("q, esc", "quit"),
+        ],
+        Screen::History => vec![
+            ("/", "search: any order, \"phrase\", typos forgiven"),
+            ("↑↓, j k", "browse"),
+            ("enter, c", "copy the transcript"),
+            ("o", "open its audio, or the recordings folder"),
+            ("d", "delete the entry"),
+            ("esc", "clear the search, then back"),
+        ],
+        Screen::Settings => vec![
+            ("tab, ←→", "next panel"),
+            ("↑↓, j k", "move"),
+            ("enter", "select, toggle, or set up"),
+            ("c", "copy an engine's install command"),
+            ("right click", "pick an option from a list"),
+            ("esc, s", "back"),
+        ],
+        Screen::Look => vec![
+            ("↑↓", "pick a row"),
+            ("←→, space", "change it"),
+            ("p", "play the done animation"),
+            ("b", "preview two sources"),
+            ("enter, esc", "done"),
+        ],
+        Screen::Polish => vec![
+            ("↑↓", "pick a row"),
+            ("←→", "change it"),
+            ("enter", "edit text"),
+            ("t", "try it on a sample"),
+            ("esc", "back"),
+        ],
+        Screen::Transcribing => vec![("q, esc", "cancel and quit")],
+        Screen::Onboard => vec![],
     };
-
-    if let Some((hits, hit_fn)) = hit {
-        for (line_idx, owner) in line_owner.iter().enumerate() {
-            let Some(row) = owner else { continue };
-            if line_idx < scroll || line_idx - scroll >= height {
-                continue;
-            }
-            let y = inner.y + (line_idx - scroll) as u16;
-            hits.push((
-                Rect {
-                    x: inner.x,
-                    y,
-                    width: inner.width,
-                    height: 1,
-                },
-                hit_fn(*row),
-            ));
-        }
-    }
-
-    f.render_widget(Paragraph::new(lines).scroll((scroll as u16, 0)), inner);
+    rows.extend([("ctrl+c", "quit at once"), ("?", "this list")]);
+    rows
 }
 
-/// What clicking a keybar chip should synthesize.
-#[derive(Clone, Copy)]
-pub(crate) enum KeyHit {
-    Code(char),
-    Tab,
-    Esc,
-    None,
-}
-
-pub(crate) fn draw_keybar(
-    f: &mut Frame,
-    area: Rect,
-    keys: &[(&str, &str, KeyHit)],
-    mut hits: Option<&mut Hits>,
-) {
-    use crossterm::event::KeyCode;
-    let mut spans = vec![Span::raw(" ")];
-    let mut x = area.x + 1;
-    for (i, (key, action, hit)) in keys.iter().enumerate() {
-        if i > 0 {
-            spans.push(Span::raw("   "));
-            x += 3;
-        }
-        // ▐key▌ action: the key is a lit pixel cap, clickable as a whole.
-        let chip_len = (key.chars().count() + 2 + 1 + action.chars().count()) as u16;
-        if let Some(hits) = hits.as_deref_mut() {
-            let code = match hit {
-                KeyHit::Code('\r') => Some(KeyCode::Enter),
-                KeyHit::Code(c) => Some(KeyCode::Char(*c)),
-                KeyHit::Tab => Some(KeyCode::Tab),
-                KeyHit::Esc => Some(KeyCode::Esc),
-                KeyHit::None => None,
-            };
-            if let Some(code) = code {
-                hits.push((
-                    Rect {
-                        x,
-                        y: area.y,
-                        width: chip_len,
-                        height: 1,
-                    },
-                    Hit::Key(code),
-                ));
-            }
-        }
-        x += chip_len;
-        spans.push(Span::styled("▐", Style::default().fg(theme::ACCENT)));
-        spans.push(Span::styled(
-            *key,
-            Style::default()
-                .fg(pixel::INK)
-                .bg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ));
-        spans.push(Span::styled("▌", Style::default().fg(theme::ACCENT)));
-        spans.push(Span::styled(
-            format!(" {action}"),
-            Style::default().fg(theme::DIM),
-        ));
-    }
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-pub(crate) fn draw_input(f: &mut Frame, area: Rect, title: &str, shown: &str) {
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_set(pixel::FRAME)
-        .border_style(Style::default().fg(theme::ACCENT))
-        .title(pixel::chip(title, theme::ACCENT));
+fn draw_help(f: &mut Frame, app: &App) {
+    let t = app.theme();
+    let rows = help_rows(app);
+    let area = centered(f.area(), 60, rows.len() as u16 + 4);
+    f.render_widget(Clear, area);
+    let block = t
+        .block("keys", true)
+        .title(Line::from(Span::styled(" any key closes ", t.muted())).right_aligned())
+        .style(Style::default().bg(t.bg))
+        .padding(ratatui::widgets::Padding::new(1, 1, 1, 0));
+    let table_rows: Vec<Row> = rows
+        .into_iter()
+        .map(|(k, v)| Row::new(vec![Cell::from(Span::styled(k, t.key())), Cell::from(Span::styled(v, t.text()))]))
+        .collect();
     f.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(shown.to_string(), Style::default().fg(theme::TEXT)),
-            Span::styled("▏", Style::default().fg(theme::ACCENT)),
-        ]))
-        .block(block),
+        Table::new(table_rows, [Constraint::Length(13), Constraint::Fill(1)]).column_spacing(2).block(block),
         area,
     );
-}
-
-pub(crate) fn centered(area: Rect, width: u16, height: u16) -> Rect {
-    let w = width.min(area.width);
-    let h = height.min(area.height);
-    Rect {
-        x: area.x + (area.width - w) / 2,
-        y: area.y + (area.height - h) / 2,
-        width: w,
-        height: h,
-    }
 }

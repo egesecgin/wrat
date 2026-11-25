@@ -42,7 +42,7 @@ impl App {
             ("style", matching_preset(l).map(|i| PRESETS[i].0.to_string()).unwrap_or_else(|| "custom".into())),
             ("view", self.viz_modes[0].name().to_string()),
             ("system view", self.viz_modes[1].name().to_string()),
-            ("colors", self.palette().name.to_string()),
+            ("theme", self.theme().name.to_string()),
             ("clock", l.clock.clone()),
             ("level meter", on(l.meter)),
             ("info line", on(l.info)),
@@ -67,11 +67,11 @@ impl App {
             3 if self.cfg.randomize => "picking colors here turns surprise me off, so your pick stays",
             1 => "the graph while you record, try them all",
             2 => "the second graph when mic + system are shown as two graphs",
-            3 => "the colors of every graph",
-            4 => "big pixel digits, one small line, or no clock at all",
-            5 => "the strip that jumps with your voice",
-            6 => "microphone, engine and view names",
-            7 => "the row of keys along the bottom; the keys still work when hidden",
+            3 => "colours of the whole window; terminal keeps your terminal's own",
+            4 => "big digits beside the graph, in the top bar only, or no clock",
+            5 => "level gauge and loudness history beside the graph",
+            6 => "input, engine and model beside the graph",
+            7 => "the key row along the bottom; the keys still work when hidden",
             8 => "mic + system as one graph, or two graphs and how they share the window",
             9 => "plays after every copy, p shows it again",
             10 if self.cfg.randomize => "on: every take rolls a new view and new colors, whatever is picked above",
@@ -108,10 +108,7 @@ impl App {
             }
             1 => self.set_view(0, step(self.viz_modes[0])),
             2 => self.set_view(1, step(self.viz_modes[1])),
-            3 => {
-                let names: Vec<&str> = ui::theme::PALETTES.iter().map(|p| p.name).collect();
-                self.cfg.theme = cycle(&names, &self.cfg.theme, dir).to_string();
-            }
+            3 => self.step_theme(dir),
             4 => self.cfg.look.clock = cycle(&["big", "small", "off"], &self.cfg.look.clock, dir).to_string(),
             5 => self.cfg.look.meter = !self.cfg.look.meter,
             6 => self.cfg.look.info = !self.cfg.look.info,
