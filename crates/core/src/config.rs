@@ -113,6 +113,12 @@ pub struct Desk {
     pub sounds: bool,
     /// Keep the capsule out of screen recordings and screen sharing.
     pub private: bool,
+    /// The custom palette's colours, two to four hex strings ("#ff4f8b"),
+    /// used while `theme` is "custom". See `palette::resolve`.
+    pub colors: Vec<String>,
+    /// The menu-bar icon in the palette's colours instead of the plain
+    /// black-and-white one macOS tints.
+    pub tray_color: bool,
 }
 
 impl Default for Desk {
@@ -130,6 +136,8 @@ impl Default for Desk {
             split: false,
             sounds: false,
             private: false,
+            colors: Vec::new(),
+            tray_color: false,
         }
     }
 }
@@ -664,6 +672,32 @@ mod tests {
         app.randomize = true;
         app.save_to(&path);
         assert_eq!(on_disk(&path)["theme"], "moss");
+    }
+
+    #[test]
+    fn a_custom_palette_survives_a_save_and_another_writer() {
+        let path = scratch("custom-palette");
+        // A file from before custom palettes: the new fields take defaults.
+        std::fs::write(&path, r#"{"theme": "ice", "desk": {"edge": "bottom"}}"#).unwrap();
+        let mut app = Config::load_from(&path);
+        assert!(app.desk.colors.is_empty());
+        assert!(!app.desk.tray_color);
+        let mut tui = Config::load_from(&path);
+        app.theme = crate::palette::CUSTOM.into();
+        app.desk.colors = vec!["#ff4f8b".into(), "#4d9dff".into(), "#ffd23f".into()];
+        app.desk.tray_color = true;
+        app.save_to(&path);
+        // Another writer that never heard of the colours keeps them.
+        tui.viz = "rings".into();
+        tui.save_to(&path);
+        let back = Config::load_from(&path);
+        assert_eq!(back.desk.colors, app.desk.colors);
+        assert!(back.desk.tray_color);
+        assert_eq!(back.desk.edge, "bottom");
+        assert_eq!(back.viz, "rings");
+        let p = crate::palette::of(&back);
+        assert_eq!(crate::palette::hex(p.marks()[0]), "#ff4f8b");
+        assert_eq!(crate::palette::hex(p.marks()[3]), "#ffd23f");
     }
 
     #[test]
