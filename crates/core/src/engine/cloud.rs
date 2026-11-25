@@ -122,6 +122,11 @@ pub fn models(id: &str) -> Vec<ModelInfo> {
 }
 
 pub fn transcribe(id: &str, job: &Job) -> Result<String, String> {
+    // An error quoting the server's answer never carries the key along.
+    send(id, job).map_err(|e| crate::private::redact(e, job.api_key.as_deref()))
+}
+
+fn send(id: &str, job: &Job) -> Result<String, String> {
     let p = provider(id).ok_or_else(|| format!("unknown provider '{id}'"))?;
     let key = job
         .api_key
@@ -165,7 +170,12 @@ pub fn transcribe(id: &str, job: &Job) -> Result<String, String> {
         Kind::ElevenLabs => {
             let fields = vec![("model_id", job.model.clone())];
             let (body, content_type) = multipart(&fields, "file", &filename, mime, &audio);
-            let resp = ureq::post(p.url)
+            // The key is in a header of its own, which ureq (unlike
+            // Authorization) would carry along to wherever a redirect points.
+            let resp = ureq::AgentBuilder::new()
+                .redirects(0)
+                .build()
+                .post(p.url)
                 .set("xi-api-key", key)
                 .set("Content-Type", &content_type)
                 .timeout(std::time::Duration::from_secs(120))

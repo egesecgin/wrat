@@ -46,6 +46,13 @@ pub fn resolve(cfg: &crate::config::Config) -> String {
 /// whisper.cpp is built into this wrat: it needs nothing installed.
 pub const WHISPER_LINKED: bool = whisper_cpp::LINKED;
 
+/// Let go of a speech model kept loaded between takes (whisper.cpp's), to
+/// free its memory now. It is also let go after a few idle minutes and,
+/// by itself, before the process exits.
+pub fn release_models() {
+    whisper_cpp::release();
+}
+
 pub fn is_cloud(engine: &str) -> bool {
     cloud::provider(engine).is_some()
 }

@@ -108,6 +108,27 @@ pub fn accessibility() -> bool {
     true
 }
 
+/// Is "Reduce motion" on (System Settings > Accessibility > Display)? A
+/// preference, not a permission: reading it never prompts.
+pub fn reduce_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject, Bool};
+        let Some(class) = AnyClass::get(c"NSWorkspace") else { return false };
+        unsafe {
+            let workspace: *mut AnyObject = msg_send![class, sharedWorkspace];
+            if workspace.is_null() {
+                return false;
+            }
+            let reduced: Bool = msg_send![workspace, accessibilityDisplayShouldReduceMotion];
+            reduced.as_bool()
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// Ask for Accessibility the way macOS means it to be asked: the system shows
 /// its own dialog and puts this app in the list, switched off, so all that is
 /// left to do is flip the switch. True if it was already allowed.

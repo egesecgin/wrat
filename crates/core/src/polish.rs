@@ -102,6 +102,28 @@ fn base_url(backend: &str, custom: &str) -> String {
     }
 }
 
+/// Where a rewrite on `backend` sends the transcript: None when it stays on
+/// this machine (Ollama, MLX, a custom server on localhost), else the name of
+/// the service, or the host of a custom server elsewhere.
+pub fn sends_to(backend: &str, custom_url: &str) -> Option<String> {
+    match backend {
+        "" | "ollama" | "mlx" => None,
+        "custom" => {
+            let url = base_url(backend, custom_url);
+            let rest = url.split_once("://").map_or(url.as_str(), |(_, r)| r);
+            let authority = rest.split('/').next().unwrap_or("");
+            let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            let host = match authority.strip_prefix('[') {
+                Some(v6) => v6.split(']').next().unwrap_or(""),
+                None => authority.split(':').next().unwrap_or(""),
+            };
+            let local = host.eq_ignore_ascii_case("localhost") || host.starts_with("127.") || host == "::1" || host.ends_with(".localhost");
+            (!local).then(|| host.to_string())
+        }
+        other => Some(self::backend(other).map_or(other, |b| b.name).to_string()),
+    }
+}
+
 /// A sensible starting model; the settings screen lists what's really there.
 pub fn default_model(backend: &str) -> &'static str {
     match backend {
@@ -816,6 +838,11 @@ fn tidy_reply(reply: &str) -> String {
 }
 
 fn chat(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
+    // An error quoting the server's answer never carries the key along.
+    chat_any(setup, system, user).map_err(|e| crate::private::redact(e, setup.api_key.as_deref()))
+}
+
+fn chat_any(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
     if setup.backend == "mlx" {
         return chat_mlx(setup, system, user);
     }

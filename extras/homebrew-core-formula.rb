@@ -20,14 +20,14 @@
 #   (update url+sha256 for the release tarball: shasum -a 256 <tag>.tar.gz)
 #   brew install --build-from-source wrat && brew test wrat
 #   brew audit --strict --new --online wrat
-#   git checkout -b wrat-0.1.0, commit "wrat 0.1.0 (new formula)", open PR
+#   git checkout -b wrat-0.2.0, commit "wrat 0.2.0 (new formula)", open PR
 class Wrat < Formula
   desc "Voice to clipboard in one keystroke - terminal whisper recorder"
-  homepage "https://github.com/OWNER/wrat"
-  url "https://github.com/OWNER/wrat/archive/refs/tags/v0.1.0.tar.gz"
+  homepage "https://github.com/egesecgin/wrat"
+  url "https://github.com/egesecgin/wrat/archive/refs/tags/v0.2.0.tar.gz"
   sha256 "SHA_SOURCE_TARBALL"
   license "MIT"
-  head "https://github.com/OWNER/wrat.git", branch: "main"
+  head "https://github.com/egesecgin/wrat.git", branch: "main"
 
   depends_on "rust" => :build
 
@@ -36,7 +36,7 @@ class Wrat < Formula
   end
 
   def install
-    system "cargo", "install", *std_cargo_args
+    system "cargo", "install", *std_cargo_args(path: "crates/tui")
   end
 
   service do

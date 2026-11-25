@@ -81,15 +81,96 @@ fn run(model: &std::path::Path, job: &Job) -> Result<String, String> {
     Ok(out)
 }
 
-/// Loaded for each transcription and freed after it. Keeping it loaded would
-/// save a fraction of a second, but a model still loaded when the app quits
-/// makes ggml's Metal teardown abort the process on the way out.
+/// The model stays loaded between takes: loading it again cost every take
+/// about 50 ms for base.en and 330 to 780 ms for large-v3-turbo-q5_0 (M-series,
+/// measured with `model_load_against_transcription`). It is let go after
+/// `IDLE` without a take, when another model is asked for, and before the
+/// process exits: a model still loaded when ggml's Metal teardown runs at
+/// exit aborts the process (see `release_at_exit`).
 #[cfg(feature = "whisper")]
-fn context(model: &std::path::Path) -> Result<whisper_rs::WhisperContext, String> {
+fn context(model: &std::path::Path) -> Result<std::sync::Arc<whisper_rs::WhisperContext>, String> {
+    use std::sync::{Arc, Once};
+    static IDLE_WATCH: Once = Once::new();
+    IDLE_WATCH.call_once(|| {
+        std::thread::Builder::new()
+            .name("whisper-idle".into())
+            .spawn(|| loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                let idle = KEPT.lock().ok().and_then(|k| k.as_ref().map(|k| k.used.elapsed() >= IDLE)).unwrap_or(false);
+                if idle {
+                    release_now(false);
+                }
+            })
+            .ok();
+    });
+    let mut kept = KEPT.lock().map_err(|_| "whisper.cpp is unavailable".to_string())?;
+    if let Some(k) = kept.as_mut().filter(|k| k.path == model) {
+        k.used = std::time::Instant::now();
+        return Ok(k.ctx.clone());
+    }
+    // Another model: the old one goes first, so two are never in memory.
+    *kept = None;
     // Quiet: whisper.cpp otherwise prints its whole model card to stderr.
     whisper_rs::install_logging_hooks();
-    whisper_rs::WhisperContext::new_with_params(model, whisper_rs::WhisperContextParameters::default())
-        .map_err(|e| format!("Could not load the model {}: {e}", model.display()))
+    let ctx = whisper_rs::WhisperContext::new_with_params(model, whisper_rs::WhisperContextParameters::default())
+        .map_err(|e| format!("Could not load the model {}: {e}", model.display()))?;
+    let ctx = Arc::new(ctx);
+    *kept = Some(Kept { path: model.to_path_buf(), ctx: ctx.clone(), used: std::time::Instant::now() });
+    release_at_exit();
+    Ok(ctx)
+}
+
+/// Register the release with `atexit`, after ggml has set up what it tears
+/// down at exit (its Metal device is made on the first load, and registers
+/// its teardown then): handlers run last-registered first, so ours runs
+/// before ggml's. Once per load; the release does nothing the second time.
+#[cfg(feature = "whisper")]
+fn release_at_exit() {
+    extern "C" fn at_exit() {
+        release_now(true);
+    }
+    extern "C" {
+        fn atexit(cb: extern "C" fn()) -> std::ffi::c_int;
+    }
+    unsafe {
+        atexit(at_exit);
+    }
+}
+
+/// How long a loaded model waits for the next take before it is let go.
+#[cfg(feature = "whisper")]
+const IDLE: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+#[cfg(feature = "whisper")]
+struct Kept {
+    path: std::path::PathBuf,
+    ctx: std::sync::Arc<whisper_rs::WhisperContext>,
+    used: std::time::Instant,
+}
+
+#[cfg(feature = "whisper")]
+static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+
+/// Let go of the loaded model, if one is. A take using it keeps it until it
+/// is done. Call before exiting by a way that skips `atexit` (none in wrat).
+pub fn release() {
+    #[cfg(feature = "whisper")]
+    release_now(false);
+}
+
+#[cfg(feature = "whisper")]
+fn release_now(exiting: bool) {
+    // At exit, never wait on a lock another thread might hold forever.
+    let kept = if exiting { KEPT.try_lock().ok() } else { KEPT.lock().ok() };
+    if let Some(mut kept) = kept {
+        kept.take();
+    }
+}
+
+/// Whether a model is loaded right now (for tests).
+#[cfg(all(test, feature = "whisper"))]
+fn loaded() -> bool {
+    KEPT.lock().map(|k| k.is_some()).unwrap_or(false)
 }
 
 /// 16 kHz mono samples, which every wrat recording is and `media::prepare`
@@ -149,5 +230,51 @@ mod tests {
         let text = super::run(std::path::Path::new(&model), &job).unwrap();
         eprintln!("{:?} in {:?}", text.trim(), started.elapsed());
         assert!(text.to_lowercase().contains("meeting"));
+    }
+
+    /// What loading the model costs a take, against the transcription itself,
+    /// loaded afresh each time and kept loaded. `--nocapture` for the numbers.
+    #[test]
+    #[ignore]
+    fn model_load_against_transcription() {
+        let (Some(model), Some(wav)) = (std::env::var_os("WRAT_TEST_MODEL"), std::env::var_os("WRAT_TEST_WAV")) else { return };
+        let model = std::path::Path::new(&model);
+        let samples = super::read_wav(std::path::Path::new(&wav)).unwrap();
+        for kept in [false, true] {
+            for round in 0..4 {
+                if !kept {
+                    super::release();
+                }
+                let t = std::time::Instant::now();
+                let ctx = super::context(model).unwrap();
+                let loaded = t.elapsed();
+                let t = std::time::Instant::now();
+                let mut state = ctx.create_state().unwrap();
+                let mut params = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 });
+                params.set_language(Some("en"));
+                state.full(params, &samples).unwrap();
+                eprintln!("{} round {round}: load {loaded:?}, transcribe {:?}", if kept { "kept" } else { "fresh" }, t.elapsed());
+            }
+        }
+    }
+
+    /// A model kept loaded to the very end must not take the process down
+    /// with it on the way out (ggml's Metal teardown aborts if one is still
+    /// loaded). Run on its own: the check is that this test process exits 0.
+    #[test]
+    #[ignore]
+    fn a_model_kept_loaded_does_not_crash_the_exit() {
+        let (Some(model), Some(wav)) = (std::env::var_os("WRAT_TEST_MODEL"), std::env::var_os("WRAT_TEST_WAV")) else { return };
+        let samples = super::read_wav(std::path::Path::new(&wav)).unwrap();
+        let ctx = super::context(std::path::Path::new(&model)).unwrap();
+        let mut state = ctx.create_state().unwrap();
+        state.full(whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy { best_of: 1 }), &samples).unwrap();
+        drop((state, ctx));
+        assert!(super::loaded());
+        // Let go by hand, then loaded again and left for the exit.
+        super::release();
+        assert!(!super::loaded());
+        super::context(std::path::Path::new(&model)).unwrap();
+        assert!(super::loaded());
     }
 }

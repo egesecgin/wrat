@@ -57,31 +57,54 @@ pub fn recordings_dir() -> PathBuf {
         .join("recordings")
 }
 
+/// The recordings folder, created owner-only if it is not there yet (and
+/// tightened if an older wrat made it readable by others).
+pub fn ensure_recordings_dir() -> PathBuf {
+    let dir = recordings_dir();
+    let _ = crate::private::dir(&dir);
+    dir
+}
+
 /// Append one entry. Best-effort, history is a nicety, never fail a
 /// transcription because the log couldn't be written.
 pub fn append(entry: &Entry) {
-    let Some(path) = file_path() else { return };
+    if let Some(path) = file_path() {
+        append_to(&path, entry);
+    }
+}
+
+/// `append` to a given log. The log and its folder are owner-only: they hold
+/// everything you said.
+pub fn append_to(path: &std::path::Path, entry: &Entry) {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = crate::private::dir(parent);
     }
     let Ok(line) = serde_json::to_string(entry) else {
         return;
     };
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
+    if let Ok(mut f) = crate::private::append(path) {
         let _ = writeln!(f, "{line}");
     }
 }
 
 /// Load all entries, newest first. Skips malformed lines rather than failing.
+/// A log or recordings folder left readable by others (an older wrat used the
+/// default permissions) is made owner-only here.
 pub fn load() -> Vec<Entry> {
     let Some(path) = file_path() else {
         return Vec::new();
     };
-    let Ok(content) = std::fs::read_to_string(&path) else {
+    crate::private::tighten(&recordings_dir());
+    load_from(&path)
+}
+
+/// `load` from a given log, tightening it and its folder first.
+pub fn load_from(path: &std::path::Path) -> Vec<Entry> {
+    if let Some(parent) = path.parent() {
+        crate::private::tighten(parent);
+    }
+    crate::private::tighten(path);
+    let Ok(content) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
     let mut entries: Vec<Entry> = content
@@ -138,9 +161,15 @@ pub fn file_identity(path: &std::path::Path) -> Option<u64> {
 /// Overwrite the log with `entries` (kept newest-first in memory, written
 /// oldest-first on disk). Used after a delete or a clear.
 pub fn save_all(entries: &[Entry]) {
-    let Some(path) = file_path() else { return };
+    if let Some(path) = file_path() {
+        save_all_to(&path, entries);
+    }
+}
+
+/// `save_all` to a given log, owner-only like `append_to`.
+pub fn save_all_to(path: &std::path::Path, entries: &[Entry]) {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = crate::private::dir(parent);
     }
     let mut body = String::new();
     for e in entries.iter().rev() {
@@ -152,7 +181,7 @@ pub fn save_all(entries: &[Entry]) {
     // Write-then-rename: a crash halfway through a plain write truncated the
     // whole history.
     let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, body).is_ok() && std::fs::rename(&tmp, &path).is_err() {
+    if crate::private::write(&tmp, body).is_ok() && std::fs::rename(&tmp, path).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
 }
@@ -216,4 +245,36 @@ pub fn prune_recordings(days: u32) -> usize {
 pub fn recordings_usage() -> (u64, usize) {
     let Ok(entries) = std::fs::read_dir(recordings_dir()) else { return (0, 0) };
     entries.flatten().filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).fold((0, 0), |(b, n), m| (b + m.len(), n + 1))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::private::mode;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn entry(text: &str) -> Entry {
+        Entry { text: text.into(), timestamp: 1, engine: String::new(), model: String::new(), audio: None }
+    }
+
+    #[test]
+    fn the_log_and_its_folder_are_owner_only() {
+        let dir = std::env::temp_dir().join(format!("wrat-history-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("wrat").join("history.jsonl");
+        append_to(&path, &entry("one"));
+        assert_eq!(mode(&path), Some(0o600));
+        assert_eq!(mode(path.parent().unwrap()), Some(0o700));
+        save_all_to(&path, &[entry("two"), entry("one")]);
+        assert_eq!(mode(&path), Some(0o600));
+        assert_eq!(load_from(&path).len(), 2);
+
+        // One an older wrat left readable by others is tightened on load.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(path.parent().unwrap(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(load_from(&path).len(), 2);
+        assert_eq!(mode(&path), Some(0o600));
+        assert_eq!(mode(path.parent().unwrap()), Some(0o700));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
