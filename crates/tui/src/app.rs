@@ -6,7 +6,7 @@ pub(crate) mod demo;
 mod look;
 #[path = "app/polish_ui.rs"]
 mod polish_ui;
-pub use polish_ui::{polish_trial_text, PolishUi};
+pub use polish_ui::{polish_trial_text, rule_language, rule_style, InputFor, ListKind, PolishUi};
 
 use crate::audio::{self, Capture};
 use crate::config::Config;
@@ -207,6 +207,8 @@ pub enum Hit {
     LookRow(usize),
     /// A row on the clean-up screen.
     PolishRow(usize),
+    /// An entry of the list beside the clean-up rows.
+    ListRow(usize),
     /// An entry in the open right-click dropdown.
     DropdownItem(usize),
     /// A row in the history list.
@@ -630,6 +632,8 @@ impl App {
             || self.key_input_engine.is_some()
             || self.hotkey_capture
             || self.hotkey_typing
+            || self.polish_ui.typing.is_some()
+            || self.polish_ui.input.is_some()
         {
             return;
         }
@@ -1287,6 +1291,7 @@ impl App {
             || self.hotkey_capture
             || self.hotkey_typing
             || self.polish_ui.typing.is_some()
+            || self.polish_ui.input.is_some()
             || (self.screen == Screen::History && self.history_searching)
             || self.screen == Screen::Onboard
     }
@@ -1393,6 +1398,11 @@ impl App {
                         }
                     }
                     Some(Hit::HistoryRow(row)) => self.history_sel = row,
+                    Some(Hit::ListRow(row)) if self.polish_ui.list_focus => {
+                        if let Some(kind) = self.polish_list() {
+                            self.polish_ui.list_sel[kind.index()] = row;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1443,7 +1453,14 @@ impl App {
                 }
                 Some(Hit::PolishRow(row)) => {
                     self.polish_ui.sel = row;
+                    self.polish_ui.list_focus = false;
                     self.polish_apply();
+                }
+                Some(Hit::ListRow(row)) => {
+                    if let Some(kind) = self.polish_list() {
+                        self.polish_ui.list_sel[kind.index()] = row;
+                        self.polish_ui.list_focus = true;
+                    }
                 }
                 None => {}
             },
@@ -2885,6 +2902,9 @@ mod tests {
             ("setup models", Box::new(|| setup_models("terminal")), &[" model ", "recommended", "42%", "cancel download"]),
             ("look", Box::new(|| look("synthwave")), &[" look ", "mic · waterfall"]),
             ("clean-up", Box::new(|| polish("moss")), &[" clean-up ", " try it "]),
+            ("dictionary", Box::new(|| polish_dictionary("rose")), &[" dictionary ", "10 words", "Kubernetes", "add › Grafa"]),
+            ("replacements", Box::new(|| polish_replacements("paper")), &[" replacements ", "you say", "it becomes", "sign off", "Thanks, ⏎ Mira"]),
+            ("app styles", Box::new(|| polish_apps("graphite")), &[" styles per app ", "Slack", "casual", "as set", "app › Obs"]),
             ("setup", Box::new(|| setup("terminal", Step::Engine)), &[" engine ", "step 2 of 7"]),
             ("mic check", Box::new(|| setup("terminal", Step::Mic)), &[" microphone ", " level ", " spectrogram "]),
             ("help", Box::new(|| help("terminal")), &[" keys ", "stop and transcribe"]),
@@ -3056,6 +3076,98 @@ mod tests {
         app.on_key(key(KeyCode::Char('x')));
         assert!(!path.exists(), "{}", app.settings.status);
         assert!(!app.settings.library[app.settings.model_idx].ready());
+    }
+
+    fn press(app: &mut App, keys: &[KeyCode]) {
+        for k in keys {
+            app.on_key(key(*k));
+        }
+    }
+
+    fn type_in(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+    }
+
+    /// Clear the input line and type `text` into it.
+    fn retype(app: &mut App, text: &str) {
+        press(app, &[KeyCode::Backspace; 80]);
+        type_in(app, text);
+    }
+
+    /// The dictionary, replacements and styles per app, each driven by keys
+    /// alone: add, edit, remove, export and import back.
+    #[test]
+    fn the_clean_up_lists_are_edited_with_keys() {
+        let home = demo::sandbox();
+        let mut app = demo::polish("terminal");
+        app.polish_ui.sel = 6;
+        press(&mut app, &[KeyCode::Enter]);
+        assert!(app.polish_ui.list_focus);
+        press(&mut app, &[KeyCode::Char('a')]);
+        assert!(app.typing(), "typing goes to the input line");
+        type_in(&mut app, "Supabase");
+        press(&mut app, &[KeyCode::Enter, KeyCode::Char('a')]);
+        type_in(&mut app, "  supabase ");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.cfg.polish.dictionary, ["Supabase"]);
+        assert!(app.polish_ui.note.as_deref().unwrap_or("").contains("already"));
+        press(&mut app, &[KeyCode::Char('a')]);
+        type_in(&mut app, "ratatui");
+        press(&mut app, &[KeyCode::Enter, KeyCode::Up, KeyCode::Char('e')]);
+        retype(&mut app, "Postgres");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.cfg.polish.dictionary, ["Postgres", "ratatui"], "edited in place");
+        let file = home.join("words.txt");
+        press(&mut app, &[KeyCode::Char('x')]);
+        retype(&mut app, file.to_str().unwrap());
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Postgres\nratatui\n");
+        press(&mut app, &[KeyCode::Char('d'), KeyCode::Char('d')]);
+        assert!(app.cfg.polish.dictionary.is_empty());
+        press(&mut app, &[KeyCode::Char('i')]);
+        retype(&mut app, file.to_str().unwrap());
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.cfg.polish.dictionary, ["Postgres", "ratatui"]);
+        press(&mut app, &[KeyCode::Esc]);
+        assert!(!app.polish_ui.list_focus);
+
+        // Replacements: the phrase, then its text, \n for a new line.
+        press(&mut app, &[KeyCode::Down, KeyCode::Enter, KeyCode::Char('a')]);
+        type_in(&mut app, "sign off");
+        press(&mut app, &[KeyCode::Enter]);
+        type_in(&mut app, "Thanks,\\nMira");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.cfg.polish.replacements.len(), 1);
+        assert_eq!(app.cfg.polish.replacements[0].text, "Thanks,\nMira");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.polish_ui.input.as_ref().map(|i| i.text.as_str()), Some("sign off"));
+        retype(&mut app, "signature");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.polish_ui.input.as_ref().map(|i| i.text.as_str()), Some("Thanks,\\nMira"));
+        press(&mut app, &[KeyCode::Enter]);
+        let said: Vec<_> = app.cfg.polish.replacements.iter().map(|r| r.say.as_str()).collect();
+        assert_eq!(said, ["signature"], "the renamed phrase left no old entry");
+        press(&mut app, &[KeyCode::Esc]);
+
+        // Styles per app: an open app by tab, its style, language and words.
+        if let Ok(mut running) = app.polish_ui.running.lock() {
+            *running = vec![("Slack".into(), "com.tinyspeck.slackmacgap".into())];
+        }
+        press(&mut app, &[KeyCode::Down, KeyCode::Enter, KeyCode::Char('a')]);
+        type_in(&mut app, "sl");
+        press(&mut app, &[KeyCode::Tab, KeyCode::Enter, KeyCode::Right, KeyCode::Right, KeyCode::Char('t'), KeyCode::Char('e')]);
+        type_in(&mut app, "no greeting");
+        press(&mut app, &[KeyCode::Enter]);
+        let rule = &app.cfg.polish.apps[0];
+        assert_eq!((rule.app.as_str(), rule.name.as_str()), ("com.tinyspeck.slackmacgap", "Slack"));
+        assert_eq!(rule.style, crate::polish::STYLES[1].0);
+        assert_eq!((rule.translate.as_str(), rule.instructions.as_str()), ("off", "no greeting"));
+        // What a take into Slack is written as now.
+        assert_eq!(crate::polish::style_for(&app.cfg, Some("com.tinyspeck.slackmacgap")), crate::polish::STYLES[1].0);
+        let shown = render(&mut app, 80, 24).join("\n");
+        assert!(shown.contains(" styles per app ") && shown.contains("Slack") && shown.contains("no greeting"), "{shown}");
     }
 
     #[test]

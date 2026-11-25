@@ -1318,10 +1318,23 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
             ("b", "preview two sources"),
             ("enter, esc", "done"),
         ],
+        Screen::Polish if app.polish_ui.list_focus => {
+            let mut r = vec![
+                ("↑↓, j k", "pick an entry"),
+                ("a", "add one"),
+                ("enter, e", "edit it"),
+                ("d, delete", "remove it"),
+            ];
+            if app.polish_list() == Some(crate::app::ListKind::Apps) {
+                r.extend([("←→", "its style"), ("t", "its language"), ("tab", "complete an app's name")]);
+            }
+            r.extend([("i", "import from a file"), ("x", "export to a file"), ("esc", "back to the rows")]);
+            r
+        }
         Screen::Polish => vec![
             ("↑↓", "pick a row"),
             ("←→", "change it"),
-            ("enter", "edit text"),
+            ("enter", "edit text, or open the list"),
             ("t", "try it on a sample"),
             ("esc", "back"),
         ],

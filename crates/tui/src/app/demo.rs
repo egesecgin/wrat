@@ -478,6 +478,72 @@ pub fn polish(theme: &str) -> App {
     app
 }
 
+/// Clean-up with an invented dictionary, the list in focus, a word being
+/// typed into the input line.
+pub fn polish_dictionary(theme: &str) -> App {
+    let mut app = polish(theme);
+    for w in ["Supabase", "ratatui", "Mira Okonkwo", "Kubernetes", "Ege Seçgin", "pgvector", "Zürich", "SwiftUI", "Tailscale", "OAuth"] {
+        crate::polish::add_word(&mut app.cfg.polish.dictionary, w);
+    }
+    app.polish_ui.sel = 6;
+    app.polish_ui.list_focus = true;
+    app.polish_ui.list_sel[0] = 3;
+    app.polish_ui.input = Some(polish_ui::ListInput { kind: ListKind::Words, what: InputFor::Word(None), text: "Grafa".into() });
+    app
+}
+
+/// Replacements: phrases and the text each becomes, one being edited.
+pub fn polish_replacements(theme: &str) -> App {
+    let mut app = polish(theme);
+    let r = &mut app.cfg.polish.replacements;
+    for (say, text) in [
+        ("my link", "https://cal.com/mira/30min"),
+        ("sign off", "Thanks,\nMira"),
+        ("my address", "Seestrasse 41, 8002 Zürich"),
+        ("standup template", "Yesterday:\nToday:\nBlockers: none"),
+        ("my email", "mira@example.com"),
+        ("todo marker", "TODO(mira):"),
+    ] {
+        crate::polish::set_replacement(r, say, text);
+    }
+    app.polish_ui.sel = 7;
+    app.polish_ui.list_focus = true;
+    app.polish_ui.list_sel[1] = 1;
+    app
+}
+
+/// Styles per app: a rule for each of four apps, one being added with a
+/// suggestion from the apps that are open.
+pub fn polish_apps(theme: &str) -> App {
+    let mut app = polish(theme);
+    let apps = &mut app.cfg.polish.apps;
+    for (id, name, style, lang, how) in [
+        ("com.apple.mail", "Mail", "email", "", "sign as Mira, keep it short"),
+        ("com.tinyspeck.slackmacgap", "Slack", "casual", "", "no greeting, lowercase is fine"),
+        ("com.microsoft.VSCode", "Visual Studio Code", "code", "off", ""),
+        ("com.apple.Notes", "Notes", "notes", "German", "bullet points"),
+    ] {
+        crate::polish::add_app_rule(apps, id, name);
+        let rule = apps.last_mut().unwrap();
+        rule.style = style.into();
+        rule.translate = lang.into();
+        rule.instructions = how.into();
+    }
+    if let Ok(mut running) = app.polish_ui.running.lock() {
+        *running = vec![
+            ("Linear".into(), "com.linear".into()),
+            ("Mail".into(), "com.apple.mail".into()),
+            ("Obsidian".into(), "md.obsidian".into()),
+            ("Slack".into(), "com.tinyspeck.slackmacgap".into()),
+        ];
+    }
+    app.polish_ui.sel = 8;
+    app.polish_ui.list_focus = true;
+    app.polish_ui.list_sel[2] = 1;
+    app.polish_ui.input = Some(polish_ui::ListInput { kind: ListKind::Apps, what: InputFor::App, text: "Obs".into() });
+    app
+}
+
 pub fn setup(theme: &str, step: Step) -> App {
     let mut app = app(theme);
     let mut ob = Onboard::new();
