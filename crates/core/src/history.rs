@@ -93,6 +93,48 @@ pub fn load() -> Vec<Entry> {
     entries
 }
 
+/// The entries written after byte `from` of the log, oldest first, and where
+/// the last whole line ends: read from there next time. A line still being
+/// written is left for then. `from` must be where a line starts (0, or what
+/// an earlier call returned); if the byte before it is not a line's end the
+/// file was rewritten meanwhile, and this says so with `None`.
+pub fn read_from(path: &std::path::Path, from: u64) -> Option<(Vec<Entry>, u64)> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return (from == 0).then(|| (Vec::new(), 0));
+    };
+    let back = from.min(1);
+    f.seek(SeekFrom::Start(from - back)).ok()?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes).ok()?;
+    if back == 1 && bytes.first() != Some(&b'\n') {
+        return None;
+    }
+    let body = &bytes[back as usize..];
+    let whole = body.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+    let entries = String::from_utf8_lossy(&body[..whole])
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    Some((entries, from + whole as u64))
+}
+
+/// Something that changes when the log is replaced rather than added to
+/// (a delete or a clear writes a new file in its place).
+pub fn file_identity(path: &std::path::Path) -> Option<u64> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(meta.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64)
+    }
+}
+
 /// Overwrite the log with `entries` (kept newest-first in memory, written
 /// oldest-first on disk). Used after a delete or a clear.
 pub fn save_all(entries: &[Entry]) {

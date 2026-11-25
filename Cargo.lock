@@ -2234,6 +2234,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "ratatui",
+ "serde_json",
  "ureq",
  "wrat-core",
 ]
@@ -2247,6 +2248,7 @@ dependencies = [
  "dirs",
  "global-hotkey",
  "hound",
+ "memchr",
  "objc2",
  "objc2-core-audio",
  "objc2-core-foundation",

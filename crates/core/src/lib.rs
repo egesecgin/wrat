@@ -25,6 +25,7 @@ pub mod palette;
 pub mod paste;
 pub mod polish;
 pub mod scene;
+pub mod search;
 pub mod service;
 #[cfg(target_os = "macos")]
 pub mod systap;

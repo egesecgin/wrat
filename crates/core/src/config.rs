@@ -47,6 +47,8 @@ pub struct Config {
     pub hotkey_both: Option<String>,
     /// Voice commands on selected text ("make this shorter").
     pub hotkey_command: Option<String>,
+    /// Brings up the native app's history, ready to search. Records nothing.
+    pub hotkey_search: Option<String>,
     /// Hold a hotkey to record only while it is held (tap still toggles).
     /// None = on, which is the default for config files written before it
     /// existed.
@@ -408,6 +410,7 @@ impl Config {
             (self.hotkey_desktop.as_deref(), Some("desktop")),
             (self.hotkey_both.as_deref(), Some("both")),
             (self.hotkey_command.as_deref(), Some("command")),
+            (self.hotkey_search.as_deref(), Some(crate::hotkeys::SEARCH)),
         ]
         .into_iter()
         .filter_map(|(combo, source)| Some((combo?.to_string(), source)))

@@ -1,4 +1,5 @@
 mod app;
+mod history_cmd;
 mod ui;
 
 // The engine room lives in wrat-core; re-exported here so every `crate::audio`
@@ -30,6 +31,9 @@ First launch opens a guided setup; rerun it anytime with `wrat setup`.
 
 COMMANDS:
   setup                guided onboarding: engine, model, mic, global hotkey
+  history [QUERY]      search what you have said (also: search); without a
+                       query, the newest 20. --copy N, --json, more with
+                       `wrat history --help`
   daemon               run the global-hotkey listener (setup installs it
                        as a login service; you rarely run this by hand)
   audio-check [SECS]   listen to system audio and say what came through
@@ -68,6 +72,12 @@ fn main() {
     let mut model_o: Option<String> = None;
     let mut device_o: Option<String> = None;
     let mut lang_o: Option<String> = None;
+
+    // `wrat history …` / `wrat search …`: its own options, then done.
+    let all: Vec<String> = std::env::args().skip(1).collect();
+    if matches!(all.first().map(String::as_str), Some("history" | "search")) {
+        exit(history_cmd::run(all[1..].to_vec()));
+    }
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {

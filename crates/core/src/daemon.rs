@@ -200,6 +200,11 @@ fn request(source: Option<&str>) {
         });
         return;
     }
+    // Searching the history is the native app's; without it, nothing to do
+    // (and certainly no recording).
+    if source == Some(crate::hotkeys::SEARCH) {
+        return;
+    }
     // Before anything takes focus: this is where the transcript should go back
     // to if auto-paste is on.
     crate::paste::remember_front_app();
@@ -360,6 +365,7 @@ pub fn take_app_signals() -> Vec<crate::hotkeys::Fired> {
             "press desktop" => Some(Fired::Press(Some("desktop"))),
             "press both" => Some(Fired::Press(Some("both"))),
             "press command" => Some(Fired::Press(Some("command"))),
+            "press search" => Some(Fired::Press(Some(crate::hotkeys::SEARCH))),
             _ => None,
         })
         .collect()

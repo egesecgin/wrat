@@ -1815,6 +1815,8 @@ impl App {
             &mut self.cfg.hotkey_desktop,
             &mut self.cfg.hotkey_both,
             &mut self.cfg.hotkey_command,
+            // The app's "Search history" shortcut, set over there.
+            &mut self.cfg.hotkey_search,
         ] {
             if slot.as_deref() == Some(text.as_str()) {
                 *slot = None;

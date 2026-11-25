@@ -16,6 +16,8 @@ serde_json = "1"
 dirs = "6"
 ureq = { version = "2", features = ["json"] }
 global-hotkey = "0.7"
+# Already in the tree through serde_json: the history search's substring scan.
+memchr = "2"
 
 # Already in the tree through cpal; used directly for the system-audio tap,
 # which cpal can only build per-output-device and never for a device with a mic.

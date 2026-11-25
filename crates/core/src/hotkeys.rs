@@ -23,6 +23,10 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 /// holding it feels immediate.
 const PTT_HOLD: std::time::Duration = std::time::Duration::from_millis(350);
 
+/// The source a "Search history" hotkey fires with. It records nothing: it
+/// brings up the history, so it is a press and never a push-to-talk release.
+pub const SEARCH: &str = "search";
+
 /// What a hotkey did.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fired {
@@ -172,7 +176,7 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
                     let since = held.lock().ok().and_then(|mut down| {
                         down.iter().position(|(id, _)| *id == event.id).map(|i| down.remove(i).1.elapsed())
                     });
-                    if ptt.load(Ordering::Relaxed) && since.map(|d| d >= PTT_HOLD).unwrap_or(false) {
+                    if ptt.load(Ordering::Relaxed) && since.map(|d| d >= PTT_HOLD).unwrap_or(false) && source != Some(SEARCH) {
                         on(Fired::Release);
                     }
                 }
@@ -518,7 +522,9 @@ fn modifier_poll_loop(
             let for_how_long = armed_at.elapsed();
             if fired {
                 // Push-to-talk: it has been recording since the hold began.
-                on(Fired::Release);
+                if source != Some(SEARCH) {
+                    on(Fired::Release);
+                }
             } else if !dirty
                 && for_how_long >= std::time::Duration::from_millis(15)
                 && for_how_long < std::time::Duration::from_millis(1200)
