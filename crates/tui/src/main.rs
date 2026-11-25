@@ -9,7 +9,7 @@ pub(crate) use wrat_core::desktop_entry;
 #[cfg(target_os = "macos")]
 pub(crate) use wrat_core::{macapp, systap};
 pub(crate) use wrat_core::{
-    audio, branding, clipboard, config, daemon, dsp, engine, history, media, onboard, paste, polish,
+    audio, clipboard, config, daemon, dsp, engine, history, media, onboard, paste, polish,
     scene, service,
 };
 
@@ -60,6 +60,8 @@ KEYS (in the app):
   l              your look: pick what the screen shows, with a live preview
   s              settings (engine, model, microphone, options)
   r              record again (from the result screen)
+  t              next colour theme (terminal follows your terminal's own)
+  ?              every key of the current screen
   q / Esc        quit
 ";
 

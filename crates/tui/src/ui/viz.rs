@@ -242,7 +242,7 @@ pub fn draw_duo(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette) {
         .paint(move |ctx: &mut Context| {
             ctx.draw(&Points {
                 coords: &axis,
-                color: theme::PANEL,
+                color: pal.heat(0.3),
             });
             for (trace, tone) in [(&s.duo_b, 0.5f32), (&s.duo_a, 0.9f32)] {
                 let color = pal.heat(tone);
@@ -1201,8 +1201,7 @@ pub fn draw_scope(f: &mut Frame, area: Rect, s: &Scene, pal: &Palette, with_bloc
         chart = chart.block(
             Block::default()
                 .borders(ratatui::widgets::Borders::TOP)
-                .border_set(super::pixel::FRAME)
-                .border_style(Style::default().fg(theme::PANEL)),
+                .border_style(Style::default().fg(pal.heat(0.35))),
         );
     }
     f.render_widget(chart, area);

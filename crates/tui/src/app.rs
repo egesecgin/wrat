@@ -1,4 +1,10 @@
+// Spelled out so the same paths hold when the screenshot example compiles
+// this file as a module of its own (examples/shots).
+#[path = "app/demo.rs"]
+pub(crate) mod demo;
+#[path = "app/look.rs"]
 mod look;
+#[path = "app/polish_ui.rs"]
 mod polish_ui;
 pub use polish_ui::{polish_trial_text, PolishUi};
 
@@ -8,6 +14,8 @@ use crate::scene::Scene;
 use crate::engine::{self, Job, ModelStatus};
 use crate::onboard::{self, Combo, HotkeyPhase, InputKind, Onboard, Step};
 use crate::{clipboard, history, service, ui};
+
+use wrat_core::search::{Filter, Index, Query};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::layout::Rect;
@@ -38,9 +46,9 @@ fn surprise(cfg: &mut Config) {
     let pick = |salt: u32, last: usize| ui::viz::pick_new(ui::viz::fresh_seed() ^ salt, views, last);
     cfg.viz = VizMode::ALL[pick(seed, pos(&cfg.viz))].name().to_string();
     cfg.viz2 = VizMode::ALL[pick(seed.rotate_left(11), pos(&cfg.viz2))].name().to_string();
-    let themes = ui::theme::PALETTES.len();
-    let t = ui::viz::pick_new(seed >> 7, themes, ui::theme::palette_index(&cfg.theme));
-    cfg.theme = ui::theme::PALETTES[t].name.to_string();
+    let themes = ui::theme::THEMES.len();
+    let t = ui::viz::pick_new(seed >> 7, themes, ui::theme::index(&cfg.theme));
+    cfg.theme = ui::theme::THEMES[t].name.to_string();
 }
 
 /// Mic and system summed into `out`, one graph's worth. The two may run at
@@ -199,7 +207,19 @@ pub enum Hit {
     DropdownItem(usize),
     /// A row in the history list.
     HistoryRow(usize),
+    /// A tab of the top bar: record, history, settings, look.
+    Tab(usize),
 }
+
+/// A take that is shown as live without a device behind it: screenshots and
+/// layout tests draw the recording screen from this.
+pub struct Staged {
+    pub device: String,
+    pub labels: Vec<&'static str>,
+}
+
+/// How many loudness readings the level history keeps (about eight seconds).
+pub const LEVEL_TRACE: usize = 240;
 
 /// What a transcription job learned besides its result.
 #[derive(Default)]
@@ -361,8 +381,12 @@ pub struct App {
     hotkey_mode: bool,
     /// When set, an exit animation is playing; quit when it finishes.
     pub exiting: Option<ExitAnim>,
-    /// This launch's randomized logo gradient.
-    pub logo: ui::logo::LogoColors,
+    /// The key overlay (`?`).
+    pub help: bool,
+    /// Loudness of each graph over the last seconds, oldest first.
+    pub levels: [VecDeque<f32>; 2],
+    /// Drawn as recording without a capture (screenshots, tests).
+    pub staged: Option<Staged>,
     /// Open right-click dropdown in settings, if any.
     pub dropdown: Option<Dropdown>,
     /// Dropped/CLI media files waiting to be transcribed.
@@ -371,8 +395,6 @@ pub struct App {
     pub current_file: Option<(String, usize, usize)>,
     /// Transcripts collected from a multi-file batch.
     batch: Vec<String>,
-    /// Last time the selection moved anywhere, drives the flash animation.
-    pulse: Option<Instant>,
     /// Fake voices for previews when there's no live signal to show.
     demo: [VecDeque<f32>; 2],
     /// Mic and system summed into one signal, for the single combined graph.
@@ -400,7 +422,14 @@ pub struct App {
     pub accessibility_hint: bool,
     /// Loaded transcription history (newest first) + cursor for the screen.
     pub history: Vec<history::Entry>,
+    /// Position in `history_view`, the entries the search lets through.
     pub history_sel: usize,
+    /// What is typed into the history search, and whether typing goes there.
+    pub history_query: String,
+    pub history_searching: bool,
+    /// Indexes into `history`, best match first.
+    pub history_view: Vec<usize>,
+    history_index: Index,
     /// Which screen History returns to on Esc.
     pub history_return: Screen,
     /// `--quick`: quit once the transcript is copied. Kept out of the config
@@ -525,12 +554,13 @@ impl App {
             take_started_tick: 0,
             hotkey_mode: false,
             exiting: None,
-            logo: ui::logo::LogoColors::random(),
+            help: false,
+            levels: [VecDeque::new(), VecDeque::new()],
+            staged: None,
             dropdown: None,
             file_queue: VecDeque::new(),
             current_file: None,
             batch: Vec::new(),
-            pulse: None,
             demo: [VecDeque::new(), VecDeque::new()],
             mix: VecDeque::new(),
             look_sel: 0,
@@ -546,6 +576,10 @@ impl App {
             accessibility_hint,
             history: Vec::new(),
             history_sel: 0,
+            history_query: String::new(),
+            history_searching: false,
+            history_view: Vec::new(),
+            history_index: Index::new(),
             history_return: Screen::Record,
             source_override,
             command_take,
@@ -599,17 +633,6 @@ impl App {
             "both" => "mic+sys",
             _ => "mic",
         }
-    }
-
-    /// 1.0 right after a selection move, decaying to 0.0 over 350 ms.
-    pub fn pulse_level(&self) -> f32 {
-        self.pulse
-            .map(|t| (1.0 - t.elapsed().as_secs_f32() / 0.35).clamp(0.0, 1.0))
-            .unwrap_or(0.0)
-    }
-
-    fn poke(&mut self) {
-        self.pulse = Some(Instant::now());
     }
 
     /// Hotkey-launched instances tuck themselves away instead of quitting
@@ -690,16 +713,37 @@ impl App {
     /// True when two graphs are on screen: mic and system recorded together
     /// and `desk.split` asks for one graph each. Otherwise they share one.
     pub fn two_panes(&self) -> bool {
-        self.cfg.desk.split
-            && (self.capture.as_ref().map(|c| c.labels.len() == 2).unwrap_or(false)
-                || (self.look_both && self.previewing()))
+        self.cfg.desk.split && (self.track_labels().len() == 2 || (self.look_both && self.previewing()))
+    }
+
+    /// A take is running (or staged as one).
+    pub fn recording(&self) -> bool {
+        self.capture.is_some() || self.staged.is_some()
+    }
+
+    /// The live tracks' labels.
+    pub fn track_labels(&self) -> &[&'static str] {
+        match (&self.capture, &self.staged) {
+            (Some(c), _) => &c.labels,
+            (None, Some(s)) => &s.labels,
+            _ => &[],
+        }
+    }
+
+    /// Name of the input being recorded.
+    pub fn input_name(&self) -> Option<&str> {
+        match (&self.capture, &self.staged) {
+            (Some(c), _) => Some(&c.device_name),
+            (None, Some(s)) => Some(&s.device),
+            _ => None,
+        }
     }
 
     /// Display label of a graph.
     pub fn pane_label(&self, pane: usize) -> &'static str {
-        self.capture
-            .as_ref()
-            .and_then(|c| c.labels.get(pane).copied())
+        self.track_labels()
+            .get(pane)
+            .copied()
             .unwrap_or(if pane == 0 { "mic" } else { "system" })
     }
 
@@ -909,7 +953,29 @@ impl App {
 
     /// Palette resolved from config, the single source for all viz colors.
     pub fn palette(&self) -> &'static ui::theme::Palette {
-        &ui::theme::PALETTES[ui::theme::palette_index(&self.cfg.theme)]
+        self.theme().graph
+    }
+
+    /// The interface colours.
+    pub fn theme(&self) -> &'static ui::theme::Theme {
+        ui::theme::by_name(&self.cfg.theme)
+    }
+
+    /// Next (or previous) colour theme.
+    fn step_theme(&mut self, dir: i32) {
+        let n = ui::theme::THEMES.len() as i32;
+        let i = ui::theme::index(&self.cfg.theme) as i32;
+        self.cfg.theme = ui::theme::THEMES[(i + dir).rem_euclid(n) as usize].name.to_string();
+    }
+
+    /// Note each graph's loudness for the level history.
+    pub(crate) fn trace_levels(&mut self) {
+        for (trace, scene) in self.levels.iter_mut().zip(self.scenes.iter()) {
+            if trace.len() >= LEVEL_TRACE {
+                trace.pop_front();
+            }
+            trace.push_back(scene.level);
+        }
     }
 
     fn tick(&mut self) {
@@ -970,6 +1036,9 @@ impl App {
                 let level = demo_voice(&mut self.demo[pane], self.ticks, pane);
                 self.scenes[pane].feed(&self.demo[pane], level);
             }
+        }
+        if live > 0 || self.previewing() {
+            self.trace_levels();
         }
         self.polish_default_model();
         // A paste that failed after the fact reports back through the job note.
@@ -1154,19 +1223,15 @@ impl App {
         if self.exiting.is_some() {
             return; // exit animation is playing, ignore input
         }
-        if matches!(
-            key.code,
-            KeyCode::Up
-                | KeyCode::Down
-                | KeyCode::Left
-                | KeyCode::Right
-                | KeyCode::Tab
-                | KeyCode::BackTab
-                | KeyCode::Enter
-                | KeyCode::Char('j')
-                | KeyCode::Char('k')
-        ) {
-            self.poke();
+        // The key overlay: `?` opens it wherever no text is being typed, any
+        // key closes it.
+        if self.help {
+            self.help = false;
+            return;
+        }
+        if key.code == KeyCode::Char('?') && !self.typing() {
+            self.help = true;
+            return;
         }
         match self.screen {
             Screen::Record => self.key_record(key.code),
@@ -1184,6 +1249,52 @@ impl App {
                 }
             }
             Screen::Polish => self.key_polish(key.code),
+        }
+    }
+
+    /// Some field is taking text, so plain keys are characters, not commands.
+    pub fn typing(&self) -> bool {
+        self.key_input_engine.is_some()
+            || self.hotkey_capture
+            || self.hotkey_typing
+            || self.polish_ui.typing.is_some()
+            || (self.screen == Screen::History && self.history_searching)
+            || self.screen == Screen::Onboard
+    }
+
+    /// The tab a screen belongs to: record, history, settings, look.
+    pub fn tab(&self) -> usize {
+        match self.screen {
+            Screen::History => 1,
+            Screen::Settings | Screen::Polish => 2,
+            Screen::Look => 3,
+            _ => 0,
+        }
+    }
+
+    /// A click on a tab of the top bar.
+    fn goto_tab(&mut self, tab: usize) {
+        if tab == self.tab() || matches!(self.screen, Screen::Onboard | Screen::Transcribing) {
+            return;
+        }
+        // Where a tab goes back to: the screen of the take, never another tab.
+        let home = match self.screen {
+            Screen::History => self.history_return,
+            Screen::Settings | Screen::Polish => self.return_to,
+            Screen::Look => self.look_return,
+            here => here,
+        };
+        if self.screen == Screen::Settings || self.screen == Screen::Polish || self.screen == Screen::Look {
+            self.cfg.save();
+        }
+        self.look_both = false;
+        self.look_finish = None;
+        self.history_searching = false;
+        match tab {
+            1 => self.open_history(home),
+            2 => self.open_settings(home),
+            3 => self.open_look(home),
+            _ => self.screen = home,
         }
     }
 
@@ -1211,7 +1322,7 @@ impl App {
                         0 => crate::config::SOURCES.iter().map(|s| s.to_string()).collect(),
                         1 => crate::config::LANGS.iter().map(|s| s.to_string()).collect(),
                         4 => VizMode::ALL.iter().map(|m| m.name().to_string()).collect(),
-                        5 => ui::theme::PALETTES.iter().map(|p| p.name.to_string()).collect(),
+                        5 => ui::theme::THEMES.iter().map(|t| t.name.to_string()).collect(),
                         7 => ui::viz::finish_choices(),
                         _ => Vec::new(),
                     };
@@ -1239,15 +1350,6 @@ impl App {
                 // Hover moves focus/selection, click then confirms.
                 match hit {
                     Some(Hit::SettingsRow { panel, row }) => {
-                        let cur = match panel {
-                            0 => self.settings.engine_idx,
-                            1 => self.settings.model_idx,
-                            2 => self.settings.device_idx,
-                            _ => self.settings.option_idx,
-                        };
-                        if self.settings.panel != panel || cur != row {
-                            self.poke();
-                        }
                         self.settings.panel = panel;
                         match panel {
                             0 => self.settings.engine_idx = row,
@@ -1258,19 +1360,10 @@ impl App {
                     }
                     Some(Hit::OnboardRow(row)) => {
                         if let Some(ob) = &mut self.onboard {
-                            if ob.sel != row {
-                                self.poke();
-                            }
-                            let ob = self.onboard.as_mut().unwrap();
                             ob.sel = row;
                         }
                     }
-                    Some(Hit::HistoryRow(row)) => {
-                        if self.history_sel != row {
-                            self.poke();
-                        }
-                        self.history_sel = row;
-                    }
+                    Some(Hit::HistoryRow(row)) => self.history_sel = row,
                     _ => {}
                 }
             }
@@ -1310,6 +1403,7 @@ impl App {
                     self.history_sel = row;
                     self.key_history(KeyCode::Enter);
                 }
+                Some(Hit::Tab(tab)) => self.goto_tab(tab),
                 Some(Hit::Viz(pane)) => {
                     self.pane = pane;
                     self.key_record(KeyCode::Char('v'));
@@ -1328,11 +1422,8 @@ impl App {
                 let down = m.kind == MouseEventKind::ScrollDown;
                 match self.screen {
                     Screen::Record => {
-                        // Wheel over the record screen surfs the palettes.
-                        let n = ui::theme::PALETTES.len();
-                        let i = ui::theme::palette_index(&self.cfg.theme);
-                        let next = if down { (i + 1) % n } else { (i + n - 1) % n };
-                        self.cfg.theme = ui::theme::PALETTES[next].name.to_string();
+                        // Wheel over the record screen surfs the themes.
+                        self.step_theme(if down { 1 } else { -1 });
                         self.cfg.save();
                     }
                     Screen::Settings => {
@@ -1370,9 +1461,7 @@ impl App {
             KeyCode::Char('l') => self.open_look(Screen::Record),
             KeyCode::Char('g') => crate::paste::open_audio_permission(),
             KeyCode::Char('t') => {
-                let n = ui::theme::PALETTES.len();
-                let i = ui::theme::palette_index(&self.cfg.theme);
-                self.cfg.theme = ui::theme::PALETTES[(i + 1) % n].name.to_string();
+                self.step_theme(1);
                 self.cfg.save();
             }
             KeyCode::Char('s') => self.open_settings(Screen::Record),
@@ -1437,29 +1526,80 @@ impl App {
     fn open_history(&mut self, from: Screen) {
         self.finish_at = None;
         self.finishing = None;
-        self.history = history::load();
-        self.history_sel = 0;
+        self.set_history(history::load());
         self.history_return = from;
         self.screen = Screen::History;
     }
 
+    /// Take a new history (newest first) and search it again.
+    pub(crate) fn set_history(&mut self, entries: Vec<history::Entry>) {
+        self.history = entries;
+        self.history_index = Index::build(self.history.iter().rev().cloned().collect());
+        self.history_sel = 0;
+        self.run_history_search();
+    }
+
+    /// Filter the history by what is typed, best match first.
+    pub(crate) fn run_history_search(&mut self) {
+        let n = self.history.len();
+        let hits = self.history_index.search(&Query::parse(&self.history_query), &Filter::default());
+        self.history_view = hits
+            .ids
+            .iter()
+            .filter_map(|&id| n.checked_sub(id as usize + 1))
+            .collect();
+        self.history_sel = self.history_sel.min(self.history_view.len().saturating_sub(1));
+    }
+
+    /// The history entry under the cursor.
+    pub fn history_selected(&self) -> Option<(usize, &history::Entry)> {
+        let i = *self.history_view.get(self.history_sel)?;
+        Some((i, self.history.get(i)?))
+    }
+
     fn key_history(&mut self, code: KeyCode) {
+        // Typing into the search: every character narrows the list as you go.
+        if self.history_searching {
+            match code {
+                KeyCode::Esc => {
+                    self.history_searching = false;
+                    self.history_query.clear();
+                    self.run_history_search();
+                }
+                KeyCode::Enter | KeyCode::Down | KeyCode::Tab => self.history_searching = false,
+                KeyCode::Backspace => {
+                    self.history_query.pop();
+                    self.history_sel = 0;
+                    self.run_history_search();
+                }
+                KeyCode::Char(c) => {
+                    self.history_query.push(c);
+                    self.history_sel = 0;
+                    self.run_history_search();
+                }
+                _ => {}
+            }
+            return;
+        }
         match code {
+            KeyCode::Char('/') => self.history_searching = true,
+            KeyCode::Esc if !self.history_query.is_empty() => {
+                self.history_query.clear();
+                self.run_history_search();
+            }
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Char('q') => {
                 self.screen = self.history_return;
             }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.history_sel = self.history_sel.saturating_sub(1);
-                self.poke();
             }
             KeyCode::Down | KeyCode::Char('j') => {
-                if !self.history.is_empty() {
-                    self.history_sel = (self.history_sel + 1).min(self.history.len() - 1);
+                if !self.history_view.is_empty() {
+                    self.history_sel = (self.history_sel + 1).min(self.history_view.len() - 1);
                 }
-                self.poke();
             }
             KeyCode::Enter | KeyCode::Char('c') => {
-                if let Some(entry) = self.history.get(self.history_sel) {
+                if let Some((_, entry)) = self.history_selected() {
                     if clipboard::copy(&entry.text).is_ok() {
                         self.copied_at = Some(Instant::now());
                         self.settings.status = "copied to clipboard".into();
@@ -1469,20 +1609,22 @@ impl App {
             KeyCode::Char('o') => {
                 // Reveal this entry's kept audio, or the recordings folder.
                 let target = self
-                    .history
-                    .get(self.history_sel)
-                    .and_then(|e| e.audio.clone())
+                    .history_selected()
+                    .and_then(|(_, e)| e.audio.clone())
                     .filter(|p| std::path::Path::new(p).exists())
                     .map(PathBuf::from)
                     .unwrap_or_else(history::recordings_dir);
                 let _ = std::fs::create_dir_all(history::recordings_dir());
                 history::reveal(&target);
             }
-            KeyCode::Char('d') if self.history_sel < self.history.len() => {
-                self.history.remove(self.history_sel);
-                history::save_all(&self.history);
-                if self.history_sel >= self.history.len() {
-                    self.history_sel = self.history.len().saturating_sub(1);
+            KeyCode::Char('d') => {
+                if let Some((i, _)) = self.history_selected() {
+                    let sel = self.history_sel;
+                    let mut entries = std::mem::take(&mut self.history);
+                    entries.remove(i);
+                    history::save_all(&entries);
+                    self.set_history(entries);
+                    self.history_sel = sel.min(self.history_view.len().saturating_sub(1));
                 }
             }
             _ => {}
@@ -1973,11 +2115,7 @@ impl App {
                     4 => {
                         self.set_view(0, self.viz_modes[0].next());
                     }
-                    5 => {
-                        let n = ui::theme::PALETTES.len();
-                        let i = ui::theme::palette_index(&self.cfg.theme);
-                        self.cfg.theme = ui::theme::PALETTES[(i + 1) % n].name.to_string();
-                    }
+                    5 => self.step_theme(1),
                     6 => self.cfg.randomize = !self.cfg.randomize,
                     7 => {
                         let choices = ui::viz::finish_choices();
@@ -2598,9 +2736,97 @@ mod tests {
     #[test]
     fn both_sources_draw_one_graph_unless_split() {
         let one = preview_both(false);
-        assert!(!one.contains("mic ·") && !one.contains("system ·"), "split off drew two graphs");
+        assert!(!one.contains("system ·"), "split off drew two graphs");
         let two = preview_both(true);
         assert!(two.contains("mic ·") && two.contains("system ·"), "split on did not draw two graphs");
+    }
+
+    fn render(app: &mut App, w: u16, h: u16) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+        term.draw(|f| ui::draw(f, app)).unwrap();
+        let buf = term.backend().buffer();
+        (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect()).collect()
+    }
+
+    /// Every screen at the smallest supported size and a big one: nothing
+    /// panics, every panel title and the tabs are whole, the key bar is there.
+    #[test]
+    fn screens_fit_small_and_large_windows() {
+        use demo::*;
+        type Make = Box<dyn Fn() -> App>;
+        let screens: Vec<(&str, Make, &[&str])> = vec![
+            ("record", Box::new(|| recording("terminal", VizMode::Waterfall)), &["mic · waterfall", " time ", " level ", " loudness ", " take ", "REC"]),
+            ("both", Box::new(|| recording_both("magma")), &["mic · waterfall", "system · bars", " level "]),
+            ("transcribing", Box::new(|| transcribing("ice")), &[" job ", "transcribing"]),
+            ("result", Box::new(|| result("paper")), &[" transcript ", "copied"]),
+            ("tucked", Box::new(|| tucked("terminal")), &[" last take "]),
+            ("history", Box::new(|| history("aurora", "")), &[" search ", " transcripts ", "when", "Reply to Jonas"]),
+            ("settings", Box::new(|| settings_screen("ember")), &[" engine ", " model ", " microphone ", " options ", "theme"]),
+            ("look", Box::new(|| look("synthwave")), &[" look ", "mic · waterfall"]),
+            ("clean-up", Box::new(|| polish("moss")), &[" clean-up ", " try it "]),
+            ("setup", Box::new(|| setup("terminal", Step::Engine)), &[" engine ", "step 2 of 7"]),
+            ("mic check", Box::new(|| setup("terminal", Step::Mic)), &[" microphone ", " level ", " spectrogram "]),
+            ("help", Box::new(|| help("terminal")), &[" keys ", "stop and transcribe"]),
+        ];
+        let mut apps: Vec<App> = screens.iter().map(|(_, make, _)| make()).collect();
+        for (w, h) in [(80, 24), (160, 50)] {
+            for ((name, _, wanted), app) in screens.iter().zip(apps.iter_mut()) {
+                let rows = render(app, w, h);
+                let all = rows.join("\n");
+                for want in *wanted {
+                    assert!(all.contains(want), "{name} at {w}x{h} lacks {want:?}:\n{all}");
+                }
+                if *name != "setup" && *name != "mic check" {
+                    for tab in ui::TABS {
+                        assert!(rows[0].contains(tab), "{name} at {w}x{h}: tab {tab} clipped");
+                    }
+                }
+                let last = &rows[h as usize - 1];
+                match *name {
+                    "help" => {}
+                    // Setup has its keys, but no key list to point at.
+                    "setup" | "mic check" => assert!(last.contains("quit"), "{name} at {w}x{h}: no key bar"),
+                    _ => assert!(last.contains("? keys"), "{name} at {w}x{h}: no key bar"),
+                }
+            }
+        }
+        // Tiny windows only have to survive.
+        for (w, h) in [(20, 6), (1, 1), (50, 12)] {
+            for app in apps.iter_mut() {
+                render(app, w, h);
+            }
+        }
+    }
+
+    #[test]
+    fn history_search_narrows_as_you_type() {
+        let mut app = demo::history("terminal", "");
+        let all = app.history_view.len();
+        assert_eq!(all, app.history.len());
+        app.key_history(KeyCode::Char('/'));
+        for c in "slide".chars() {
+            app.key_history(KeyCode::Char(c));
+        }
+        assert!(app.history_view.len() < all && !app.history_view.is_empty());
+        let (_, hit) = app.history_selected().unwrap();
+        assert!(hit.text.to_lowercase().contains("slide"));
+        // Typing went to the field, not to the screen's keys.
+        assert!(app.screen == Screen::History);
+        app.key_history(KeyCode::Esc);
+        assert_eq!(app.history_view.len(), all);
+        assert!(!app.history_searching);
+    }
+
+    #[test]
+    fn question_mark_opens_the_key_list_and_any_key_closes_it() {
+        let mut app = demo::app("terminal");
+        app.screen = Screen::Settings;
+        let key = |c| crossterm::event::KeyEvent::new(c, KeyModifiers::empty());
+        app.on_key(key(KeyCode::Char('?')));
+        assert!(app.help);
+        app.on_key(key(KeyCode::Down));
+        assert!(!app.help);
+        assert_eq!(app.settings.option_idx, 0, "the closing key did something else too");
     }
 
     #[test]
