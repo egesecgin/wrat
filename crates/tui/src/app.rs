@@ -6,12 +6,12 @@ pub(crate) mod demo;
 mod look;
 #[path = "app/polish_ui.rs"]
 mod polish_ui;
-pub use polish_ui::{polish_trial_text, PolishUi};
+pub use polish_ui::{polish_trial_text, rule_language, rule_style, InputFor, ListKind, PolishUi};
 
 use crate::audio::{self, Capture};
 use crate::config::Config;
 use crate::scene::Scene;
-use crate::engine::{self, Job, ModelStatus};
+use crate::engine::{self, library, Job, ModelStatus};
 use crate::onboard::{self, Combo, HotkeyPhase, InputKind, Onboard, Step};
 use crate::{clipboard, history, service, ui};
 
@@ -46,9 +46,13 @@ fn surprise(cfg: &mut Config) {
     let pick = |salt: u32, last: usize| ui::viz::pick_new(ui::viz::fresh_seed() ^ salt, views, last);
     cfg.viz = VizMode::ALL[pick(seed, pos(&cfg.viz))].name().to_string();
     cfg.viz2 = VizMode::ALL[pick(seed.rotate_left(11), pos(&cfg.viz2))].name().to_string();
-    let themes = ui::theme::THEMES.len();
-    let t = ui::viz::pick_new(seed >> 7, themes, ui::theme::index(&cfg.theme));
-    cfg.theme = ui::theme::THEMES[t].name.to_string();
+    // The fixed themes only: "custom" and "follow the app" are the app's
+    // colours, not a roll of the dice. Written to the terminal's own theme,
+    // never to the palette the app reads.
+    let themes = &ui::theme::THEMES;
+    let now = themes.iter().position(|t| t.name == ui::theme::chosen(cfg)).unwrap_or(0);
+    let t = ui::viz::pick_new(seed >> 7, themes.len(), now);
+    cfg.look.theme = themes[t].name.to_string();
 }
 
 /// Mic and system summed into `out`, one graph's worth. The two may run at
@@ -203,6 +207,8 @@ pub enum Hit {
     LookRow(usize),
     /// A row on the clean-up screen.
     PolishRow(usize),
+    /// An entry of the list beside the clean-up rows.
+    ListRow(usize),
     /// An entry in the open right-click dropdown.
     DropdownItem(usize),
     /// A row in the history list.
@@ -272,14 +278,24 @@ pub struct SettingsState {
     pub option_idx: usize,
     pub engines: Vec<EngineRow>,
     pub models: Vec<engine::ModelInfo>,
+    /// The engine's model library, row for row with `models` (empty for a
+    /// cloud engine): size, what it is good at, whether it is here.
+    pub library: Vec<library::Model>,
+    /// The model the library suggests for this machine.
+    pub recommended: String,
+    /// What wrat's model folder takes on disk.
+    pub disk: u64,
+    /// A model `x` was pressed on once; a second `x` deletes it.
+    pub confirm_delete: Option<String>,
     pub devices: Vec<String>,
     pub status: String,
 }
 
 // source, language, quit-after-copy, keep, viz, theme, surprise, done-anim,
 // hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk,
-// hotkey (voice command), auto-paste, look, clean-up, mic + desktop graphs
-pub const OPTION_COUNT: usize = 17;
+// hands-free lock, hotkey (voice command), auto-paste, look, clean-up,
+// mic + desktop graphs
+pub const OPTION_COUNT: usize = 18;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -291,9 +307,28 @@ impl SettingsState {
             option_idx: 0,
             engines: Vec::new(),
             models: Vec::new(),
+            library: Vec::new(),
+            recommended: String::new(),
+            disk: 0,
+            confirm_delete: None,
             devices: Vec::new(),
             status: String::new(),
         }
+    }
+
+    /// The engine's models and the library's view of them, read again (after
+    /// a download, a delete, or a change of engine). Touches no devices.
+    pub(crate) fn refresh_models(&mut self, cfg: &Config) {
+        self.models = engine::models(&cfg.engine);
+        self.library = library::list(&cfg.engine);
+        if self.library.len() != self.models.len() {
+            self.library.clear();
+        }
+        self.recommended = if self.library.is_empty() { String::new() } else { library::recommended(&cfg.engine).to_string() };
+        self.disk = library::disk_use();
+        self.confirm_delete = None;
+        let current = cfg.model_for(&cfg.engine);
+        self.model_idx = self.models.iter().position(|m| m.id == current).unwrap_or(0);
     }
 
     fn refresh(&mut self, cfg: &Config) {
@@ -310,13 +345,7 @@ impl SettingsState {
             .position(|id| *id == cfg.engine)
             .unwrap_or(0);
 
-        self.models = engine::models(&cfg.engine);
-        let current = cfg.model_for(&cfg.engine);
-        self.model_idx = self
-            .models
-            .iter()
-            .position(|m| m.id == current)
-            .unwrap_or(0);
+        self.refresh_models(cfg);
 
         self.devices = audio::list_devices().unwrap_or_default();
         self.device_idx = match &cfg.device {
@@ -447,6 +476,15 @@ pub struct App {
     /// take started by hand picked up whatever app some earlier hotkey press
     /// had left on file, and pasted there.
     take_front: Option<String>,
+    /// Hands-free lock: a held hotkey let go and tapped again at once keeps
+    /// the take recording (with `double_tap_lock` on).
+    latch: wrat_core::hotkeys::Latch,
+    /// Edit selection: the text selected in the app in front, copied as the
+    /// take started.
+    selection: Option<String>,
+    /// The clipboard from before the selection was copied, put back once the
+    /// edited text has been pasted.
+    clipboard_before: Option<String>,
     /// Follow the config file while running, so a change made in the app or
     /// another window shows up here. Off when command-line flags overrode
     /// settings for this run: re-reading the file would silently undo them.
@@ -584,6 +622,9 @@ impl App {
             source_override,
             command_take,
             take_front: None,
+            latch: Default::default(),
+            selection: None,
+            clipboard_before: None,
             quick,
             follow_config: true,
         }
@@ -604,6 +645,8 @@ impl App {
             || self.key_input_engine.is_some()
             || self.hotkey_capture
             || self.hotkey_typing
+            || self.polish_ui.typing.is_some()
+            || self.polish_ui.input.is_some()
         {
             return;
         }
@@ -633,6 +676,12 @@ impl App {
             "both" => "mic+sys",
             _ => "mic",
         }
+    }
+
+    /// The take is locked on hands-free: let-goes mean nothing, the next
+    /// press of the hotkey stops it.
+    pub fn locked(&self) -> bool {
+        self.latch.locked() && self.recording()
     }
 
     /// Hotkey-launched instances tuck themselves away instead of quitting
@@ -670,17 +719,43 @@ impl App {
     }
 
     /// Hand the text to the app the take started from, off the UI thread (it
-    /// waits for the focus switch).
+    /// waits for the focus switch). After an edit of the selection, the
+    /// clipboard gets back what it held before, once the paste has landed; a
+    /// paste that failed leaves the text there to paste by hand.
     fn paste_back(&mut self) {
+        let before = self.clipboard_before.take();
         let Some(app) = self.take_front.clone() else { return };
         let note = self.job_note.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = crate::paste::paste_into(&app) {
+        std::thread::spawn(move || match crate::paste::paste_into(&app) {
+            Ok(()) => crate::paste::restore_clipboard(before, Duration::from_millis(400)),
+            Err(e) => {
                 if let Ok(mut n) = note.lock() {
                     n.warning = Some(e);
                 }
             }
         });
+    }
+
+    /// Edit selection, as the app does it: copy what is selected in the app
+    /// in front right now, while it still has the focus, and keep the
+    /// clipboard it replaced. When that can't be done (no Accessibility,
+    /// nothing selected, not a Mac) the take copies it afterwards instead.
+    fn begin_selection_grab(&mut self) {
+        self.put_clipboard_back();
+        self.selection = None;
+        #[cfg(target_os = "macos")]
+        if let Ok((selection, before)) = crate::paste::grab_selection() {
+            self.selection = Some(selection);
+            self.clipboard_before = before;
+        }
+    }
+
+    /// A take that copied the selection ended without pasting anything: the
+    /// clipboard goes back to what it held.
+    fn put_clipboard_back(&mut self) {
+        if let Some(before) = self.clipboard_before.take() {
+            crate::paste::restore_clipboard(Some(before), Duration::ZERO);
+        }
     }
 
     /// The recording kept for this take, if keep-recordings is on and one was
@@ -878,37 +953,7 @@ impl App {
             // used to ignore them, which left the queue uneaten and let the
             // daemon start a *second* window on the next tap.
             for signal in crate::daemon::take_signals() {
-                match signal {
-                    crate::daemon::Signal::Toggle(source) => {
-                        // A source-pinning hotkey wins over the setting for as
-                        // long as you keep using it; a plain tap clears it.
-                        self.command_take = source.as_deref() == Some("command");
-                        self.source_override =
-                            source.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
-                        // Every tap also pulls the window back to the front, it
-                        // may have been buried while you worked in another app.
-                        #[cfg(target_os = "macos")]
-                        self.raise_window();
-                        // The hotkey only ever starts and finishes a recording,
-                        // it never quits wrat. Quitting is `q` or the terminal.
-                        match self.screen {
-                            Screen::Record if self.capture.is_some() => self.stop_and_transcribe(),
-                            Screen::Transcribing => {} // let it finish
-                            // Already showed a result: a tap starts a fresh take.
-                            _ => {
-                                self.restart_recording();
-                                self.take_front = crate::paste::front_app();
-                            }
-                        }
-                    }
-                    // Push-to-talk released: only ever ends a take, never
-                    // starts one, so a stray release can't open the mic.
-                    crate::daemon::Signal::Stop => {
-                        if self.screen == Screen::Record && self.capture.is_some() {
-                            self.stop_and_transcribe();
-                        }
-                    }
-                }
+                self.on_signal(signal);
             }
             // Both timers belong to the result screen. Opening settings or
             // history during the "copied" beat used to get yanked away into
@@ -952,20 +997,22 @@ impl App {
     }
 
     /// Palette resolved from config, the single source for all viz colors.
-    pub fn palette(&self) -> &'static ui::theme::Palette {
+    pub fn palette(&self) -> ui::theme::Palette {
         self.theme().graph
     }
 
     /// The interface colours.
-    pub fn theme(&self) -> &'static ui::theme::Theme {
-        ui::theme::by_name(&self.cfg.theme)
+    pub fn theme(&self) -> ui::theme::Theme {
+        ui::theme::resolve(&self.cfg)
     }
 
-    /// Next (or previous) colour theme.
+    /// Next (or previous) colour theme. The terminal's own setting: the
+    /// palette the app draws with is left as it is.
     fn step_theme(&mut self, dir: i32) {
-        let n = ui::theme::THEMES.len() as i32;
-        let i = ui::theme::index(&self.cfg.theme) as i32;
-        self.cfg.theme = ui::theme::THEMES[(i + dir).rem_euclid(n) as usize].name.to_string();
+        let choices = &ui::theme::CHOICES;
+        let n = choices.len() as i32;
+        let i = choices.iter().position(|c| *c == ui::theme::chosen(&self.cfg)).unwrap_or(0) as i32;
+        self.cfg.look.theme = choices[(i + dir).rem_euclid(n) as usize].to_string();
     }
 
     /// Note each graph's loudness for the level history.
@@ -1040,6 +1087,10 @@ impl App {
         if live > 0 || self.previewing() {
             self.trace_levels();
         }
+        // Let go of a held hotkey and no tap followed: that was the stop.
+        if self.latch.due(Instant::now()) && self.screen == Screen::Record && self.recording() {
+            self.stop_and_transcribe();
+        }
         self.polish_default_model();
         // A paste that failed after the fact reports back through the job note.
         if let Ok(mut n) = self.job_note.lock() {
@@ -1054,6 +1105,60 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         self.keep_visible();
+    }
+
+    /// A hotkey reached us through the daemon: a press (toggle) or a held
+    /// one let go (stop).
+    fn on_signal(&mut self, signal: crate::daemon::Signal) {
+        match signal {
+            crate::daemon::Signal::Toggle(source) => {
+                let recording = self.screen == Screen::Record && self.recording();
+                // The tap right after letting go of a held hotkey locks
+                // the take on: it keeps recording, nothing else changes.
+                if recording && self.latch.press(Instant::now()) {
+                    return;
+                }
+                let command = source.as_deref() == Some("command");
+                // Edit selection copies the selection while the app it
+                // is in still has the focus: before this window is
+                // raised over it.
+                if command && !recording && self.screen != Screen::Transcribing {
+                    self.begin_selection_grab();
+                }
+                // A source-pinning hotkey wins over the setting for as
+                // long as you keep using it; a plain tap clears it.
+                self.command_take = command;
+                self.source_override =
+                    source.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
+                // Every tap also pulls the window back to the front, it
+                // may have been buried while you worked in another app.
+                #[cfg(target_os = "macos")]
+                self.raise_window();
+                // The hotkey only ever starts and finishes a recording,
+                // it never quits wrat. Quitting is `q` or the terminal.
+                match self.screen {
+                    Screen::Record if self.capture.is_some() => self.stop_and_transcribe(),
+                    Screen::Transcribing => {} // let it finish
+                    // Already showed a result: a tap starts a fresh take.
+                    _ => {
+                        self.restart_recording();
+                        self.take_front = crate::paste::front_app();
+                    }
+                }
+            }
+            // Push-to-talk released: only ever ends a take, never
+            // starts one, so a stray release can't open the mic.
+            // With the hands-free lock on, the stop waits a moment for
+            // the tap that locks the take (see `tick`).
+            crate::daemon::Signal::Stop => {
+                if self.screen == Screen::Record
+                    && self.recording()
+                    && self.latch.release(self.cfg.double_tap_lock, Instant::now())
+                {
+                    self.stop_and_transcribe();
+                }
+            }
+        }
     }
 
     fn ticks_since_take(&self) -> u32 {
@@ -1107,6 +1212,7 @@ impl App {
                     self.transcribe_took = self.transcribe_started.map(|t| t.elapsed());
                     match result {
                         Ok(text) if text.trim().is_empty() => {
+                            self.put_clipboard_back();
                             self.transcript = None;
                             // A silent desktop recording is nearly always the
                             // macOS system-audio permission rather than actual
@@ -1156,6 +1262,7 @@ impl App {
                             }
                         }
                         Err(e) => {
+                            self.put_clipboard_back();
                             self.transcript = None;
                             self.error = Some(e);
                         }
@@ -1184,15 +1291,16 @@ impl App {
                     // sit there downloaded until a second Enter picked it.
                     self.cfg.models.insert(dl.engine.clone(), dl.model_id.clone());
                     self.cfg.save();
-                    format!("✓ {} downloaded and selected", dl.model_id)
+                    format!("✓ {} downloaded and selected", short_id(&dl.model_id))
                 }
-                Err(e) => format!("download failed: {e}"),
+                Err(e) if e == library::CANCELLED => format!("download of {} cancelled, nothing was kept", short_id(&dl.model_id)),
+                Err(e) => format!("✗ download failed: {e}"),
             };
             self.settings.status = status.clone();
             if let Some(ob) = &mut self.onboard {
                 ob.status = status;
             }
-            self.settings.refresh(&self.cfg);
+            self.settings.refresh_models(&self.cfg);
         }
 
         // Finished install / warm-up job (onboarding)?
@@ -1258,6 +1366,7 @@ impl App {
             || self.hotkey_capture
             || self.hotkey_typing
             || self.polish_ui.typing.is_some()
+            || self.polish_ui.input.is_some()
             || (self.screen == Screen::History && self.history_searching)
             || self.screen == Screen::Onboard
     }
@@ -1322,7 +1431,7 @@ impl App {
                         0 => crate::config::SOURCES.iter().map(|s| s.to_string()).collect(),
                         1 => crate::config::LANGS.iter().map(|s| s.to_string()).collect(),
                         4 => VizMode::ALL.iter().map(|m| m.name().to_string()).collect(),
-                        5 => ui::theme::THEMES.iter().map(|t| t.name.to_string()).collect(),
+                        5 => ui::theme::CHOICES.iter().map(|t| ui::theme::label(t).to_string()).collect(),
                         7 => ui::viz::finish_choices(),
                         _ => Vec::new(),
                     };
@@ -1364,6 +1473,11 @@ impl App {
                         }
                     }
                     Some(Hit::HistoryRow(row)) => self.history_sel = row,
+                    Some(Hit::ListRow(row)) if self.polish_ui.list_focus => {
+                        if let Some(kind) = self.polish_list() {
+                            self.polish_ui.list_sel[kind.index()] = row;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1414,7 +1528,14 @@ impl App {
                 }
                 Some(Hit::PolishRow(row)) => {
                     self.polish_ui.sel = row;
+                    self.polish_ui.list_focus = false;
                     self.polish_apply();
+                }
+                Some(Hit::ListRow(row)) => {
+                    if let Some(kind) = self.polish_list() {
+                        self.polish_ui.list_sel[kind.index()] = row;
+                        self.polish_ui.list_focus = true;
+                    }
                 }
                 None => {}
             },
@@ -1467,6 +1588,13 @@ impl App {
             KeyCode::Char('s') => self.open_settings(Screen::Record),
             KeyCode::Char('h') => self.open_history(Screen::Record),
             KeyCode::Char('r') if self.capture.is_none() => self.restart_recording(),
+            // CLEAN MODE HOOK. Core is getting a three-way clean-up setting
+            // (always / on a key / off). Once it lands: in "on a key" mode the
+            // clean key pressed here, during the take, marks this take for
+            // clean-up (shown in the status bar like "locked"), and
+            // `stop_and_transcribe` hands that mark to the `TakeJob`; "always"
+            // and "off" need nothing here. Deliberately not wired yet; `u` on
+            // the result screen still swaps the cleaned and the raw text.
             _ => {}
         }
     }
@@ -1854,6 +1982,22 @@ impl App {
             return;
         }
 
+        // A delete waits for a second `x`; any other key calls it off.
+        if code != KeyCode::Char('x') && self.settings.confirm_delete.take().is_some() {
+            self.settings.status.clear();
+            if code == KeyCode::Esc {
+                return;
+            }
+        }
+        if self.settings.panel == 1 {
+            let sel = self.settings.model_idx;
+            match code {
+                KeyCode::Char('d') => return self.download_selected(sel),
+                KeyCode::Char('x') => return self.delete_selected(sel),
+                KeyCode::Char('c') => return self.cancel_download(),
+                _ => {}
+            }
+        }
         let s = &mut self.settings;
         match code {
             KeyCode::Esc | KeyCode::Char('s') | KeyCode::Char('q') => {
@@ -2027,7 +2171,10 @@ impl App {
             4 => {
                 self.set_view(0, VizMode::from_name(value));
             }
-            5 => self.cfg.theme = value.to_string(),
+            5 => {
+                let name = ui::theme::CHOICES.iter().find(|c| ui::theme::label(c) == value).unwrap_or(&"terminal");
+                self.cfg.look.theme = name.to_string();
+            }
             7 => self.cfg.finish_anim = value.to_string(),
             _ => return,
         }
@@ -2064,13 +2211,7 @@ impl App {
                     return;
                 };
                 match &model.status {
-                    ModelStatus::NeedsDownload { url, dest } => {
-                        if self.download.is_some() {
-                            self.settings.status = "a download is already running".into();
-                        } else {
-                            self.start_download(model.id.clone(), url.clone(), dest.clone());
-                        }
-                    }
+                    ModelStatus::NeedsDownload { .. } => self.start_download(model.id.clone()),
                     _ => {
                         self.cfg
                             .models
@@ -2127,7 +2268,15 @@ impl App {
                         self.settings.status = format!("done animation: {}", self.cfg.finish_anim);
                     }
                     11 => self.cfg.push_to_talk = Some(!self.cfg.push_to_talk()),
-                    13 => {
+                    12 => {
+                        self.cfg.double_tap_lock = !self.cfg.double_tap_lock;
+                        self.settings.status = match (self.cfg.double_tap_lock, self.cfg.push_to_talk()) {
+                            (true, true) => "hands-free lock: holding the hotkey, let go and tap it again at once to keep recording".into(),
+                            (true, false) => "hands-free lock is on, and works once push to talk is on".into(),
+                            (false, _) => "hands-free lock off: letting go of the hotkey stops".into(),
+                        };
+                    }
+                    14 => {
                         self.cfg.auto_paste = !self.cfg.auto_paste;
                         self.settings.status = if self.cfg.auto_paste {
                             crate::paste::setup_hint().to_string()
@@ -2135,15 +2284,15 @@ impl App {
                             "transcripts wait in the clipboard".to_string()
                         };
                     }
-                    14 => {
+                    15 => {
                         self.open_look(Screen::Settings);
                         return;
                     }
-                    15 => {
+                    16 => {
                         self.open_polish();
                         return;
                     }
-                    16 => {
+                    17 => {
                         self.cfg.desk.split = !self.cfg.desk.split;
                         self.pane = 0;
                         self.settings.status = if self.cfg.desk.split {
@@ -2152,9 +2301,9 @@ impl App {
                             "mic + desktop: one graph of both".into()
                         };
                     }
-                    // 8 main, 9 system audio, 10 mic+system, 12 voice command
+                    // 8 main, 9 system audio, 10 mic+system, 13 voice command
                     slot => {
-                        self.hotkey_slot = if slot == 12 { 3 } else { slot.saturating_sub(8) };
+                        self.hotkey_slot = if slot == 13 { 3 } else { slot.saturating_sub(8) };
                         self.hotkey_capture = true;
                         self.settings.status = format!(
                             "press the new {} now (needs ctrl/alt) · t types one · x removes it · esc cancels",
@@ -2303,6 +2452,13 @@ impl App {
                 }
                 KeyCode::Char('s') => self.onboard_start_mic(),
                 KeyCode::Char('q') => self.should_quit = true,
+                KeyCode::Char('c') => {
+                    self.cancel_download();
+                    let status = self.settings.status.clone();
+                    if let Some(ob) = &mut self.onboard {
+                        ob.status = status;
+                    }
+                }
                 KeyCode::Enter => {
                     if ob.install.is_some() || self.download.is_some() {
                         ob.status = "still working, hold on".into();
@@ -2317,9 +2473,7 @@ impl App {
                     self.cfg.save();
                     match model.status {
                         ModelStatus::Installed | ModelStatus::Cloud => self.onboard_start_mic(),
-                        ModelStatus::NeedsDownload { url, dest } => {
-                            self.start_download(model.id, url, dest);
-                        }
+                        ModelStatus::NeedsDownload { .. } => self.start_download(model.id),
                         ModelStatus::AutoDownload => {
                             let ob = self.onboard.as_mut().unwrap();
                             ob.status.clear();
@@ -2567,13 +2721,81 @@ impl App {
         self.restart_recording();
     }
 
-    fn start_download(&mut self, model_id: String, url: String, dest: PathBuf) {
-        let dl = Download::start(&self.cfg.engine, &model_id, url, dest);
-        self.settings.status = format!("downloading {}…", dl.model_id);
-        self.download = Some(dl);
+    /// Fetch a model of the current engine from the library: pinned,
+    /// checksummed, with progress; `c` cancels it.
+    fn start_download(&mut self, model_id: String) {
+        if self.download.is_some() {
+            self.settings.status = "a download is already running, c cancels it".into();
+            return;
+        }
+        match library::download(&self.cfg.engine, &model_id) {
+            Ok(dl) => {
+                self.settings.status = format!("downloading {}", short_id(&model_id));
+                self.download = Some(dl);
+            }
+            Err(e) => self.settings.status = format!("✗ {e}"),
+        }
+        if let Some(ob) = &mut self.onboard {
+            ob.status.clear();
+        }
+    }
+
+    /// Stop the download in flight; it finishes as cancelled and leaves
+    /// nothing behind.
+    pub(crate) fn cancel_download(&mut self) {
+        match &self.download {
+            Some(dl) => {
+                dl.cancel();
+                self.settings.status = format!("cancelling {}", short_id(&dl.model_id));
+            }
+            None => self.settings.status = "no download is running".into(),
+        }
+    }
+
+    /// `d` in the model panel: fetch the selected model.
+    pub(crate) fn download_selected(&mut self, sel: usize) {
+        let Some(m) = self.settings.library.get(sel) else {
+            self.settings.status = "cloud models need no download".into();
+            return;
+        };
+        match m.state {
+            library::State::Missing => self.start_download(m.id.clone()),
+            library::State::Ready { .. } => self.settings.status = format!("{} is already here", m.label),
+            library::State::ByTool => {
+                self.settings.status = format!("{} is fetched by {} the first time it runs", m.label, engine::label(m.engine))
+            }
+        }
+    }
+
+    /// `x` in the model panel: the first press asks, the second deletes.
+    pub(crate) fn delete_selected(&mut self, sel: usize) {
+        let Some(m) = self.settings.library.get(sel).cloned() else { return };
+        match m.state {
+            library::State::Ready { removable: true, on_disk } => {
+                if self.settings.confirm_delete.as_deref() != Some(m.id.as_str()) {
+                    self.settings.confirm_delete = Some(m.id.clone());
+                    self.settings.status = format!("x again deletes {} ({}), any other key keeps it", m.label, library::size(on_disk));
+                    return;
+                }
+                self.settings.status = match library::delete(m.engine, &m.id) {
+                    Ok(()) if m.id == self.cfg.model_for(&self.cfg.engine) => {
+                        format!("{} deleted; it was in use, pick or download another", m.label)
+                    }
+                    Ok(()) => format!("{} deleted, {} freed", m.label, library::size(on_disk)),
+                    Err(e) => format!("✗ {e}"),
+                };
+                self.settings.refresh_models(&self.cfg);
+                self.settings.model_idx = sel.min(self.settings.models.len().saturating_sub(1));
+            }
+            library::State::Ready { removable: false, .. } => {
+                self.settings.status = format!("{} lives in the Hugging Face cache, wrat leaves it alone", m.label)
+            }
+            _ => self.settings.status = format!("{} is not on disk", m.label),
+        }
     }
 
     fn restart_recording(&mut self) {
+        self.latch.reset();
         // Coming back from a finished take: a new one, a new surprise.
         if self.capture.is_none() {
             self.reroll_surprise();
@@ -2613,6 +2835,7 @@ impl App {
     }
 
     fn stop_and_transcribe(&mut self) {
+        self.latch.reset();
         let Some(capture) = self.capture.take() else {
             return;
         };
@@ -2621,12 +2844,14 @@ impl App {
         let (wav, seconds) = match capture.finish() {
             Ok(pair) => pair,
             Err(e) => {
+                self.put_clipboard_back();
                 self.error = Some(e);
                 self.screen = Screen::Result;
                 return;
             }
         };
         if seconds < MIN_RECORDING_SECS {
+            self.put_clipboard_back();
             let _ = std::fs::remove_file(&wav);
             self.error = Some("recording too short, nothing to transcribe".into());
             self.screen = Screen::Result;
@@ -2637,7 +2862,10 @@ impl App {
         // The whole pipeline (archive, transcribe, clean up) lives in the core,
         // shared with the native app.
         let front = self.take_front.clone();
-        let job = wrat_core::take::TakeJob::from_cfg(&self.cfg, wav.clone(), front, self.command_take);
+        let mut job = wrat_core::take::TakeJob::from_cfg(&self.cfg, wav.clone(), front, self.command_take);
+        if self.command_take {
+            job.selection = self.selection.take();
+        }
         self.wav_path = Some(wav);
         self.archive_path = job.archive.clone();
         let note = self.job_note.clone();
@@ -2713,6 +2941,11 @@ fn accessibility_granted() -> bool {
 
 use wrat_core::take::new_recording_path;
 
+/// "small" for "small", "whisper-large-v3-turbo" for "mlx-community/whisper-large-v3-turbo".
+pub(crate) fn short_id(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -2760,10 +2993,16 @@ mod tests {
             ("transcribing", Box::new(|| transcribing("ice")), &[" job ", "transcribing"]),
             ("result", Box::new(|| result("paper")), &[" transcript ", "copied"]),
             ("tucked", Box::new(|| tucked("terminal")), &[" last take "]),
+            ("locked", Box::new(|| recording_locked("spectrum")), &["locked", "REC", "next press of the hotkey stops"]),
             ("history", Box::new(|| history("aurora", "")), &[" search ", " transcripts ", "when", "Reply to Jonas"]),
             ("settings", Box::new(|| settings_screen("ember")), &[" engine ", " model ", " microphone ", " options ", "theme"]),
+            ("models", Box::new(|| settings_models("citrus")), &[" model ", "on disk ", "small", "42%", "205 MB/488 MB", "not here"]),
+            ("setup models", Box::new(|| setup_models("terminal")), &[" model ", "recommended", "42%", "cancel download"]),
             ("look", Box::new(|| look("synthwave")), &[" look ", "mic · waterfall"]),
             ("clean-up", Box::new(|| polish("moss")), &[" clean-up ", " try it "]),
+            ("dictionary", Box::new(|| polish_dictionary("rose")), &[" dictionary ", "10 words", "Kubernetes", "add › Grafa"]),
+            ("replacements", Box::new(|| polish_replacements("paper")), &[" replacements ", "you say", "it becomes", "sign off", "Thanks, ⏎ Mira"]),
+            ("app styles", Box::new(|| polish_apps("graphite")), &[" styles per app ", "Slack", "casual", "as set", "app › Obs"]),
             ("setup", Box::new(|| setup("terminal", Step::Engine)), &[" engine ", "step 2 of 7"]),
             ("mic check", Box::new(|| setup("terminal", Step::Mic)), &[" microphone ", " level ", " spectrogram "]),
             ("help", Box::new(|| help("terminal")), &[" keys ", "stop and transcribe"]),
@@ -2776,7 +3015,7 @@ mod tests {
                 for want in *wanted {
                     assert!(all.contains(want), "{name} at {w}x{h} lacks {want:?}:\n{all}");
                 }
-                if *name != "setup" && *name != "mic check" {
+                if !name.starts_with("setup") && *name != "mic check" {
                     for tab in ui::TABS {
                         assert!(rows[0].contains(tab), "{name} at {w}x{h}: tab {tab} clipped");
                     }
@@ -2785,7 +3024,7 @@ mod tests {
                 match *name {
                     "help" => {}
                     // Setup has its keys, but no key list to point at.
-                    "setup" | "mic check" => assert!(last.contains("quit"), "{name} at {w}x{h}: no key bar"),
+                    "setup" | "mic check" | "setup models" => assert!(last.contains("quit"), "{name} at {w}x{h}: no key bar"),
                     _ => assert!(last.contains("? keys"), "{name} at {w}x{h}: no key bar"),
                 }
             }
@@ -2827,6 +3066,233 @@ mod tests {
         app.on_key(key(KeyCode::Down));
         assert!(!app.help);
         assert_eq!(app.settings.option_idx, 0, "the closing key did something else too");
+    }
+
+    fn key(c: KeyCode) -> crossterm::event::KeyEvent {
+        crossterm::event::KeyEvent::new(c, KeyModifiers::empty())
+    }
+
+    /// A stand-in for Hugging Face: serves `body` to every request, slowly
+    /// when asked, so a cancel lands midway.
+    fn stand_in(body: Vec<u8>, slow: bool) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let _ = s.read(&mut [0u8; 2048]);
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    for chunk in body.chunks(8192) {
+                        if s.write_all(chunk).is_err() {
+                            return;
+                        }
+                        if slow {
+                            std::thread::sleep(Duration::from_millis(4));
+                        }
+                    }
+                });
+            }
+        });
+        format!("http://{addr}/ggml-test.bin")
+    }
+
+    /// One pinned file of a stand-in model, landing in a scratch folder.
+    fn stand_in_file(name: &str, slow: bool) -> library::File {
+        let body: Vec<u8> = (0..600_000u32).map(|i| (i * 31 % 251) as u8).collect();
+        let dir = demo::sandbox().join("downloads").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = dir.join("probe");
+        std::fs::write(&probe, &body).unwrap();
+        let sha = Box::leak(library::sha256_of(&probe).unwrap().into_boxed_str());
+        std::fs::remove_file(probe).unwrap();
+        library::File { url: stand_in(body.clone(), slow), sha256: sha, bytes: body.len() as u64, dest: dir.join("ggml-test.bin"), executable: false }
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..4000 {
+            if app.download.as_ref().is_some_and(|d| d.finished().is_some()) {
+                app.poll_background();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the download never finished");
+    }
+
+    /// The model panel drives a real download from a stand-in server: the
+    /// gauge moves, `c` cancels and nothing is left, a finished one is
+    /// selected.
+    #[test]
+    fn a_model_downloads_with_a_gauge_and_cancels_clean() {
+        let mut app = demo::settings_models("terminal");
+        let file = stand_in_file("cancel", true);
+        app.download = Some(Download::spawn("whispercpp", "test", vec![file.clone()]));
+        while app.download.as_ref().unwrap().progress().unwrap_or(0.0) < 0.05 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let all = render(&mut app, 80, 24).join("\n");
+        assert!(all.contains("test ") && all.contains("/600 KB"), "no gauge:\n{all}");
+        app.on_key(key(KeyCode::Char('c')));
+        settle(&mut app);
+        assert!(app.download.is_none());
+        assert!(app.settings.status.contains("cancelled"), "{}", app.settings.status);
+        let left: Vec<_> = std::fs::read_dir(file.dest.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+
+        let file = stand_in_file("done", false);
+        app.download = Some(Download::spawn("whispercpp", "test", vec![file.clone()]));
+        settle(&mut app);
+        assert!(file.dest.is_file());
+        assert_eq!(app.cfg.models.get("whispercpp").map(String::as_str), Some("test"));
+        assert!(app.settings.status.contains("downloaded and selected"), "{}", app.settings.status);
+    }
+
+    /// `x` asks first; a second `x` deletes, only inside wrat's own folder.
+    #[test]
+    fn a_model_is_deleted_on_the_second_x_only() {
+        let home = demo::sandbox();
+        let mut app = demo::settings_screen("terminal");
+        app.cfg.engine = "whispercpp".into();
+        let path = library::whisper_cpp_path("tiny.en-q5_1");
+        assert!(path.starts_with(&home), "would touch real models: {}", path.display());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not really a model").unwrap();
+        app.settings.refresh_models(&app.cfg);
+        app.settings.panel = 1;
+        app.settings.model_idx = app.settings.models.iter().position(|m| m.id == "tiny.en-q5_1").unwrap();
+        assert!(app.settings.library[app.settings.model_idx].ready());
+        app.on_key(key(KeyCode::Char('x')));
+        assert!(path.exists() && app.settings.status.contains("x again"));
+        // Anything else calls it off.
+        app.on_key(key(KeyCode::Down));
+        app.on_key(key(KeyCode::Up));
+        app.on_key(key(KeyCode::Char('x')));
+        assert!(path.exists());
+        app.on_key(key(KeyCode::Char('x')));
+        assert!(!path.exists(), "{}", app.settings.status);
+        assert!(!app.settings.library[app.settings.model_idx].ready());
+    }
+
+    fn press(app: &mut App, keys: &[KeyCode]) {
+        for k in keys {
+            app.on_key(key(*k));
+        }
+    }
+
+    fn type_in(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.on_key(key(KeyCode::Char(c)));
+        }
+    }
+
+    /// Clear the input line and type `text` into it.
+    fn retype(app: &mut App, text: &str) {
+        press(app, &[KeyCode::Backspace; 80]);
+        type_in(app, text);
+    }
+
+    /// The dictionary, replacements and styles per app, each driven by keys
+    /// alone: add, edit, remove, export and import back.
+    #[test]
+    fn the_clean_up_lists_are_edited_with_keys() {
+        let home = demo::sandbox();
+        let mut app = demo::polish("terminal");
+        app.polish_ui.sel = 6;
+        press(&mut app, &[KeyCode::Enter]);
+        assert!(app.polish_ui.list_focus);
+        press(&mut app, &[KeyCode::Char('a')]);
+        assert!(app.typing(), "typing goes to the input line");
+        type_in(&mut app, "Supabase");
+        press(&mut app, &[KeyCode::Enter, KeyCode::Char('a')]);
+        type_in(&mut app, "  supabase ");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.cfg.polish.dictionary, ["Supabase"]);
+        assert!(app.polish_ui.note.as_deref().unwrap_or("").contains("already"));
+        press(&mut app, &[KeyCode::Char('a')]);
+        type_in(&mut app, "ratatui");
+        press(&mut app, &[KeyCode::Enter, KeyCode::Up, KeyCode::Char('e')]);
+        retype(&mut app, "Postgres");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.cfg.polish.dictionary, ["Postgres", "ratatui"], "edited in place");
+        let file = home.join("words.txt");
+        press(&mut app, &[KeyCode::Char('x')]);
+        retype(&mut app, file.to_str().unwrap());
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "Postgres\nratatui\n");
+        press(&mut app, &[KeyCode::Char('d'), KeyCode::Char('d')]);
+        assert!(app.cfg.polish.dictionary.is_empty());
+        press(&mut app, &[KeyCode::Char('i')]);
+        retype(&mut app, file.to_str().unwrap());
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.cfg.polish.dictionary, ["Postgres", "ratatui"]);
+        press(&mut app, &[KeyCode::Esc]);
+        assert!(!app.polish_ui.list_focus);
+
+        // Replacements: the phrase, then its text, \n for a new line.
+        press(&mut app, &[KeyCode::Down, KeyCode::Enter, KeyCode::Char('a')]);
+        type_in(&mut app, "sign off");
+        press(&mut app, &[KeyCode::Enter]);
+        type_in(&mut app, "Thanks,\\nMira");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.cfg.polish.replacements.len(), 1);
+        assert_eq!(app.cfg.polish.replacements[0].text, "Thanks,\nMira");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.polish_ui.input.as_ref().map(|i| i.text.as_str()), Some("sign off"));
+        retype(&mut app, "signature");
+        press(&mut app, &[KeyCode::Enter]);
+        assert_eq!(app.polish_ui.input.as_ref().map(|i| i.text.as_str()), Some("Thanks,\\nMira"));
+        press(&mut app, &[KeyCode::Enter]);
+        let said: Vec<_> = app.cfg.polish.replacements.iter().map(|r| r.say.as_str()).collect();
+        assert_eq!(said, ["signature"], "the renamed phrase left no old entry");
+        press(&mut app, &[KeyCode::Esc]);
+
+        // Styles per app: an open app by tab, its style, language and words.
+        if let Ok(mut running) = app.polish_ui.running.lock() {
+            *running = vec![("Slack".into(), "com.tinyspeck.slackmacgap".into())];
+        }
+        press(&mut app, &[KeyCode::Down, KeyCode::Enter, KeyCode::Char('a')]);
+        type_in(&mut app, "sl");
+        press(&mut app, &[KeyCode::Tab, KeyCode::Enter, KeyCode::Right, KeyCode::Right, KeyCode::Char('t'), KeyCode::Char('e')]);
+        type_in(&mut app, "no greeting");
+        press(&mut app, &[KeyCode::Enter]);
+        let rule = &app.cfg.polish.apps[0];
+        assert_eq!((rule.app.as_str(), rule.name.as_str()), ("com.tinyspeck.slackmacgap", "Slack"));
+        assert_eq!(rule.style, crate::polish::STYLES[1].0);
+        assert_eq!((rule.translate.as_str(), rule.instructions.as_str()), ("off", "no greeting"));
+        // What a take into Slack is written as now.
+        assert_eq!(crate::polish::style_for(&app.cfg, Some("com.tinyspeck.slackmacgap")), crate::polish::STYLES[1].0);
+        let shown = render(&mut app, 80, 24).join("\n");
+        assert!(shown.contains(" styles per app ") && shown.contains("Slack") && shown.contains("no greeting"), "{shown}");
+    }
+
+    /// The hands-free lock through the daemon's signals: a let-go waits for
+    /// a tap, the tap locks the take on and says so, a let-go then means
+    /// nothing. With the lock off a let-go stops at once.
+    #[test]
+    fn a_tap_after_letting_go_locks_the_take() {
+        use crate::daemon::Signal;
+        let mut app = demo::recording("terminal", VizMode::Waterfall);
+        app.cfg.double_tap_lock = true;
+        app.on_signal(Signal::Stop);
+        assert!(app.latch.waiting() && !app.locked() && app.screen == Screen::Record);
+        app.on_signal(Signal::Toggle(None));
+        assert!(app.locked() && app.screen == Screen::Record);
+        app.on_signal(Signal::Stop);
+        assert!(app.locked() && !app.latch.waiting(), "a let-go stopped a locked take");
+        let shown = render(&mut app, 80, 24);
+        assert!(shown[0].contains("locked"), "{}", shown[0]);
+        assert!(shown.join("\n").contains("next press of the hotkey stops"));
+
+        let mut app = demo::recording("terminal", VizMode::Waterfall);
+        app.on_signal(Signal::Stop);
+        assert!(!app.latch.waiting() && !app.locked(), "with the lock off a let-go stops");
+        // A tap too late is an ordinary press, never a lock.
+        app.cfg.double_tap_lock = true;
+        app.latch.release(true, Instant::now() - Duration::from_secs(2));
+        assert!(!app.latch.press(Instant::now()));
     }
 
     #[test]

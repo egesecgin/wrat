@@ -48,7 +48,7 @@ pub(crate) fn mix(a: ratatui::style::Color, b: ratatui::style::Color, f: f32) ->
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let mut hits: Hits = Vec::new();
-    let t = app.theme();
+    let t = &app.theme();
     f.render_widget(Block::default().style(Style::default().bg(t.bg).fg(t.fg)), f.area());
     match app.screen {
         Screen::Record => draw_record(f, app, &mut hits),
@@ -68,12 +68,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(anim) = &app.finishing {
         let secs = viz::FINISH_MS as f32 / 1000.0;
         let progress = (anim.started.elapsed().as_secs_f32() / secs).clamp(0.0, 1.0);
-        viz::draw_finish(f, f.area(), app.palette(), progress, anim.fx, anim.seed);
+        viz::draw_finish(f, f.area(), &app.palette(), progress, anim.fx, anim.seed);
         hits.clear();
     }
     if let Some(anim) = &app.exiting {
         let progress = (anim.started.elapsed().as_secs_f32() / 0.45).clamp(0.0, 1.0);
-        viz::draw_exit(f, f.area(), app.palette(), progress, anim.fx, anim.seed);
+        viz::draw_exit(f, f.area(), &app.palette(), progress, anim.fx, anim.seed);
         hits.clear(); // no clicking mid-animation
     }
     app.hits = hits;
@@ -121,7 +121,7 @@ pub(crate) fn chrome(
         f.render_widget(Paragraph::new(msg), rows[2].inner(ratatui::layout::Margin::new(1, 0)));
     }
     if let Some(keys) = keys {
-        key_bar(f, rows[3], app.theme(), keys, app.screen != Screen::Onboard, Some(hits));
+        key_bar(f, rows[3], &app.theme(), keys, app.screen != Screen::Onboard, Some(hits));
     }
     rows[1]
 }
@@ -136,7 +136,7 @@ pub(crate) fn top_bar(
     selected: usize,
     status: Line,
 ) {
-    let t = app.theme();
+    let t = &app.theme();
     f.render_widget(Block::default().style(Style::default().bg(t.bar_bg)), area);
     let status_w = (status.width() as u16 + 1).min(area.width.saturating_sub(8));
     let cols = Layout::horizontal([Constraint::Length(6), Constraint::Fill(1), Constraint::Length(status_w)])
@@ -290,13 +290,16 @@ pub(crate) fn record_keys(app: &App) -> Vec<(&'static str, &'static str, KeyHit)
 }
 
 fn record_status(app: &App) -> Line<'static> {
-    let t = app.theme();
+    let t = &app.theme();
     let mut spans = Vec::new();
     if app.recording() {
         spans.push(Span::styled("● ", Style::default().fg(t.err)));
         spans.push(Span::styled("REC", Style::default().fg(t.err).add_modifier(Modifier::BOLD)));
         if app.cfg.look.clock != "off" {
             spans.push(Span::styled(format!(" {}", mmss(app.rec_seconds)), t.text().add_modifier(Modifier::BOLD)));
+        }
+        if app.locked() {
+            spans.push(Span::styled("  locked", Style::default().fg(t.accent).add_modifier(Modifier::BOLD)));
         }
     } else {
         spans.push(Span::styled("○ stopped", t.muted()));
@@ -314,11 +317,16 @@ fn draw_record(f: &mut Frame, app: &App, hits: &mut Hits) {
 
 /// A problem worth a line under the graph, if there is one.
 fn record_message(app: &App) -> Option<Line<'static>> {
-    let t = app.theme();
+    let t = &app.theme();
     let (color, text) = if let Some(e) = app.capture_error.as_deref() {
         (t.warn, e.to_string())
     } else if let Some(why) = app.engine_missing.as_deref() {
         (t.warn, format!("{} unavailable: {why} (s opens settings)", engine::label(&app.cfg.engine)))
+    } else if app.locked() {
+        return Some(Line::from(vec![
+            Span::styled("locked ", Style::default().fg(t.accent).add_modifier(Modifier::BOLD)),
+            Span::styled("hands-free, the next press of the hotkey stops", t.muted()),
+        ]));
     } else if app.accessibility_hint {
         (
             t.warn,
@@ -357,7 +365,7 @@ pub(crate) fn draw_record_in(f: &mut Frame, area: Rect, app: &App, hits: Option<
 
 /// One graph, or mic and system as two, each in its own panel.
 fn draw_graphs(f: &mut Frame, area: Rect, app: &App, inline_meter: bool, mut hits: Option<&mut Hits>) {
-    let t = app.theme();
+    let t = &app.theme();
     let two = app.two_panes();
     let panes: Vec<Rect> = if two {
         let side = match app.cfg.look.split.as_str() {
@@ -409,7 +417,7 @@ fn draw_graphs(f: &mut Frame, area: Rect, app: &App, inline_meter: bool, mut hit
 
 fn render_viz(f: &mut Frame, area: Rect, app: &App, pane: usize) {
     let s = &app.scenes[pane];
-    let pal = app.palette();
+    let pal = &app.palette();
     match app.viz_modes[pane] {
         VizMode::Waterfall => f.render_widget(
             SpectrogramWidget {
@@ -451,7 +459,7 @@ pub(crate) fn level_gauge(f: &mut Frame, area: Rect, t: &Theme, label: &str, lev
 
 /// Time, level, loudness history, spectrum and the take's facts.
 fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
-    let t = app.theme();
+    let t = &app.theme();
     let look = &app.cfg.look;
     let tracks = if app.two_panes() { 2 } else { 1 };
     let info_rows = 5u16;
@@ -575,7 +583,7 @@ fn short_label(label: &str) -> &str {
 // ── transcribing ────────────────────────────────────────────────────────────
 
 fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let elapsed = app.transcribe_started.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.0);
     let spin = theme::SPINNER[(elapsed * 12.0) as usize % theme::SPINNER.len()];
     let polishing = app.job_stage.load(std::sync::atomic::Ordering::Relaxed) == crate::app::STAGE_POLISHING;
@@ -607,7 +615,7 @@ fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
         .title(Line::from(Span::styled(format!(" {doing} "), Style::default().fg(t.accent))).right_aligned());
     let inner = block.inner(main);
     f.render_widget(block, main);
-    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: app.palette(), dim: true }, inner);
+    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: &app.palette(), dim: true }, inner);
     t.clear_floor(f.buffer_mut(), inner);
 
     if let Some(side) = side {
@@ -670,7 +678,7 @@ fn take_facts(app: &App) -> Vec<(&'static str, String)> {
 }
 
 fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let status = if app.error.is_some() {
         Line::from(Span::styled("✗ failed ", Style::default().fg(t.err).add_modifier(Modifier::BOLD)))
     } else {
@@ -695,7 +703,7 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
 
 /// The transcript (or the error) with the take's facts beside it.
 fn draw_transcript(f: &mut Frame, area: Rect, app: &App, resting: bool) {
-    let t = app.theme();
+    let t = &app.theme();
     let (main, side) = if area.width >= 70 && app.error.is_none() {
         let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(if area.width >= 100 { 32 } else { 26 })]).split(area);
         (cols[0], Some(cols[1]))
@@ -738,7 +746,7 @@ fn draw_transcript(f: &mut Frame, area: Rect, app: &App, resting: bool) {
 /// hotkey (or enter) and it wakes into a fresh recording. The terminal window
 /// is never resized, only its contents get quiet.
 fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     // Clicking anywhere in the window starts a new recording (the tabs and
     // keys, registered later, still win where they are).
     hits.push((f.area(), Hit::Key(crossterm::event::KeyCode::Enter)));
@@ -760,7 +768,7 @@ fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
 // ── history ─────────────────────────────────────────────────────────────────
 
 fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let total = app.history.len();
     let status = Line::from(Span::styled(format!("{total} transcript{} ", if total == 1 { "" } else { "s" }), t.muted()));
     let copied = app.copied_at.map(|c| c.elapsed().as_secs_f32() < 2.0).unwrap_or(false);
@@ -941,6 +949,19 @@ pub(crate) fn draw_list<'a>(
     let block = t.block(title, focused);
     let inner = block.inner(area);
     f.render_widget(block, area);
+    draw_rows(f, inner, t, rows, selected, focused, hit);
+}
+
+/// The rows of a list panel, without its frame.
+pub(crate) fn draw_rows<'a>(
+    f: &mut Frame,
+    inner: Rect,
+    t: &Theme,
+    rows: Vec<ListRow<'a>>,
+    selected: usize,
+    focused: bool,
+    hit: Option<(&mut Hits, &dyn Fn(usize) -> Hit)>,
+) {
     let height = inner.height as usize;
     if height == 0 {
         return;
@@ -977,6 +998,119 @@ pub(crate) fn draw_list<'a>(
     }
 }
 
+/// The model library of the current engine, for settings and setup: each
+/// model with its size, whether it is here, the one recommended for this
+/// machine marked; under the list, the selected model's facts, or the
+/// download in flight as a gauge. The title carries what models take on disk.
+pub(crate) fn draw_models(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    sel: usize,
+    focused: bool,
+    hit: Option<(&mut Hits, &dyn Fn(usize) -> Hit)>,
+) {
+    use crate::engine::library::{self, State};
+    let t = &app.theme();
+    let s = &app.settings;
+    let mut block = t.block("model", focused);
+    if !s.library.is_empty() && s.disk > 0 {
+        block = block.title(Line::from(Span::styled(format!(" {} on disk ", library::size(s.disk)), t.muted())).right_aligned());
+    }
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let footer = if inner.height >= 3 { 1 } else { 0 };
+    let parts = Layout::vertical([Constraint::Min(1), Constraint::Length(footer)]).split(inner);
+    let wide = inner.width >= 56;
+    let in_use = app.cfg.model_for(&app.cfg.engine);
+    let download = app.download.as_ref().filter(|d| d.engine == app.cfg.engine);
+    let name_w = s.models.iter().map(|m| m.label.chars().count()).max().unwrap_or(0);
+    let rows: Vec<ListRow> = s
+        .models
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let lib = s.library.get(i);
+            let active = m.id == in_use;
+            let (mark, mark_color) = match (lib.map(|l| &l.state), &m.status) {
+                (Some(State::Ready { .. }), _) | (None, ModelStatus::Installed) => ("●", t.ok),
+                (Some(State::ByTool), _) | (None, ModelStatus::AutoDownload) => ("◌", t.dim),
+                (None, ModelStatus::Cloud) => ("●", t.value),
+                _ => ("○", t.dim),
+            };
+            let name = if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() };
+            // Names padded to one width, so sizes and marks line up.
+            let label = if wide { format!("{:<name_w$}", m.label) } else { m.label.clone() };
+            let mut left = vec![Span::styled(format!("{mark} "), Style::default().fg(mark_color)), Span::styled(label, name)];
+            match lib {
+                Some(l) if wide => left.push(Span::styled(format!(" {:>7}", library::size(l.bytes)), t.muted())),
+                None if wide => left.push(Span::styled(format!("  {}", m.detail), t.muted())),
+                _ => {}
+            }
+            if !s.recommended.is_empty() && m.id == s.recommended {
+                left.push(Span::styled(if wide { "  recommended" } else { " rec" }, Style::default().fg(t.accent)));
+            }
+            let tag = match download.filter(|d| d.model_id == m.id) {
+                Some(dl) => Span::styled(
+                    dl.progress().map(|p| format!("{:>3.0}%", p * 100.0)).unwrap_or_else(|| "starting".into()),
+                    Style::default().fg(t.warn),
+                ),
+                None if active => Span::styled("in use", t.value()),
+                None => match (lib.map(|l| &l.state), &m.status) {
+                    (Some(State::Ready { .. }), _) | (None, ModelStatus::Installed) => Span::styled("on disk", Style::default().fg(t.ok)),
+                    (Some(State::ByTool), _) | (None, ModelStatus::AutoDownload) => Span::styled("first use", t.muted()),
+                    (None, ModelStatus::Cloud) => Span::styled("api", t.muted()),
+                    _ => Span::styled("not here", t.muted()),
+                },
+            };
+            ListRow::new(left).tag(tag)
+        })
+        .collect();
+    draw_rows(f, parts[0], t, rows, sel, focused, hit);
+    if footer == 0 {
+        return;
+    }
+    let line = parts[1];
+    if let Some(dl) = download {
+        let p = dl.progress().unwrap_or(0.0);
+        let total = dl.total.load(std::sync::atomic::Ordering::Relaxed);
+        let got = dl.received.load(std::sync::atomic::Ordering::Relaxed);
+        let what = crate::app::short_id(&dl.model_id);
+        let label = if dl.cancelled() {
+            format!("{what} cancelling ")
+        } else if total > 0 {
+            format!("{what} {:>3.0}% {}/{} ", p * 100.0, library::size(got), library::size(total))
+        } else {
+            format!("{what} starting ")
+        };
+        f.render_widget(
+            LineGauge::default()
+                .ratio(p)
+                .label(Span::styled(label, t.text()))
+                .line_set(symbols::line::THICK)
+                .filled_style(Style::default().fg(t.accent))
+                .unfilled_style(Style::default().fg(t.border)),
+            line,
+        );
+        return;
+    }
+    let text = match (s.models.get(sel), s.library.get(sel)) {
+        (_, Some(l)) if s.confirm_delete.as_deref() == Some(l.id.as_str()) => {
+            Line::from(Span::styled(format!("x again deletes {}, any other key keeps it", l.label), Style::default().fg(t.warn)))
+        }
+        (_, Some(l)) => {
+            let mut spans = vec![Span::styled(l.summary(), t.muted())];
+            if l.id == s.recommended {
+                spans.push(Span::styled(" · suits this machine", Style::default().fg(t.accent)));
+            }
+            Line::from(spans)
+        }
+        (Some(m), None) => Line::from(Span::styled(m.detail.clone(), t.muted())),
+        _ => Line::from(""),
+    };
+    f.render_widget(Paragraph::new(text), line);
+}
+
 /// The options panel's rows: (label, value).
 fn option_rows(app: &App) -> Vec<(&'static str, String)> {
     let on = |b: bool| if b { "on" } else { "off" }.to_string();
@@ -991,13 +1125,14 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
         ("quit after copy", on(app.cfg.quit_after_copy)),
         ("keep recordings", on(app.cfg.keep_recordings)),
         ("view", app.viz_modes[0].name().into()),
-        ("theme", app.theme().name.into()),
+        ("theme", theme::label(app.theme().name).into()),
         ("surprise me", on(app.cfg.randomize)),
         ("done animation", app.cfg.finish_label().into()),
         ("hotkey", key(&app.cfg.hotkey)),
         ("system hotkey", key(&app.cfg.hotkey_desktop)),
         ("mix hotkey", key(&app.cfg.hotkey_both)),
         ("push to talk", if app.cfg.push_to_talk() { "hold" } else { "off" }.into()),
+        ("hands-free lock", on(app.cfg.double_tap_lock)),
         ("command hotkey", key(&app.cfg.hotkey_command)),
         ("auto paste", on(app.cfg.auto_paste)),
         ("look", "open".into()),
@@ -1009,17 +1144,19 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
 }
 
 fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let s = &app.settings;
     let message = settings_message(app).map(|m| Line::from(Span::styled(m, Style::default().fg(t.warn))));
-    let keys: Keys = &[
-        ("tab", "panel", KeyHit::Tab),
-        ("↑↓", "move", KeyHit::None),
-        ("enter", "select", KeyHit::Code('\r')),
-        ("esc", "back", KeyHit::Esc),
-    ];
+    let mut keys = vec![("tab", "panel", KeyHit::Tab), ("↑↓", "move", KeyHit::None), ("enter", "select", KeyHit::Code('\r'))];
+    if app.download.is_some() {
+        keys.push(("c", "cancel download", KeyHit::Code('c')));
+    }
+    if s.panel == 1 && !s.library.is_empty() {
+        keys.extend([("d", "download", KeyHit::Code('d')), ("x", "delete", KeyHit::Code('x'))]);
+    }
+    keys.push(("esc", "back", KeyHit::Esc));
     let status = Line::from(Span::styled(format!("{} · {} ", engine::label(&app.cfg.engine), short_model(app)), t.muted()));
-    let body = chrome(f, app, hits, status, message, Some(keys));
+    let body = chrome(f, app, hits, status, message, Some(&keys));
 
     // engine | model | microphone | options when there is room; otherwise the
     // three lists share a column beside the options.
@@ -1029,11 +1166,10 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
         [c[0], c[1], c[2], c[3]]
     } else if body.width >= 72 {
         let c = Layout::horizontal([Constraint::Fill(1), Constraint::Length(opt_w)]).split(body);
-        let l = Layout::vertical([
-            Constraint::Length((s.engines.len() as u16 + 2).min(c[0].height / 2)),
-            Constraint::Fill(3),
-            Constraint::Fill(2),
-        ])
+        // The panel in use gets the room: the engine list shrinks while the
+        // model library or the microphones have the focus.
+        let engines = (s.engines.len() as u16 + 2).min(c[0].height / if s.panel == 0 { 2 } else { 3 });
+        let l = Layout::vertical([Constraint::Length(engines), Constraint::Fill(3), Constraint::Fill(if s.panel == 2 { 3 } else { 2 })])
         .split(c[0]);
         [l[0], l[1], l[2], c[1]]
     } else {
@@ -1058,34 +1194,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
         .collect();
     draw_list(f, rects[0], t, "engine", engine_rows, s.engine_idx, s.panel == 0, Some((hits, &|row| Hit::SettingsRow { panel: 0, row })));
 
-    let model_rows: Vec<ListRow> = s
-        .models
-        .iter()
-        .map(|m| {
-            let active = m.id == app.cfg.model_for(&app.cfg.engine);
-            let downloading = app.download.as_ref().filter(|d| d.model_id == m.id && d.engine == app.cfg.engine);
-            let tag = if let Some(dl) = downloading {
-                match dl.progress() {
-                    Some(p) => Span::styled(format!("{:>3.0}%", p * 100.0), Style::default().fg(t.warn)),
-                    None => Span::styled("fetching", Style::default().fg(t.warn)),
-                }
-            } else {
-                match m.status {
-                    ModelStatus::Installed => Span::styled("ready", Style::default().fg(t.ok)),
-                    ModelStatus::AutoDownload => Span::styled("on first use", t.muted()),
-                    ModelStatus::NeedsDownload { .. } => Span::styled("download", Style::default().fg(t.warn)),
-                    ModelStatus::Cloud => Span::styled("api", t.muted()),
-                }
-            };
-            let name = if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() };
-            ListRow::new(vec![
-                Span::styled(m.label.clone(), name),
-                Span::styled(format!("  {}", m.detail), t.muted()),
-            ])
-            .tag(tag)
-        })
-        .collect();
-    draw_list(f, rects[1], t, "model", model_rows, s.model_idx, s.panel == 1, Some((hits, &|row| Hit::SettingsRow { panel: 1, row })));
+    draw_models(f, rects[1], app, s.model_idx, s.panel == 1, Some((hits, &|row| Hit::SettingsRow { panel: 1, row })));
 
     let device_rows: Vec<ListRow> = if s.devices.is_empty() {
         vec![ListRow::new(vec![Span::styled("no input devices", t.muted())])]
@@ -1143,11 +1252,10 @@ fn settings_message(app: &App) -> Option<String> {
         "press a combo, or hold modifiers together and let go · t types one · x removes it · esc cancels".to_string()
     } else if app.hotkey_typing {
         "type the combo and press enter · esc cancels".to_string()
-    } else if let Some(dl) = &app.download {
-        match dl.progress() {
-            Some(p) => format!("downloading {}, {:.0}%", dl.model_id, p * 100.0),
-            None => format!("downloading {}", dl.model_id),
-        }
+    } else if let Some(dl) = app.download.as_ref().filter(|d| d.engine != app.cfg.engine) {
+        // The gauge is in the model panel of its own engine; elsewhere, a line.
+        let p = dl.progress().unwrap_or(0.0);
+        format!("downloading {} for {}, {:.0}% · c cancels", crate::app::short_id(&dl.model_id), engine::label(&dl.engine), p * 100.0)
     } else if !s.status.is_empty() {
         s.status.clone()
     } else if s.panel == 0 {
@@ -1182,6 +1290,9 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
                 r.push(("g", "system audio permission"));
             }
             r.extend([("q, esc", "quit"), ("click graph", "next view"), ("scroll", "next theme")]);
+            if app.cfg.double_tap_lock {
+                r.push(("hotkey", "held: let go, tap again to lock hands-free"));
+            }
             r
         }
         Screen::Result | Screen::Tucked => vec![
@@ -1205,7 +1316,10 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
             ("tab, ←→", "next panel"),
             ("↑↓, j k", "move"),
             ("enter", "select, toggle, or set up"),
-            ("c", "copy an engine's install command"),
+            ("c", "engine: copy its install command"),
+            ("d", "model: download it"),
+            ("x, x", "model: delete it from disk"),
+            ("c", "model: cancel the download"),
             ("right click", "pick an option from a list"),
             ("esc, s", "back"),
         ],
@@ -1216,10 +1330,23 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
             ("b", "preview two sources"),
             ("enter, esc", "done"),
         ],
+        Screen::Polish if app.polish_ui.list_focus => {
+            let mut r = vec![
+                ("↑↓, j k", "pick an entry"),
+                ("a", "add one"),
+                ("enter, e", "edit it"),
+                ("d, delete", "remove it"),
+            ];
+            if app.polish_list() == Some(crate::app::ListKind::Apps) {
+                r.extend([("←→", "its style"), ("t", "its language"), ("tab", "complete an app's name")]);
+            }
+            r.extend([("i", "import from a file"), ("x", "export to a file"), ("esc", "back to the rows")]);
+            r
+        }
         Screen::Polish => vec![
             ("↑↓", "pick a row"),
             ("←→", "change it"),
-            ("enter", "edit text"),
+            ("enter", "edit text, or open the list"),
             ("t", "try it on a sample"),
             ("esc", "back"),
         ],
@@ -1231,7 +1358,7 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
 }
 
 fn draw_help(f: &mut Frame, app: &App) {
-    let t = app.theme();
+    let t = &app.theme();
     let rows = help_rows(app);
     let area = centered(f.area(), 60, rows.len() as u16 + 4);
     f.render_widget(Clear, area);

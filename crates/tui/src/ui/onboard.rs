@@ -2,7 +2,7 @@
 //! `app.rs`. A list of the steps on the left, the current one on the right.
 
 use crate::app::{App, Hit};
-use crate::engine::{self, ModelStatus};
+use crate::engine;
 use crate::onboard::{HotkeyPhase, InputKind, Onboard, Step};
 
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -36,7 +36,7 @@ pub fn draw_onboard(f: &mut Frame, app: &App, hits: &mut Hits) {
         super::look::draw_look(f, app, hits);
         return;
     }
-    let t = app.theme();
+    let t = &app.theme();
     let current = step_index(ob.step);
     let status = Line::from(Span::styled(format!("step {} of {} ", current + 1, STEPS.len()), t.muted()));
     let message = (!ob.status.is_empty()).then(|| {
@@ -53,6 +53,12 @@ pub fn draw_onboard(f: &mut Frame, app: &App, hits: &mut Hits) {
         Step::Welcome => &[
             ("enter", "start", KeyHit::Code('\r')),
             ("s", "skip setup", KeyHit::Code('s')),
+            ("q", "quit", KeyHit::Code('q')),
+        ],
+        Step::Model if app.download.is_some() => &[
+            ("↑↓", "choose", KeyHit::None),
+            ("c", "cancel download", KeyHit::Code('c')),
+            ("s", "skip step", KeyHit::Code('s')),
             ("q", "quit", KeyHit::Code('q')),
         ],
         Step::Engine | Step::Model => &[
@@ -171,7 +177,7 @@ fn split3(area: Rect, head: u16, detail: u16) -> [Rect; 3] {
 }
 
 fn draw_engine(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let [head, list, detail] = split3(area, 2, 7);
     let assessment = engine::assess_machine();
     f.render_widget(
@@ -220,36 +226,17 @@ fn draw_engine(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hi
 }
 
 fn draw_model(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let [head, list, detail] = split3(area, 1, if ob.install.is_some() { 7 } else { 0 });
     f.render_widget(Paragraph::new(Span::styled(" larger models are more accurate, smaller ones faster", t.muted())), head);
-    let rows: Vec<ListRow> = app
-        .settings
-        .models
-        .iter()
-        .map(|m| {
-            let downloading = app.download.as_ref().filter(|d| d.model_id == m.id).and_then(|d| d.progress());
-            let tag = if let Some(p) = downloading {
-                Span::styled(format!("{:>3.0}%", p * 100.0), Style::default().fg(t.warn))
-            } else {
-                match m.status {
-                    ModelStatus::Installed => Span::styled("ready", Style::default().fg(t.ok)),
-                    ModelStatus::AutoDownload => Span::styled("on first use", t.muted()),
-                    ModelStatus::NeedsDownload { .. } => Span::styled("download", Style::default().fg(t.warn)),
-                    ModelStatus::Cloud => Span::styled("api", t.muted()),
-                }
-            };
-            ListRow::new(vec![Span::raw(m.label.clone()), Span::styled(format!("  {}", m.detail), t.muted())]).tag(tag)
-        })
-        .collect();
-    draw_list(f, list, t, "model", rows, ob.sel, true, Some((hits, &Hit::OnboardRow)));
+    super::draw_models(f, list, app, ob.sel, true, Some((hits, &Hit::OnboardRow)));
     if ob.install.is_some() {
         f.render_widget(Paragraph::new(job_lines(ob, t, 4)).block(t.block("install", false)), detail);
     }
 }
 
 fn draw_mic(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let n = app.settings.devices.len().max(1) as u16 + 2;
     let c = Layout::vertical([Constraint::Length(n.min(area.height / 2)), Constraint::Length(3), Constraint::Min(3)]).split(area);
     let rows: Vec<ListRow> = if app.settings.devices.is_empty() {
@@ -276,12 +263,12 @@ fn draw_mic(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits)
     let block = t.block("spectrogram", false);
     let inner = block.inner(c[2]);
     f.render_widget(block, c[2]);
-    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: app.palette(), dim: false }, inner);
+    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: &app.palette(), dim: false }, inner);
     t.clear_floor(f.buffer_mut(), inner);
 }
 
 fn draw_hotkey(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     match ob.hotkey_phase {
         HotkeyPhase::Capture | HotkeyPhase::Type => {
             let lines = vec![
@@ -336,7 +323,7 @@ fn draw_hotkey(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hi
 }
 
 fn draw_done(f: &mut Frame, area: Rect, app: &App, ob: &Onboard) {
-    let t = app.theme();
+    let t = &app.theme();
     let rows = vec![
         ("engine", engine::label(&app.cfg.engine).to_string()),
         ("model", app.cfg.model_for(&app.cfg.engine)),

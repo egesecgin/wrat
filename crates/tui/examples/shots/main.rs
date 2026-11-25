@@ -6,8 +6,9 @@
 //! Writes `<screen>.svg` (bare cells) and `<screen>.framed.svg` (in a window
 //! frame), plus a 2x PNG of each through `rsvg-convert` when it is installed.
 //! Every screen is drawn in the default theme, the record screen in every
-//! theme. Nothing reads the real settings, history or devices: HOME points
-//! at a throwaway folder for the whole run.
+//! theme (the nine palettes, custom colours and "follow the app" included).
+//! Nothing reads the real settings, history or devices: HOME points at a
+//! throwaway folder for the whole run.
 #![allow(dead_code, unused_imports)]
 
 // The terminal app is a binary crate; its modules are compiled in here as
@@ -66,6 +67,7 @@ fn main() {
     let shots: Vec<(String, Box<dyn Fn() -> App>)> = vec![
         ("record".into(), Box::new(|| demo::recording("terminal", VizMode::Waterfall))),
         ("record-both".into(), Box::new(|| demo::recording_both("terminal"))),
+        ("record-locked".into(), Box::new(|| demo::recording_locked("terminal"))),
         ("record-bars".into(), Box::new(|| demo::recording("terminal", VizMode::Bars))),
         ("record-scope".into(), Box::new(|| demo::recording("terminal", VizMode::Scope))),
         ("transcribing".into(), Box::new(|| demo::transcribing("terminal"))),
@@ -74,17 +76,24 @@ fn main() {
         ("history".into(), Box::new(|| demo::history("terminal", ""))),
         ("history-search".into(), Box::new(|| demo::history("terminal", "slides"))),
         ("settings".into(), Box::new(|| demo::settings_screen("terminal"))),
+        ("settings-models".into(), Box::new(|| demo::settings_models("terminal"))),
+        ("settings-lock".into(), Box::new(|| demo::settings_lock("terminal"))),
         ("look".into(), Box::new(|| demo::look("terminal"))),
         ("clean-up".into(), Box::new(|| demo::polish("terminal"))),
+        ("clean-up-dictionary".into(), Box::new(|| demo::polish_dictionary("terminal"))),
+        ("clean-up-replacements".into(), Box::new(|| demo::polish_replacements("terminal"))),
+        ("clean-up-apps".into(), Box::new(|| demo::polish_apps("terminal"))),
         ("setup-start".into(), Box::new(|| demo::setup("terminal", onboard::Step::Welcome))),
         ("setup-engine".into(), Box::new(|| demo::setup("terminal", onboard::Step::Engine))),
+        ("setup-model".into(), Box::new(|| demo::setup_models("terminal"))),
         ("setup-mic".into(), Box::new(|| demo::setup("terminal", onboard::Step::Mic))),
         ("help".into(), Box::new(|| demo::help("terminal"))),
     ];
     let mut shots = shots;
-    for t in ui::theme::THEMES.iter() {
-        let name = t.name;
-        shots.push((format!("theme-{name}"), Box::new(move || demo::recording(name, VizMode::Waterfall))));
+    // Every theme: the terminal's own colours, the nine palettes, custom
+    // colours made in the app, following the app, and the two of its own.
+    for name in ui::theme::CHOICES {
+        shots.push((format!("theme-{name}"), Box::new(move || demo::recording_custom(name, VizMode::Waterfall))));
     }
     // Two more views per theme family, for collages.
     for (name, view) in [
@@ -106,7 +115,7 @@ fn main() {
         term.draw(|f| ui::draw(f, &mut app)).unwrap();
         let buf = term.backend().buffer().clone();
         let theme = app.theme();
-        let (bg, fg) = colours(theme);
+        let (bg, fg) = colours(&theme);
         for framed in [false, true] {
             let opts = svg::Opts { frame: framed, title: "wrat", bg, fg, ansi: svg::ANSI_DARK };
             let file = out.join(format!("{name}{}.svg", if framed { ".framed" } else { "" }));

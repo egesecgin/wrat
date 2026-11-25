@@ -4,8 +4,10 @@
 //! for every label and frame and the default background, so wrat sits in
 //! whatever scheme the terminal already has. The named themes paint their own
 //! background and pair a full set of interface colours with a graph gradient.
-//! The theme is the config's `theme` value; the named ones share their names
-//! with the gradients the app draws, so both front-ends stay in step.
+//! The theme is the config's `look.theme`, the terminal's own setting; the
+//! app's palette (`theme`) is never written from here. The nine palettes the
+//! app draws with are themes here too, and two more follow the app: "custom"
+//! takes the colours made in the app, "app" whatever palette it is on.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -13,6 +15,8 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::widgets::{Block, BorderType, Borders};
 
 pub use wrat_core::palette::{Palette, PALETTES};
+use wrat_core::config::Config;
+use wrat_core::palette;
 
 /// The shared palettes, as terminal colours.
 pub trait Heat {
@@ -31,6 +35,7 @@ impl Heat for Palette {
 }
 
 /// Every colour one screen needs.
+#[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub name: &'static str,
     /// Window background. `Reset` keeps the terminal's own.
@@ -55,7 +60,7 @@ pub struct Theme {
     /// Tint of the system-audio graph, set against `accent` on the mic one.
     pub system: Color,
     /// Gradient of every graph, silence to loud.
-    pub graph: &'static Palette,
+    pub graph: Palette,
 }
 
 const fn rgb(hex: u32) -> Color {
@@ -102,7 +107,7 @@ const MOSS_GRAPH: Palette = Palette {
     ],
 };
 
-pub const THEMES: [Theme; 8] = [
+pub const THEMES: [Theme; 12] = [
     Theme {
         name: "terminal",
         bg: Color::Reset,
@@ -118,7 +123,7 @@ pub const THEMES: [Theme; 8] = [
         warn: Color::Yellow,
         err: Color::Red,
         system: Color::Magenta,
-        graph: &TERMINAL_GRAPH,
+        graph: TERMINAL_GRAPH,
     },
     Theme {
         name: "magma",
@@ -135,7 +140,7 @@ pub const THEMES: [Theme; 8] = [
         warn: rgb(0xf6c177),
         err: rgb(0xff5f7a),
         system: rgb(0xc4a7e7),
-        graph: &PALETTES[0],
+        graph: PALETTES[0],
     },
     Theme {
         name: "aurora",
@@ -152,7 +157,7 @@ pub const THEMES: [Theme; 8] = [
         warn: rgb(0xf2d479),
         err: rgb(0xff7a85),
         system: rgb(0x8ec5ff),
-        graph: &PALETTES[1],
+        graph: PALETTES[1],
     },
     Theme {
         name: "synthwave",
@@ -169,7 +174,7 @@ pub const THEMES: [Theme; 8] = [
         warn: rgb(0xfede5d),
         err: rgb(0xfe4450),
         system: rgb(0x9df0ff),
-        graph: &PALETTES[2],
+        graph: PALETTES[2],
     },
     Theme {
         name: "ember",
@@ -186,7 +191,7 @@ pub const THEMES: [Theme; 8] = [
         warn: rgb(0xffd36e),
         err: rgb(0xff6b4a),
         system: rgb(0xe6b673),
-        graph: &PALETTES[3],
+        graph: PALETTES[3],
     },
     Theme {
         name: "ice",
@@ -203,7 +208,75 @@ pub const THEMES: [Theme; 8] = [
         warn: rgb(0xf5d38a),
         err: rgb(0xff7b8a),
         system: rgb(0xc3a6ff),
-        graph: &PALETTES[4],
+        graph: PALETTES[4],
+    },
+    Theme {
+        name: "spectrum",
+        bg: rgb(0x110d18),
+        fg: rgb(0xeee8f4),
+        dim: rgb(0xa79fb4),
+        border: rgb(0x3d3350),
+        accent: rgb(0xff4f8b),
+        value: rgb(0x6aacff),
+        sel_bg: rgb(0x2f2440),
+        sel_fg: rgb(0xffffff),
+        bar_bg: rgb(0x18121f),
+        ok: rgb(0x3ddc84),
+        warn: rgb(0xffb02e),
+        err: rgb(0xff5f6d),
+        system: rgb(0x6aacff),
+        graph: PALETTES[5],
+    },
+    Theme {
+        name: "rose",
+        bg: rgb(0x160a0f),
+        fg: rgb(0xf6e6ea),
+        dim: rgb(0xb99aa3),
+        border: rgb(0x4d2633),
+        accent: rgb(0xff8fa3),
+        value: rgb(0xffc8a8),
+        sel_bg: rgb(0x3d1a26),
+        sel_fg: rgb(0xfff0f3),
+        bar_bg: rgb(0x1e0e15),
+        ok: rgb(0x9ed8a8),
+        warn: rgb(0xf6c177),
+        err: rgb(0xff5c74),
+        system: rgb(0xc9a7ff),
+        graph: PALETTES[6],
+    },
+    Theme {
+        name: "citrus",
+        bg: rgb(0x0d1208),
+        fg: rgb(0xeef2df),
+        dim: rgb(0xa7b294),
+        border: rgb(0x34421f),
+        accent: rgb(0xe4f03a),
+        value: rgb(0xffd36e),
+        sel_bg: rgb(0x2a3815),
+        sel_fg: rgb(0xfbffe8),
+        bar_bg: rgb(0x131a0c),
+        ok: rgb(0x9bd41c),
+        warn: rgb(0xffb347),
+        err: rgb(0xff6b5a),
+        system: rgb(0x7cc6f0),
+        graph: PALETTES[7],
+    },
+    Theme {
+        name: "graphite",
+        bg: rgb(0x111114),
+        fg: rgb(0xe6e6ea),
+        dim: rgb(0x9d9da6),
+        border: rgb(0x3a3a42),
+        accent: rgb(0xf2f2f6),
+        value: rgb(0xc9c9d1),
+        sel_bg: rgb(0x2c2c33),
+        sel_fg: rgb(0xffffff),
+        bar_bg: rgb(0x18181c),
+        ok: rgb(0x8fd19e),
+        warn: rgb(0xe8c66a),
+        err: rgb(0xff7b7b),
+        system: rgb(0xb4b4be),
+        graph: PALETTES[8],
     },
     Theme {
         name: "moss",
@@ -220,7 +293,7 @@ pub const THEMES: [Theme; 8] = [
         warn: rgb(0xe8c66a),
         err: rgb(0xef7d6a),
         system: rgb(0x8fc1c9),
-        graph: &MOSS_GRAPH,
+        graph: MOSS_GRAPH,
     },
     Theme {
         name: "paper",
@@ -237,17 +310,108 @@ pub const THEMES: [Theme; 8] = [
         warn: rgb(0x8a5a00),
         err: rgb(0xb42318),
         system: rgb(0x1f6475),
-        graph: &PAPER_GRAPH,
+        graph: PAPER_GRAPH,
     },
 ];
 
-/// The theme the config names; anything unknown (or unset) is `terminal`.
+/// Every theme the terminal offers, in the order `t` steps through them:
+/// its own colours, the app's palette, the nine palettes, the custom one,
+/// and the two that are the terminal's alone.
+pub const CHOICES: [&str; 14] = [
+    "terminal", "app", "magma", "aurora", "synthwave", "ember", "ice", "spectrum", "rose", "citrus", "graphite",
+    CUSTOM, "moss", "paper",
+];
+
+/// Follow the app: draw with whatever palette it is set to.
+pub const APP: &str = "app";
+
+pub use wrat_core::palette::CUSTOM;
+
+/// A fixed theme by name; anything unknown (or unset) is `terminal`.
 pub fn by_name(name: &str) -> &'static Theme {
     THEMES.iter().find(|t| t.name == name).unwrap_or(&THEMES[0])
 }
 
-pub fn index(name: &str) -> usize {
-    THEMES.iter().position(|t| t.name == name).unwrap_or(0)
+/// How a theme is called on screen.
+pub fn label(name: &str) -> &str {
+    match name {
+        APP => "follow the app",
+        other => other,
+    }
+}
+
+/// The theme the settings ask for. `look.theme` once chosen; before that, a
+/// config whose `theme` names one of the fixed themes keeps the look it had
+/// when the terminal read that field, and everything else is `terminal`.
+pub fn chosen(cfg: &Config) -> &str {
+    let own = cfg.look.theme.as_str();
+    if CHOICES.contains(&own) {
+        return own;
+    }
+    match THEMES.iter().find(|t| t.name == cfg.theme) {
+        Some(t) => t.name,
+        None => "terminal",
+    }
+}
+
+/// The colours to draw with. The palettes, custom and "follow the app" go
+/// through `palette::resolve`, so colours made in the app show up here.
+pub fn resolve(cfg: &Config) -> Theme {
+    let name = chosen(cfg);
+    let app_theme = cfg.theme.as_str();
+    match name {
+        CUSTOM => custom(CUSTOM, palette::resolve(CUSTOM, &cfg.desk.colors)),
+        APP if app_theme == CUSTOM => custom(APP, palette::resolve(CUSTOM, &cfg.desk.colors)),
+        APP => {
+            let graph = palette::resolve(app_theme, &cfg.desk.colors);
+            // The app has only its palettes; one the terminal also knows
+            // brings its interface colours along.
+            let base = THEMES.iter().find(|t| t.name == graph.name).unwrap_or(&THEMES[1]);
+            Theme { name: APP, graph, ..*base }
+        }
+        fixed => *by_name(fixed),
+    }
+}
+
+/// Interface colours around a palette made of your own colours: a quiet dark
+/// window, the palette's colours for focus, values and the second graph,
+/// each lifted until it reads on the background.
+pub fn custom(name: &'static str, graph: Palette) -> Theme {
+    let base = by_name("graphite");
+    let bg = [0x11, 0x11, 0x14];
+    let marks = graph.marks();
+    let lift = |c: [u8; 3]| to_color(readable(c, bg, 4.6));
+    let accent = readable(graph.accent(true), bg, 4.6);
+    Theme {
+        name,
+        accent: to_color(accent),
+        value: lift(marks[3]),
+        system: lift(marks[1]),
+        sel_bg: to_color(blend(bg, accent, 0.22)),
+        graph,
+        ..*base
+    }
+}
+
+/// `c`, mixed toward white until it reaches `ratio` against `bg`.
+fn readable(c: [u8; 3], bg: [u8; 3], ratio: f32) -> [u8; 3] {
+    let mut out = c;
+    for step in 1..=20 {
+        if palette::contrast(out, bg) >= ratio {
+            break;
+        }
+        out = blend(c, [255, 255, 255], step as f32 / 20.0);
+    }
+    out
+}
+
+fn to_color([r, g, b]: [u8; 3]) -> Color {
+    Color::Rgb(r, g, b)
+}
+
+fn blend(a: [u8; 3], b: [u8; 3], f: f32) -> [u8; 3] {
+    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * f).round() as u8;
+    [mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2])]
 }
 
 impl Theme {
@@ -391,11 +555,50 @@ mod tests {
         assert_eq!(by_name("").name, "terminal");
         assert_eq!(by_name("no such theme").name, "terminal");
         assert_eq!(by_name("ice").name, "ice");
-        // `theme` used to hold one of the first five palette names; those
-        // settings keep their look. Palettes added since are the app's only.
-        let names: Vec<_> = THEMES.iter().map(|t| t.name).collect();
-        for p in PALETTES.iter().take(5) {
-            assert!(names.contains(&p.name), "{} has no theme", p.name);
+        // Every palette the app draws with is a theme here, on that palette.
+        for p in PALETTES.iter() {
+            let t = by_name(p.name);
+            assert_eq!(t.name, p.name, "{} has no theme", p.name);
+            assert_eq!(t.graph, *p);
+            assert!(CHOICES.contains(&p.name));
+        }
+    }
+
+    /// The terminal's theme is its own setting. An old config whose `theme`
+    /// was written by the terminal keeps its look; a palette made in the app
+    /// shows up under "custom" and "follow the app".
+    #[test]
+    fn the_theme_is_the_terminals_own_and_follows_the_app_when_asked() {
+        let mut cfg = Config::default();
+        assert_eq!(resolve(&cfg).name, "terminal");
+        cfg.theme = "moss".into();
+        assert_eq!(resolve(&cfg).name, "moss", "an old terminal pick was lost");
+        cfg.theme = "rose".into();
+        cfg.look.theme = "terminal".into();
+        assert_eq!(resolve(&cfg).name, "terminal");
+        cfg.look.theme = APP.into();
+        let t = resolve(&cfg);
+        assert_eq!((t.name, t.graph.name), (APP, "rose"));
+        assert_eq!(t.accent, by_name("rose").accent);
+        cfg.theme = CUSTOM.into();
+        cfg.desk.colors = vec!["#102030".into(), "#ffd23f".into()];
+        let t = resolve(&cfg);
+        assert_eq!(t.graph, palette::resolve(CUSTOM, &cfg.desk.colors));
+        cfg.look.theme = CUSTOM.into();
+        assert_eq!(resolve(&cfg).graph.marks()[3], [0xff, 0xd2, 0x3f]);
+    }
+
+    /// Colours picked in the app can be anything, the darkest navy included;
+    /// what they become around the window still reads.
+    #[test]
+    fn a_custom_theme_reads_whatever_its_colours() {
+        for colors in [["#000000", "#010203"], ["#102030", "#ffd23f"], ["#ffffff", "#ff0000"]] {
+            let colors: Vec<String> = colors.iter().map(|c| c.to_string()).collect();
+            let t = custom(CUSTOM, palette::resolve(CUSTOM, &colors));
+            for c in [t.accent, t.value, t.system] {
+                assert!(contrast(c, t.bg) >= 4.5, "{colors:?}: {c:?}");
+            }
+            assert!(contrast(t.sel_fg, t.sel_bg) >= 4.5);
         }
     }
 }

@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::engine::ModelInfo;
+use wrat_core::engine::library;
 
 /// Deterministic noise, so every shot comes out the same.
 struct Lcg(u64);
@@ -223,10 +224,30 @@ fn settings() -> SettingsState {
     s
 }
 
+/// Tests run with HOME in a scratch folder of their own, so whatever a key
+/// saves, downloads or deletes never reaches the real settings, history or
+/// models. Returns that folder.
+#[cfg(test)]
+pub fn sandbox() -> PathBuf {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let home = std::env::temp_dir().join(format!("wrat-tui-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+        std::env::set_var("XDG_DATA_HOME", home.join(".local/share"));
+        home
+    })
+    .clone()
+}
+
 /// A window on the given theme with an invented setup and nothing live.
 pub fn app(theme: &str) -> App {
+    #[cfg(test)]
+    sandbox();
     let mut cfg = Config::default();
-    cfg.theme = theme.to_string();
+    cfg.look.theme = theme.to_string();
     cfg.engine = "parakeet".into();
     cfg.models.insert("parakeet".into(), "mlx-community/parakeet-tdt-0.6b-v3".into());
     cfg.device = Some("Shure MV7+".into());
@@ -249,6 +270,39 @@ pub fn recording(theme: &str, view: VizMode) -> App {
     app.viz_modes[0] = view;
     app.staged = Some(Staged { device: "Shure MV7+".into(), labels: vec!["mic"] });
     speak(&mut app, 14.6);
+    app
+}
+
+/// The colours of an invented custom palette made in the app.
+pub const CUSTOM_COLORS: [&str; 4] = ["#7b5cff", "#ff5c8a", "#ffb35c", "#c8ff5c"];
+
+/// Recording in `theme`, with the app set to a custom palette of its own
+/// (which "custom" and "follow the app" draw with).
+pub fn recording_custom(theme: &str, view: VizMode) -> App {
+    let mut app = recording(theme, view);
+    app.cfg.theme = wrat_core::palette::CUSTOM.into();
+    app.cfg.desk.colors = CUSTOM_COLORS.iter().map(|c| c.to_string()).collect();
+    app
+}
+
+/// Recording hands-free: the hotkey was let go and tapped again, the take
+/// keeps going on its own.
+pub fn recording_locked(theme: &str) -> App {
+    let mut app = recording(theme, VizMode::Ridge);
+    app.cfg.double_tap_lock = true;
+    let now = Instant::now();
+    app.latch.release(true, now);
+    app.latch.press(now);
+    app.rec_seconds = 47.2;
+    app
+}
+
+/// Settings with the hands-free lock on and its row selected.
+pub fn settings_lock(theme: &str) -> App {
+    let mut app = settings_screen(theme);
+    app.cfg.double_tap_lock = true;
+    app.settings.option_idx = 12;
+    app.settings.status = "hands-free lock: holding the hotkey, let go and tap it again at once to keep recording".into();
     app
 }
 
@@ -356,6 +410,87 @@ pub fn settings_screen(theme: &str) -> App {
     app
 }
 
+/// An invented whisper.cpp library: a few models here, the rest not, one
+/// recommended. Sizes are the real ones.
+pub fn whisper_library() -> Vec<library::Model> {
+    use library::{Speed, State};
+    let model = |id: &str, speed, languages, bytes: u64, state| library::Model {
+        engine: "whispercpp",
+        id: id.into(),
+        label: id.into(),
+        speed,
+        languages,
+        bytes,
+        host: "huggingface.co",
+        featured: true,
+        state,
+    };
+    vec![
+        model("tiny.en-q5_1", Speed::Fastest, "English", 32_166_155, State::Ready { on_disk: 32_166_155, removable: true }),
+        model("tiny-q5_1", Speed::Fastest, "99 languages", 32_152_673, State::Missing),
+        model("base.en", Speed::Fast, "English", 147_964_211, State::Ready { on_disk: 147_964_211, removable: true }),
+        model("base", Speed::Fast, "99 languages", 147_951_465, State::Missing),
+        model("small", Speed::Balanced, "99 languages", 487_601_967, State::Missing),
+        model("medium", Speed::Balanced, "99 languages", 1_533_763_059, State::Missing),
+        model("large-v3-turbo-q5_0", Speed::Balanced, "99 languages", 574_041_195, State::Ready { on_disk: 574_041_195, removable: true }),
+        model("large-v3-turbo", Speed::MostAccurate, "99 languages", 1_624_555_275, State::Missing),
+        model("large-v3", Speed::MostAccurate, "99 languages", 3_095_033_483, State::Missing),
+    ]
+}
+
+/// A download that stands still at `received` of `total` bytes: nothing is
+/// fetched, nothing is written.
+pub fn download_at(engine: &str, id: &str, received: u64, total: u64) -> Arc<Download> {
+    use std::sync::atomic::Ordering;
+    let dl = Download::spawn(engine, id, Vec::new());
+    while dl.finished().is_none() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if let Ok(mut done) = dl.done.lock() {
+        *done = None;
+    }
+    dl.total.store(total, Ordering::Relaxed);
+    dl.received.store(received, Ordering::Relaxed);
+    dl
+}
+
+/// Settings on whisper.cpp with the model panel in focus and `small`
+/// coming in.
+pub fn settings_models(theme: &str) -> App {
+    let mut app = settings_screen(theme);
+    app.cfg.engine = "whispercpp".into();
+    app.cfg.models.insert("whispercpp".into(), "large-v3-turbo-q5_0".into());
+    let lib = whisper_library();
+    app.settings.models = lib
+        .iter()
+        .map(|m| ModelInfo {
+            id: m.id.clone(),
+            label: m.label.clone(),
+            detail: m.summary(),
+            status: if m.ready() { ModelStatus::Installed } else { ModelStatus::NeedsDownload { url: String::new(), dest: PathBuf::new() } },
+        })
+        .collect();
+    app.settings.library = lib;
+    app.settings.recommended = "large-v3-turbo-q5_0".into();
+    app.settings.disk = 754_171_561;
+    app.settings.engine_idx = 2;
+    app.settings.panel = 1;
+    app.settings.model_idx = 4;
+    app.download = Some(download_at("whispercpp", "small", 204_792_826, 487_601_967));
+    app
+}
+
+/// The model step of setup, the same library, a download running.
+pub fn setup_models(theme: &str) -> App {
+    let mut app = settings_models(theme);
+    app.screen = Screen::Onboard;
+    let mut ob = Onboard::new();
+    ob.step = Step::Model;
+    ob.sel = 4;
+    app.onboard = Some(ob);
+    app
+}
+
 pub fn look(theme: &str) -> App {
     let mut app = app(theme);
     app.screen = Screen::Look;
@@ -373,6 +508,72 @@ pub fn polish(theme: &str) -> App {
     if let Ok(mut trial) = app.polish_ui.trial.lock() {
         *trial = Some(Ok("The meeting is on Tuesday at three. We need to bring: 1. the slides, 2. the budget, 3. the contract.".into()));
     }
+    app
+}
+
+/// Clean-up with an invented dictionary, the list in focus, a word being
+/// typed into the input line.
+pub fn polish_dictionary(theme: &str) -> App {
+    let mut app = polish(theme);
+    for w in ["Supabase", "ratatui", "Mira Okonkwo", "Kubernetes", "Ege Seçgin", "pgvector", "Zürich", "SwiftUI", "Tailscale", "OAuth"] {
+        crate::polish::add_word(&mut app.cfg.polish.dictionary, w);
+    }
+    app.polish_ui.sel = 6;
+    app.polish_ui.list_focus = true;
+    app.polish_ui.list_sel[0] = 3;
+    app.polish_ui.input = Some(polish_ui::ListInput { kind: ListKind::Words, what: InputFor::Word(None), text: "Grafa".into() });
+    app
+}
+
+/// Replacements: phrases and the text each becomes, one being edited.
+pub fn polish_replacements(theme: &str) -> App {
+    let mut app = polish(theme);
+    let r = &mut app.cfg.polish.replacements;
+    for (say, text) in [
+        ("my link", "https://cal.com/mira/30min"),
+        ("sign off", "Thanks,\nMira"),
+        ("my address", "Seestrasse 41, 8002 Zürich"),
+        ("standup template", "Yesterday:\nToday:\nBlockers: none"),
+        ("my email", "mira@example.com"),
+        ("todo marker", "TODO(mira):"),
+    ] {
+        crate::polish::set_replacement(r, say, text);
+    }
+    app.polish_ui.sel = 7;
+    app.polish_ui.list_focus = true;
+    app.polish_ui.list_sel[1] = 1;
+    app
+}
+
+/// Styles per app: a rule for each of four apps, one being added with a
+/// suggestion from the apps that are open.
+pub fn polish_apps(theme: &str) -> App {
+    let mut app = polish(theme);
+    let apps = &mut app.cfg.polish.apps;
+    for (id, name, style, lang, how) in [
+        ("com.apple.mail", "Mail", "email", "", "sign as Mira, keep it short"),
+        ("com.tinyspeck.slackmacgap", "Slack", "casual", "", "no greeting, lowercase is fine"),
+        ("com.microsoft.VSCode", "Visual Studio Code", "code", "off", ""),
+        ("com.apple.Notes", "Notes", "notes", "German", "bullet points"),
+    ] {
+        crate::polish::add_app_rule(apps, id, name);
+        let rule = apps.last_mut().unwrap();
+        rule.style = style.into();
+        rule.translate = lang.into();
+        rule.instructions = how.into();
+    }
+    if let Ok(mut running) = app.polish_ui.running.lock() {
+        *running = vec![
+            ("Linear".into(), "com.linear".into()),
+            ("Mail".into(), "com.apple.mail".into()),
+            ("Obsidian".into(), "md.obsidian".into()),
+            ("Slack".into(), "com.tinyspeck.slackmacgap".into()),
+        ];
+    }
+    app.polish_ui.sel = 8;
+    app.polish_ui.list_focus = true;
+    app.polish_ui.list_sel[2] = 1;
+    app.polish_ui.input = Some(polish_ui::ListInput { kind: ListKind::Apps, what: InputFor::App, text: "Obs".into() });
     app
 }
 

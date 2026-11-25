@@ -184,6 +184,10 @@ pub struct Look {
     pub split: String,
     /// Drawing rate. Lower is gentler on the terminal, and on your GPU.
     pub fps: u32,
+    /// The terminal's colour theme, kept apart from `theme` (the palette the
+    /// app draws with): "terminal", a palette name, "custom", "app" (follow
+    /// the app's palette) or a terminal-only one. Empty reads as "terminal".
+    pub theme: String,
 }
 
 impl Default for Look {
@@ -195,6 +199,7 @@ impl Default for Look {
             keys: true,
             split: "auto".into(),
             fps: 30,
+            theme: String::new(),
         }
     }
 }
