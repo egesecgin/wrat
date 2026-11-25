@@ -301,6 +301,28 @@ impl FileJob {
     }
 }
 
+/// Where a take goes, in a few words, from the settings as they are: "on this
+/// Mac" when nothing leaves the machine, else what goes where, "audio → Groq",
+/// "text → OpenRouter", or both joined by " · ". The speech engine gets the
+/// audio; the rewrite, when one is on, gets the transcript.
+pub fn destination(cfg: &Config) -> String {
+    let mut parts = Vec::new();
+    let engine = engine::resolve(cfg);
+    if let Some(p) = engine::cloud::provider(&engine) {
+        parts.push(format!("audio → {}", p.label));
+    }
+    let backend = cfg.polish.backend.as_str();
+    // A hosted rewrite without a key never sends anything.
+    let keyless = crate::polish::needs_key(backend) && cfg.api_key_for(backend).is_none();
+    if let Some(to) = crate::polish::sends_to(backend, &cfg.polish.base_url).filter(|_| !keyless) {
+        parts.push(format!("text → {to}"));
+    }
+    if parts.is_empty() {
+        return if cfg!(target_os = "macos") { "on this Mac" } else { "on this computer" }.to_string();
+    }
+    parts.join(" · ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +424,26 @@ mod tests {
         let e = job(wav.clone(), "whispercpp").run_with(&stage, &AtomicBool::new(false), |_, _| Err("model\nmissing".into()));
         assert_eq!(e.err().as_deref(), Some("words.wav: model missing"));
         let _ = std::fs::remove_dir_all(wav.parent().unwrap());
+    }
+
+    #[test]
+    fn destination_says_what_leaves_the_machine() {
+        let here = if cfg!(target_os = "macos") { "on this Mac" } else { "on this computer" };
+        let mut cfg = Config::default();
+        cfg.engine = "whispercpp".into();
+        assert_eq!(destination(&cfg), here);
+        cfg.polish.backend = "ollama".into();
+        assert_eq!(destination(&cfg), here);
+        cfg.polish.backend = "custom".into();
+        cfg.polish.base_url = "http://127.0.0.1:8080/v1".into();
+        assert_eq!(destination(&cfg), here);
+        cfg.polish.base_url = "https://llm.example.com/v1".into();
+        assert_eq!(destination(&cfg), "text → llm.example.com");
+        cfg.engine = "groq".into();
+        cfg.polish.backend = "openrouter".into();
+        cfg.api_keys.insert("openrouter".into(), "k".into());
+        assert_eq!(destination(&cfg), "audio → Groq · text → OpenRouter");
+        cfg.polish.backend = String::new();
+        assert_eq!(destination(&cfg), "audio → Groq");
     }
 }
