@@ -23,7 +23,7 @@ fn layout(
     keys: &[(&str, &str, KeyHit)],
     hits: &mut Hits,
 ) -> Rect {
-    let t = app.theme();
+    let t = &app.theme();
     let status = Line::from(Span::styled(format!("theme {} ", t.name), t.muted()));
     let message = Line::from(Span::styled(hint.to_string(), t.muted()));
     let body = chrome(f, app, hits, status, Some(message), Some(keys));
@@ -60,12 +60,12 @@ pub fn draw_look(f: &mut Frame, app: &App, hits: &mut Hits) {
     if let Some(anim) = &app.look_finish {
         let secs = super::viz::FINISH_MS as f32 / 1000.0;
         let progress = (anim.started.elapsed().as_secs_f32() / secs).clamp(0.0, 1.0);
-        super::viz::draw_finish(f, right, app.palette(), progress, anim.fx, anim.seed);
+        super::viz::draw_finish(f, right, &app.palette(), progress, anim.fx, anim.seed);
     }
 }
 
 pub fn draw_polish(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let keys = [
         ("↑↓", "pick", KeyHit::None),
         ("←→", "change", KeyHit::None),

@@ -46,9 +46,13 @@ fn surprise(cfg: &mut Config) {
     let pick = |salt: u32, last: usize| ui::viz::pick_new(ui::viz::fresh_seed() ^ salt, views, last);
     cfg.viz = VizMode::ALL[pick(seed, pos(&cfg.viz))].name().to_string();
     cfg.viz2 = VizMode::ALL[pick(seed.rotate_left(11), pos(&cfg.viz2))].name().to_string();
-    let themes = ui::theme::THEMES.len();
-    let t = ui::viz::pick_new(seed >> 7, themes, ui::theme::index(&cfg.theme));
-    cfg.theme = ui::theme::THEMES[t].name.to_string();
+    // The fixed themes only: "custom" and "follow the app" are the app's
+    // colours, not a roll of the dice. Written to the terminal's own theme,
+    // never to the palette the app reads.
+    let themes = &ui::theme::THEMES;
+    let now = themes.iter().position(|t| t.name == ui::theme::chosen(cfg)).unwrap_or(0);
+    let t = ui::viz::pick_new(seed >> 7, themes.len(), now);
+    cfg.look.theme = themes[t].name.to_string();
 }
 
 /// Mic and system summed into `out`, one graph's worth. The two may run at
@@ -952,20 +956,22 @@ impl App {
     }
 
     /// Palette resolved from config, the single source for all viz colors.
-    pub fn palette(&self) -> &'static ui::theme::Palette {
+    pub fn palette(&self) -> ui::theme::Palette {
         self.theme().graph
     }
 
     /// The interface colours.
-    pub fn theme(&self) -> &'static ui::theme::Theme {
-        ui::theme::by_name(&self.cfg.theme)
+    pub fn theme(&self) -> ui::theme::Theme {
+        ui::theme::resolve(&self.cfg)
     }
 
-    /// Next (or previous) colour theme.
+    /// Next (or previous) colour theme. The terminal's own setting: the
+    /// palette the app draws with is left as it is.
     fn step_theme(&mut self, dir: i32) {
-        let n = ui::theme::THEMES.len() as i32;
-        let i = ui::theme::index(&self.cfg.theme) as i32;
-        self.cfg.theme = ui::theme::THEMES[(i + dir).rem_euclid(n) as usize].name.to_string();
+        let choices = &ui::theme::CHOICES;
+        let n = choices.len() as i32;
+        let i = choices.iter().position(|c| *c == ui::theme::chosen(&self.cfg)).unwrap_or(0) as i32;
+        self.cfg.look.theme = choices[(i + dir).rem_euclid(n) as usize].to_string();
     }
 
     /// Note each graph's loudness for the level history.
@@ -1322,7 +1328,7 @@ impl App {
                         0 => crate::config::SOURCES.iter().map(|s| s.to_string()).collect(),
                         1 => crate::config::LANGS.iter().map(|s| s.to_string()).collect(),
                         4 => VizMode::ALL.iter().map(|m| m.name().to_string()).collect(),
-                        5 => ui::theme::THEMES.iter().map(|t| t.name.to_string()).collect(),
+                        5 => ui::theme::CHOICES.iter().map(|t| ui::theme::label(t).to_string()).collect(),
                         7 => ui::viz::finish_choices(),
                         _ => Vec::new(),
                     };
@@ -2027,7 +2033,10 @@ impl App {
             4 => {
                 self.set_view(0, VizMode::from_name(value));
             }
-            5 => self.cfg.theme = value.to_string(),
+            5 => {
+                let name = ui::theme::CHOICES.iter().find(|c| ui::theme::label(c) == value).unwrap_or(&"terminal");
+                self.cfg.look.theme = name.to_string();
+            }
             7 => self.cfg.finish_anim = value.to_string(),
             _ => return,
         }

@@ -106,7 +106,7 @@ fn main() {
         term.draw(|f| ui::draw(f, &mut app)).unwrap();
         let buf = term.backend().buffer().clone();
         let theme = app.theme();
-        let (bg, fg) = colours(theme);
+        let (bg, fg) = colours(&theme);
         for framed in [false, true] {
             let opts = svg::Opts { frame: framed, title: "wrat", bg, fg, ansi: svg::ANSI_DARK };
             let file = out.join(format!("{name}{}.svg", if framed { ".framed" } else { "" }));

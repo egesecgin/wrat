@@ -48,7 +48,7 @@ pub(crate) fn mix(a: ratatui::style::Color, b: ratatui::style::Color, f: f32) ->
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let mut hits: Hits = Vec::new();
-    let t = app.theme();
+    let t = &app.theme();
     f.render_widget(Block::default().style(Style::default().bg(t.bg).fg(t.fg)), f.area());
     match app.screen {
         Screen::Record => draw_record(f, app, &mut hits),
@@ -68,12 +68,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(anim) = &app.finishing {
         let secs = viz::FINISH_MS as f32 / 1000.0;
         let progress = (anim.started.elapsed().as_secs_f32() / secs).clamp(0.0, 1.0);
-        viz::draw_finish(f, f.area(), app.palette(), progress, anim.fx, anim.seed);
+        viz::draw_finish(f, f.area(), &app.palette(), progress, anim.fx, anim.seed);
         hits.clear();
     }
     if let Some(anim) = &app.exiting {
         let progress = (anim.started.elapsed().as_secs_f32() / 0.45).clamp(0.0, 1.0);
-        viz::draw_exit(f, f.area(), app.palette(), progress, anim.fx, anim.seed);
+        viz::draw_exit(f, f.area(), &app.palette(), progress, anim.fx, anim.seed);
         hits.clear(); // no clicking mid-animation
     }
     app.hits = hits;
@@ -121,7 +121,7 @@ pub(crate) fn chrome(
         f.render_widget(Paragraph::new(msg), rows[2].inner(ratatui::layout::Margin::new(1, 0)));
     }
     if let Some(keys) = keys {
-        key_bar(f, rows[3], app.theme(), keys, app.screen != Screen::Onboard, Some(hits));
+        key_bar(f, rows[3], &app.theme(), keys, app.screen != Screen::Onboard, Some(hits));
     }
     rows[1]
 }
@@ -136,7 +136,7 @@ pub(crate) fn top_bar(
     selected: usize,
     status: Line,
 ) {
-    let t = app.theme();
+    let t = &app.theme();
     f.render_widget(Block::default().style(Style::default().bg(t.bar_bg)), area);
     let status_w = (status.width() as u16 + 1).min(area.width.saturating_sub(8));
     let cols = Layout::horizontal([Constraint::Length(6), Constraint::Fill(1), Constraint::Length(status_w)])
@@ -290,7 +290,7 @@ pub(crate) fn record_keys(app: &App) -> Vec<(&'static str, &'static str, KeyHit)
 }
 
 fn record_status(app: &App) -> Line<'static> {
-    let t = app.theme();
+    let t = &app.theme();
     let mut spans = Vec::new();
     if app.recording() {
         spans.push(Span::styled("● ", Style::default().fg(t.err)));
@@ -314,7 +314,7 @@ fn draw_record(f: &mut Frame, app: &App, hits: &mut Hits) {
 
 /// A problem worth a line under the graph, if there is one.
 fn record_message(app: &App) -> Option<Line<'static>> {
-    let t = app.theme();
+    let t = &app.theme();
     let (color, text) = if let Some(e) = app.capture_error.as_deref() {
         (t.warn, e.to_string())
     } else if let Some(why) = app.engine_missing.as_deref() {
@@ -357,7 +357,7 @@ pub(crate) fn draw_record_in(f: &mut Frame, area: Rect, app: &App, hits: Option<
 
 /// One graph, or mic and system as two, each in its own panel.
 fn draw_graphs(f: &mut Frame, area: Rect, app: &App, inline_meter: bool, mut hits: Option<&mut Hits>) {
-    let t = app.theme();
+    let t = &app.theme();
     let two = app.two_panes();
     let panes: Vec<Rect> = if two {
         let side = match app.cfg.look.split.as_str() {
@@ -409,7 +409,7 @@ fn draw_graphs(f: &mut Frame, area: Rect, app: &App, inline_meter: bool, mut hit
 
 fn render_viz(f: &mut Frame, area: Rect, app: &App, pane: usize) {
     let s = &app.scenes[pane];
-    let pal = app.palette();
+    let pal = &app.palette();
     match app.viz_modes[pane] {
         VizMode::Waterfall => f.render_widget(
             SpectrogramWidget {
@@ -451,7 +451,7 @@ pub(crate) fn level_gauge(f: &mut Frame, area: Rect, t: &Theme, label: &str, lev
 
 /// Time, level, loudness history, spectrum and the take's facts.
 fn draw_sidebar(f: &mut Frame, area: Rect, app: &App) {
-    let t = app.theme();
+    let t = &app.theme();
     let look = &app.cfg.look;
     let tracks = if app.two_panes() { 2 } else { 1 };
     let info_rows = 5u16;
@@ -575,7 +575,7 @@ fn short_label(label: &str) -> &str {
 // ── transcribing ────────────────────────────────────────────────────────────
 
 fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let elapsed = app.transcribe_started.map(|s| s.elapsed().as_secs_f32()).unwrap_or(0.0);
     let spin = theme::SPINNER[(elapsed * 12.0) as usize % theme::SPINNER.len()];
     let polishing = app.job_stage.load(std::sync::atomic::Ordering::Relaxed) == crate::app::STAGE_POLISHING;
@@ -607,7 +607,7 @@ fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
         .title(Line::from(Span::styled(format!(" {doing} "), Style::default().fg(t.accent))).right_aligned());
     let inner = block.inner(main);
     f.render_widget(block, main);
-    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: app.palette(), dim: true }, inner);
+    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: &app.palette(), dim: true }, inner);
     t.clear_floor(f.buffer_mut(), inner);
 
     if let Some(side) = side {
@@ -670,7 +670,7 @@ fn take_facts(app: &App) -> Vec<(&'static str, String)> {
 }
 
 fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let status = if app.error.is_some() {
         Line::from(Span::styled("✗ failed ", Style::default().fg(t.err).add_modifier(Modifier::BOLD)))
     } else {
@@ -695,7 +695,7 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
 
 /// The transcript (or the error) with the take's facts beside it.
 fn draw_transcript(f: &mut Frame, area: Rect, app: &App, resting: bool) {
-    let t = app.theme();
+    let t = &app.theme();
     let (main, side) = if area.width >= 70 && app.error.is_none() {
         let cols = Layout::horizontal([Constraint::Fill(1), Constraint::Length(if area.width >= 100 { 32 } else { 26 })]).split(area);
         (cols[0], Some(cols[1]))
@@ -738,7 +738,7 @@ fn draw_transcript(f: &mut Frame, area: Rect, app: &App, resting: bool) {
 /// hotkey (or enter) and it wakes into a fresh recording. The terminal window
 /// is never resized, only its contents get quiet.
 fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     // Clicking anywhere in the window starts a new recording (the tabs and
     // keys, registered later, still win where they are).
     hits.push((f.area(), Hit::Key(crossterm::event::KeyCode::Enter)));
@@ -760,7 +760,7 @@ fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
 // ── history ─────────────────────────────────────────────────────────────────
 
 fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let total = app.history.len();
     let status = Line::from(Span::styled(format!("{total} transcript{} ", if total == 1 { "" } else { "s" }), t.muted()));
     let copied = app.copied_at.map(|c| c.elapsed().as_secs_f32() < 2.0).unwrap_or(false);
@@ -991,7 +991,7 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
         ("quit after copy", on(app.cfg.quit_after_copy)),
         ("keep recordings", on(app.cfg.keep_recordings)),
         ("view", app.viz_modes[0].name().into()),
-        ("theme", app.theme().name.into()),
+        ("theme", theme::label(app.theme().name).into()),
         ("surprise me", on(app.cfg.randomize)),
         ("done animation", app.cfg.finish_label().into()),
         ("hotkey", key(&app.cfg.hotkey)),
@@ -1009,7 +1009,7 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
 }
 
 fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let s = &app.settings;
     let message = settings_message(app).map(|m| Line::from(Span::styled(m, Style::default().fg(t.warn))));
     let keys: Keys = &[
@@ -1231,7 +1231,7 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
 }
 
 fn draw_help(f: &mut Frame, app: &App) {
-    let t = app.theme();
+    let t = &app.theme();
     let rows = help_rows(app);
     let area = centered(f.area(), 60, rows.len() as u16 + 4);
     f.render_widget(Clear, area);

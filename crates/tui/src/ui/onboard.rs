@@ -36,7 +36,7 @@ pub fn draw_onboard(f: &mut Frame, app: &App, hits: &mut Hits) {
         super::look::draw_look(f, app, hits);
         return;
     }
-    let t = app.theme();
+    let t = &app.theme();
     let current = step_index(ob.step);
     let status = Line::from(Span::styled(format!("step {} of {} ", current + 1, STEPS.len()), t.muted()));
     let message = (!ob.status.is_empty()).then(|| {
@@ -171,7 +171,7 @@ fn split3(area: Rect, head: u16, detail: u16) -> [Rect; 3] {
 }
 
 fn draw_engine(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let [head, list, detail] = split3(area, 2, 7);
     let assessment = engine::assess_machine();
     f.render_widget(
@@ -220,7 +220,7 @@ fn draw_engine(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hi
 }
 
 fn draw_model(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let [head, list, detail] = split3(area, 1, if ob.install.is_some() { 7 } else { 0 });
     f.render_widget(Paragraph::new(Span::styled(" larger models are more accurate, smaller ones faster", t.muted())), head);
     let rows: Vec<ListRow> = app
@@ -249,7 +249,7 @@ fn draw_model(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hit
 }
 
 fn draw_mic(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     let n = app.settings.devices.len().max(1) as u16 + 2;
     let c = Layout::vertical([Constraint::Length(n.min(area.height / 2)), Constraint::Length(3), Constraint::Min(3)]).split(area);
     let rows: Vec<ListRow> = if app.settings.devices.is_empty() {
@@ -276,12 +276,12 @@ fn draw_mic(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits)
     let block = t.block("spectrogram", false);
     let inner = block.inner(c[2]);
     f.render_widget(block, c[2]);
-    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: app.palette(), dim: false }, inner);
+    f.render_widget(SpectrogramWidget { spectro: &app.scenes[0].spectro, palette: &app.palette(), dim: false }, inner);
     t.clear_floor(f.buffer_mut(), inner);
 }
 
 fn draw_hotkey(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hits) {
-    let t = app.theme();
+    let t = &app.theme();
     match ob.hotkey_phase {
         HotkeyPhase::Capture | HotkeyPhase::Type => {
             let lines = vec![
@@ -336,7 +336,7 @@ fn draw_hotkey(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hi
 }
 
 fn draw_done(f: &mut Frame, area: Rect, app: &App, ob: &Onboard) {
-    let t = app.theme();
+    let t = &app.theme();
     let rows = vec![
         ("engine", engine::label(&app.cfg.engine).to_string()),
         ("model", app.cfg.model_for(&app.cfg.engine)),

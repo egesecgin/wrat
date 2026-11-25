@@ -226,7 +226,7 @@ fn settings() -> SettingsState {
 /// A window on the given theme with an invented setup and nothing live.
 pub fn app(theme: &str) -> App {
     let mut cfg = Config::default();
-    cfg.theme = theme.to_string();
+    cfg.look.theme = theme.to_string();
     cfg.engine = "parakeet".into();
     cfg.models.insert("parakeet".into(), "mlx-community/parakeet-tdt-0.6b-v3".into());
     cfg.device = Some("Shure MV7+".into());
