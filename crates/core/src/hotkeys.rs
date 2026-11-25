@@ -23,6 +23,77 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 /// holding it feels immediate.
 const PTT_HOLD: std::time::Duration = std::time::Duration::from_millis(350);
 
+/// How soon after letting go of a held shortcut a tap still locks the take
+/// on. The tap of a modifier-only shortcut is only known when it is let go,
+/// so this has room for the tap itself as well as the gap before it.
+pub const LOCK_WINDOW: std::time::Duration = std::time::Duration::from_millis(450);
+
+/// Hands-free lock. Hold the shortcut to talk; let go and tap it again at
+/// once, and the take keeps going on its own until the next press. Made of
+/// presses and releases alone, so it works the same whether they come
+/// straight from the system or through the daemon, for any kind of shortcut,
+/// and nothing extra is typed into the app in front.
+///
+/// The front-end feeds it what happens to a take that is recording and acts
+/// on the answers; with the lock off it stops on every release, as before.
+#[derive(Debug, Default)]
+pub struct Latch {
+    /// A held take was let go then, and may yet be locked.
+    let_go: Option<std::time::Instant>,
+    /// Locked on: let-goes mean nothing, the next press stops.
+    locked: bool,
+}
+
+impl Latch {
+    /// A held shortcut was let go while recording. True: stop now. With the
+    /// lock on, the stop waits `LOCK_WINDOW` for a tap (see `due`).
+    pub fn release(&mut self, lock: bool, now: std::time::Instant) -> bool {
+        if self.locked {
+            return false;
+        }
+        if !lock {
+            return true;
+        }
+        self.let_go = Some(now);
+        false
+    }
+
+    /// A press while recording. True: it was the tap right after letting go,
+    /// and the take is now locked on. False: an ordinary press, which stops.
+    pub fn press(&mut self, now: std::time::Instant) -> bool {
+        match self.let_go.take() {
+            Some(at) if now.saturating_duration_since(at) <= LOCK_WINDOW => {
+                self.locked = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The let-go has waited long enough with no tap: stop now (once).
+    pub fn due(&mut self, now: std::time::Instant) -> bool {
+        if self.let_go.is_some_and(|at| now.saturating_duration_since(at) > LOCK_WINDOW) {
+            self.let_go = None;
+            return true;
+        }
+        false
+    }
+
+    /// Waiting to see whether a tap follows a let-go.
+    pub fn waiting(&self) -> bool {
+        self.let_go.is_some()
+    }
+
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
+    /// A new take, or the end of one.
+    pub fn reset(&mut self) {
+        *self = Latch::default();
+    }
+}
+
 /// The source a "Search history" hotkey fires with. It records nothing: it
 /// brings up the history, so it is a press and never a push-to-talk release.
 pub const SEARCH: &str = "search";
@@ -616,5 +687,41 @@ fn key_code(key: &str) -> Option<Code> {
 fn code_from_name(name: &str) -> Option<Code> {
     use std::str::FromStr;
     Code::from_str(name).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_tap_right_after_letting_go_locks_the_take_on() {
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        // Lock off: letting go stops, as it always did.
+        let mut l = Latch::default();
+        assert!(l.release(false, t0));
+        // Let go, tap again at once: locked; let-goes mean nothing now.
+        assert!(!l.release(true, t0));
+        assert!(l.waiting() && !l.due(ms(100)));
+        assert!(l.press(ms(300)));
+        assert!(l.locked() && !l.waiting());
+        assert!(!l.release(true, ms(900)) && !l.due(ms(5000)));
+        // ...and the next press is an ordinary one: it stops.
+        assert!(!l.press(ms(6000)));
+        // Let go with no tap: it stops once the window has passed, once.
+        let mut l = Latch::default();
+        assert!(!l.release(true, t0));
+        assert!(!l.due(ms(LOCK_WINDOW.as_millis() as u64)));
+        assert!(l.due(ms(LOCK_WINDOW.as_millis() as u64 + 20)));
+        assert!(!l.due(ms(2000)));
+        // A tap that comes too late is an ordinary press.
+        let mut l = Latch::default();
+        l.release(true, t0);
+        assert!(!l.press(ms(900)));
+        assert!(!l.locked());
+        l.reset();
+        assert!(!l.waiting() && !l.locked());
+    }
 }
 

@@ -53,6 +53,9 @@ pub struct Config {
     /// None = on, which is the default for config files written before it
     /// existed.
     pub push_to_talk: Option<bool>,
+    /// While holding a shortcut to talk, let go and tap it again at once to
+    /// keep recording hands-free (see `hotkeys::Latch`).
+    pub double_tap_lock: bool,
     /// Surprise mode: pick a random visualizer + theme on every launch.
     pub randomize: bool,
     /// Which "copied" animation to play: one of `viz::FinishFx` by name, or
@@ -197,7 +200,7 @@ impl Default for Look {
 }
 
 /// Clean-up applied to a dictated transcript before it reaches the clipboard.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Polish {
     /// Strip um/uh locally, no AI involved.
@@ -214,6 +217,41 @@ pub struct Polish {
     pub base_url: String,
     /// Translate every rewrite into this language; empty keeps the speaker's.
     pub translate: String,
+    /// Names and terms to spell exactly: a hint to the speech engine and the
+    /// rewrite, and a fix-up for near misses when nothing rewrites.
+    pub dictionary: Vec<String>,
+    /// Say this, get that: spoken phrases and the text each one becomes.
+    pub replacements: Vec<Replacement>,
+    /// How the rewrite writes for particular apps, see `polish::app_rule`.
+    pub apps: Vec<AppStyle>,
+}
+
+/// How the rewrite writes for one app: dictating into Mail, Slack or a code
+/// editor each can have its own style, language and instructions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppStyle {
+    /// The app: its bundle id on a Mac.
+    pub app: String,
+    /// Its name, as shown.
+    pub name: String,
+    /// One of `polish::STYLES`; empty keeps the style chosen for everything.
+    pub style: String,
+    /// A language to translate into, "off" for none; empty keeps the setting
+    /// for everything.
+    pub translate: String,
+    /// Followed in this app, after the instructions for everything.
+    pub instructions: String,
+}
+
+/// One "say this, get that", see `polish::expand`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Replacement {
+    /// What you say: a word or a phrase.
+    pub say: String,
+    /// What it becomes, exactly as written: one line or several.
+    pub text: String,
 }
 
 /// Recording sources, in settings order.
@@ -244,8 +282,33 @@ impl Config {
     /// and `save` will not write over it (see there).
     pub fn load() -> Config {
         match Self::path() {
-            Some(path) => Self::load_from(&path),
+            Some(path) => {
+                let mut cfg = Self::load_from(&path);
+                cfg.adopt_old_files(&path);
+                cfg
+            }
             None => Config::default(),
+        }
+    }
+
+    /// Word lists that were plain-text files before they were settings (see
+    /// `polish::adopt_old_files`) move in, and the files are set aside once
+    /// the settings on disk hold them.
+    fn adopt_old_files(&mut self, path: &Path) {
+        if self.load_error.is_some() {
+            return;
+        }
+        let files = crate::polish::adopt_old_files(self);
+        if files.is_empty() {
+            return;
+        }
+        self.save_to(path);
+        if let Read::Good(disk, _) = read(path) {
+            if disk.polish == self.polish {
+                for file in files {
+                    let _ = std::fs::rename(&file, file.with_extension("txt.imported"));
+                }
+            }
         }
     }
 

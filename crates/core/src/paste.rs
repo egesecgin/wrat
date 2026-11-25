@@ -74,6 +74,50 @@ fn parse_bundle_id(info: &str) -> Option<String> {
     plausible.then(|| id.to_string())
 }
 
+/// The apps with a window open right now, by name, with their bundle ids:
+/// what a rule per app can be made for. `lsappinfo` needs no permission.
+pub fn running_apps() -> Vec<(String, String)> {
+    #[cfg(target_os = "macos")]
+    {
+        stdout_of("lsappinfo", &["list"]).map(|list| parse_app_list(&list)).unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+/// (name, bundle id) of each foreground app in `lsappinfo list`, sorted by
+/// name, each once.
+#[cfg(any(target_os = "macos", test))]
+fn parse_app_list(list: &str) -> Vec<(String, String)> {
+    let mut apps: Vec<(String, String)> = Vec::new();
+    let (mut name, mut bundle): (Option<String>, Option<String>) = (None, None);
+    for line in list.lines() {
+        let t = line.trim_start();
+        // A record starts with ` 12) "Name" ASN:…`.
+        if let Some((n, rest)) = t.split_once(") \"") {
+            if n.chars().all(|c| c.is_ascii_digit()) {
+                name = rest.split('"').next().map(str::to_string);
+                bundle = None;
+                continue;
+            }
+        }
+        if t.starts_with("bundleID=") {
+            bundle = parse_bundle_id(t);
+        }
+        if t.contains("type=\"Foreground\"") {
+            if let (Some(n), Some(b)) = (name.take(), bundle.take()) {
+                if !apps.iter().any(|(_, have)| *have == b) {
+                    apps.push((n, b));
+                }
+            }
+        }
+    }
+    apps.sort_by_key(|(n, _)| n.to_lowercase());
+    apps
+}
+
 /// The app the current take was started from, unless that's wrat's own terminal
 /// (dictating into wrat itself isn't a thing).
 pub fn front_app() -> Option<String> {
@@ -234,6 +278,62 @@ pub fn open_accessibility_settings() {
 /// this app; without it the text simply stays on the clipboard.
 #[cfg(target_os = "macos")]
 pub fn paste_here() -> Result<(), String> {
+    if !can_post_keys() {
+        return Err("to paste for you, allow wrat under System Settings > Privacy & Security > Accessibility; the text is on your clipboard".into());
+    }
+    command_key(9).map_err(|e| format!("{e}; the text is on your clipboard"))
+}
+
+/// Copy what is selected in the app in front, in-process (cmd+c), for Edit
+/// selection. Returns the selection and the clipboard's text as it was, for
+/// `restore_clipboard` to put back once the edit is pasted. Nothing selected
+/// leaves the clipboard as it was and says so. Needs Accessibility, like
+/// pasting; never asks for it.
+#[cfg(target_os = "macos")]
+pub fn grab_selection() -> Result<(String, Option<String>), String> {
+    if !can_post_keys() {
+        return Err("Edit selection needs wrat allowed under System Settings > Privacy & Security > Accessibility".into());
+    }
+    let before = crate::clipboard::read();
+    // Emptied first, so "copied nothing" can't pass for "copied the same".
+    let _ = crate::clipboard::copy("");
+    if let Err(e) = command_key(8) {
+        restore_clipboard(before, std::time::Duration::ZERO);
+        return Err(e);
+    }
+    // Apps answer cmd+c in their own time: wait for the clipboard to fill.
+    let mut selection = String::new();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        selection = crate::clipboard::read().unwrap_or_default();
+        if !selection.is_empty() {
+            break;
+        }
+    }
+    if selection.trim().is_empty() {
+        restore_clipboard(before, std::time::Duration::ZERO);
+        return Err("Select some text first".into());
+    }
+    Ok((selection, before))
+}
+
+/// Put the clipboard's text back as it was, after `wait` (time for a paste
+/// to land first). On its own thread when there is a wait.
+pub fn restore_clipboard(before: Option<String>, wait: std::time::Duration) {
+    let Some(text) = before else { return };
+    if wait.is_zero() {
+        let _ = crate::clipboard::copy(&text);
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(wait);
+        let _ = crate::clipboard::copy(&text);
+    });
+}
+
+/// Press cmd and one key (by key code) in whatever app has focus.
+#[cfg(target_os = "macos")]
+fn command_key(key: u16) -> Result<(), String> {
     use std::ffi::c_void;
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -246,19 +346,15 @@ pub fn paste_here() -> Result<(), String> {
     const HID_STATE: i32 = 1; // kCGEventSourceStateHIDSystemState
     const SESSION_TAP: u32 = 1; // kCGSessionEventTap
     const COMMAND: u64 = 0x0010_0000; // kCGEventFlagMaskCommand
-    const KEY_V: u16 = 9;
-    if !can_post_keys() {
-        return Err("to paste for you, allow wrat under System Settings > Privacy & Security > Accessibility; the text is on your clipboard".into());
-    }
     unsafe {
         let source = CGEventSourceCreate(HID_STATE);
         for down in [true, false] {
-            let event = CGEventCreateKeyboardEvent(source, KEY_V, down);
+            let event = CGEventCreateKeyboardEvent(source, key, down);
             if event.is_null() {
                 if !source.is_null() {
                     CFRelease(source);
                 }
-                return Err("could not create the paste key press; the text is on your clipboard".into());
+                return Err("could not create the key press".into());
             }
             CGEventSetFlags(event, COMMAND);
             CGEventPost(SESSION_TAP, event);
@@ -275,7 +371,16 @@ pub fn paste_here() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_bundle_id;
+    use super::{parse_app_list, parse_bundle_id};
+
+    #[test]
+    fn running_apps_are_the_foreground_ones() {
+        let list = " 1) \"loginwindow\" ASN:0x0-0x2002: \n    bundleID=\"com.apple.loginwindow\"\n    pid = 420 type=\"UIElement\" flavor=3\n \
+                    2) \"Slack\" ASN:0x0-0x9: \n    bundleID=\"com.tinyspeck.slackmacgap\"\n    pid = 7 type=\"Foreground\" flavor=3\n \
+                    3) \"helper\" ASN:0x0-0xa: \n    bundleID=[ NULL ] \n    pid = 8 type=\"Foreground\"\n \
+                    4) \"Mail\" ASN:0x0-0xb: \n    bundleID=\"com.apple.mail\"\n    pid = 9 !signalled type=\"Foreground\" flavor=3\n";
+        assert_eq!(parse_app_list(list), vec![("Mail".to_string(), "com.apple.mail".to_string()), ("Slack".to_string(), "com.tinyspeck.slackmacgap".to_string())]);
+    }
 
     #[test]
     fn bundle_ids_come_out_clean() {
