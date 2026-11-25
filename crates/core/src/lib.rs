@@ -30,3 +30,4 @@ pub mod service;
 #[cfg(target_os = "macos")]
 pub mod systap;
 pub mod take;
+pub mod update;
