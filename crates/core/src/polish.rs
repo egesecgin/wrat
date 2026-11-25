@@ -1117,7 +1117,7 @@ pub fn command(instruction: &str, selection: &str, setup: &Setup) -> Result<Stri
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[test]
     fn every_style_has_a_label() {
         let ids: Vec<&str> = super::STYLES.iter().map(|(id, ..)| *id).collect();

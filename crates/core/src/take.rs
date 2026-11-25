@@ -34,6 +34,9 @@ pub struct TakeJob {
     pub front: Option<String>,
     /// A spoken instruction for the selected text rather than dictation.
     pub command: bool,
+    /// The selected text the instruction is for, copied when the take
+    /// started; None copies it from `front` once the words are in.
+    pub selection: Option<String>,
     /// Kept recordings older than this many days are deleted when the take
     /// runs (0 keeps them forever), see `history::prune_recordings`.
     pub keep_days: u32,
@@ -94,6 +97,7 @@ impl TakeJob {
             setup: crate::polish::Setup::from_cfg(cfg, front.as_deref()),
             front,
             command,
+            selection: None,
         }
     }
 
@@ -106,8 +110,13 @@ impl TakeJob {
 
     /// Blocking: call it from a worker thread.
     pub fn run(self, stage: &AtomicU8) -> Result<TakeDone, String> {
+        self.run_with(stage, engine::transcribe)
+    }
+
+    /// `run`, with the engine call supplied: what the tests stand in for.
+    pub fn run_with(self, stage: &AtomicU8, transcribe: impl Fn(&str, &Job) -> Result<String, String>) -> Result<TakeDone, String> {
         stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
-        let TakeJob { wav, archive, engine: engine_id, model, language, api_key, setup, front, command, keep_days } = self;
+        let TakeJob { wav, archive, engine: engine_id, model, language, api_key, setup, front, command, selection, keep_days } = self;
         // Retention lives here so both front-ends enforce it alike. Off the UI
         // thread, and before this take's own file is old enough to matter.
         crate::history::prune_recordings(keep_days);
@@ -149,7 +158,7 @@ impl TakeJob {
         let raw = match crate::media::prepare(&source, &engine_id) {
             Ok(prepared) => {
                 let job = Job { wav: prepared.clone(), model, language, api_key, hint };
-                let out = engine::transcribe(&engine_id, &job);
+                let out = transcribe(&engine_id, &job);
                 if crate::media::is_temp_conversion(&source, &prepared) {
                     let _ = std::fs::remove_file(&prepared);
                 }
@@ -193,8 +202,13 @@ impl TakeJob {
         }
         stage.store(STAGE_POLISHING, Ordering::Relaxed);
         if command {
-            let app = front.as_deref().ok_or("voice commands start from the app you're editing in")?;
-            let selection = crate::paste::copy_selection(app)?;
+            let selection = match selection {
+                Some(text) => text,
+                None => {
+                    let app = front.as_deref().ok_or("voice commands start from the app you're editing in")?;
+                    crate::paste::copy_selection(app)?
+                }
+            };
             let text = crate::polish::command(&raw, &selection, &setup)?;
             return Ok(TakeDone { text, raw: None, warning: None });
         }
@@ -306,6 +320,56 @@ mod tests {
         }
         w.finalize().unwrap();
         path
+    }
+
+    /// A whole take with a stand-in engine and a stand-in rewrite server:
+    /// dictation into an app with a rule, a replacement and a dictionary
+    /// word; then Edit selection on text copied when it started.
+    #[test]
+    fn a_take_goes_from_words_to_finished_text() {
+        use crate::polish::tests::{custom_setup, stand_in_server};
+        fn answer(system: &str, user: &str) -> String {
+            if system.starts_with("You edit text") {
+                // "Instruction: make it shorter\n<text>…</text>"
+                let text = user.split("<text>").nth(1).unwrap_or("").trim_end_matches("</text>");
+                return text.split(',').next().unwrap_or("").to_string() + ".";
+            }
+            let said = user.trim_start_matches("<transcript>").trim_end_matches("</transcript>");
+            if system.contains("Format as an email body") { format!("Hi,\n\n{said}") } else { said.to_string() }
+        }
+        let (url, seen) = stand_in_server(answer);
+        let mut cfg = Config::default();
+        cfg.engine = "groq".into();
+        cfg.polish.backend = "custom".into();
+        cfg.polish.base_url = custom_setup(&url).base_url;
+        cfg.polish.dictionary = vec!["Supabase".into()];
+        crate::polish::set_replacement(&mut cfg.polish.replacements, "my link", "https://cal.com/ege");
+        crate::polish::add_app_rule(&mut cfg.polish.apps, "com.apple.mail", "Mail");
+        cfg.polish.apps[0].style = "email".into();
+        let heard = Mutex::new(Vec::new());
+        let engine = |_: &str, job: &Job| {
+            heard.lock().unwrap().push(job.hint.clone());
+            Ok("the supabase notes are at my link".to_string())
+        };
+        let stage = AtomicU8::new(0);
+        let take = TakeJob::from_cfg(&cfg, tone("take"), Some("com.apple.mail".into()), false);
+        let done = take.run_with(&stage, engine).unwrap();
+        assert_eq!(done.text, "Hi,\n\nthe supabase notes are at https://cal.com/ege");
+        assert_eq!(done.raw.as_deref(), Some("the supabase notes are at my link"));
+        assert_eq!(heard.lock().unwrap()[0].as_deref(), Some("Supabase"), "the engine was told the dictionary");
+        assert!(seen.lock().unwrap()[0].0.contains("Spell these exactly when they occur: Supabase"));
+        // Edit selection: the spoken words are the instruction.
+        let mut edit = TakeJob::from_cfg(&cfg, tone("edit"), Some("com.apple.mail".into()), true);
+        edit.selection = Some("We can meet on Friday, or on Monday if Friday is full".into());
+        let done = edit.run_with(&stage, |_: &str, _: &Job| Ok("make it shorter".into())).unwrap();
+        assert_eq!(done.text, "We can meet on Friday.");
+        let (_, user) = seen.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(user, "Instruction: make it shorter\n<text>We can meet on Friday, or on Monday if Friday is full</text>");
+        // Without a rewrite it says what it needs.
+        cfg.polish.backend.clear();
+        let mut edit = TakeJob::from_cfg(&cfg, tone("edit2"), None, true);
+        edit.selection = Some("text".into());
+        assert!(edit.run_with(&stage, |_: &str, _: &Job| Ok("shorter".into())).is_err());
     }
 
     fn job(path: PathBuf, engine: &str) -> FileJob {
