@@ -297,6 +297,15 @@ pub fn recording_locked(theme: &str) -> App {
     app
 }
 
+/// A locked take marked to be cleaned up, the clean mode being "on a key".
+pub fn recording_marked(theme: &str) -> App {
+    let mut app = recording_locked(theme);
+    app.cfg.polish.backend = "ollama".into();
+    app.cfg.polish.clean = wrat_core::config::CleanMode::Key;
+    app.clean_marked = true;
+    app
+}
+
 /// Settings with the hands-free lock on and its row selected.
 pub fn settings_lock(theme: &str) -> App {
     let mut app = settings_screen(theme);
@@ -504,7 +513,7 @@ pub fn look(theme: &str) -> App {
 pub fn polish(theme: &str) -> App {
     let mut app = app(theme);
     app.screen = Screen::Polish;
-    app.polish_ui.sel = 3;
+    app.polish_ui.sel = 4;
     if let Ok(mut trial) = app.polish_ui.trial.lock() {
         *trial = Some(Ok("The meeting is on Tuesday at three. We need to bring: 1. the slides, 2. the budget, 3. the contract.".into()));
     }
@@ -518,7 +527,7 @@ pub fn polish_dictionary(theme: &str) -> App {
     for w in ["Supabase", "ratatui", "Mira Okonkwo", "Kubernetes", "Ege Seçgin", "pgvector", "Zürich", "SwiftUI", "Tailscale", "OAuth"] {
         crate::polish::add_word(&mut app.cfg.polish.dictionary, w);
     }
-    app.polish_ui.sel = 6;
+    app.polish_ui.sel = 7;
     app.polish_ui.list_focus = true;
     app.polish_ui.list_sel[0] = 3;
     app.polish_ui.input = Some(polish_ui::ListInput { kind: ListKind::Words, what: InputFor::Word(None), text: "Grafa".into() });
@@ -539,7 +548,7 @@ pub fn polish_replacements(theme: &str) -> App {
     ] {
         crate::polish::set_replacement(r, say, text);
     }
-    app.polish_ui.sel = 7;
+    app.polish_ui.sel = 8;
     app.polish_ui.list_focus = true;
     app.polish_ui.list_sel[1] = 1;
     app
@@ -570,7 +579,7 @@ pub fn polish_apps(theme: &str) -> App {
             ("Slack".into(), "com.tinyspeck.slackmacgap".into()),
         ];
     }
-    app.polish_ui.sel = 8;
+    app.polish_ui.sel = 9;
     app.polish_ui.list_focus = true;
     app.polish_ui.list_sel[2] = 1;
     app.polish_ui.input = Some(polish_ui::ListInput { kind: ListKind::Apps, what: InputFor::App, text: "Obs".into() });

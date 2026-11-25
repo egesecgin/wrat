@@ -271,7 +271,11 @@ fn source_name(app: &App) -> &'static str {
 
 pub(crate) fn record_keys(app: &App) -> Vec<(&'static str, &'static str, KeyHit)> {
     let mut keys = if app.recording() {
-        vec![("enter", "transcribe", KeyHit::Code('\r'))]
+        let mut keys = vec![("enter", "transcribe", KeyHit::Code('\r'))];
+        if app.clean_key() {
+            keys.push(("c", if app.marked() { "unmark" } else { "clean" }, KeyHit::Code('c')));
+        }
+        keys
     } else {
         vec![("r", "record", KeyHit::Code('r'))]
     };
@@ -300,6 +304,11 @@ fn record_status(app: &App) -> Line<'static> {
         }
         if app.locked() {
             spans.push(Span::styled("  locked", Style::default().fg(t.accent).add_modifier(Modifier::BOLD)));
+        }
+        if app.marked() {
+            spans.push(Span::styled("  clean", Style::default().fg(t.accent).add_modifier(Modifier::BOLD)));
+        } else if app.recording() && app.clean_key() {
+            spans.push(Span::styled("  as said", t.muted()));
         }
     } else {
         spans.push(Span::styled("○ stopped", t.muted()));
@@ -1276,6 +1285,9 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
     let mut rows: Vec<(&str, &str)> = match app.screen {
         Screen::Record => {
             let mut r = vec![("enter, space", "stop and transcribe"), ("r", "record again (when stopped)")];
+            if app.clean_key() {
+                r.push(("c", "clean up this take, again to paste it as said"));
+            }
             if app.two_panes() {
                 r.push(("tab", "pick a graph"));
             }

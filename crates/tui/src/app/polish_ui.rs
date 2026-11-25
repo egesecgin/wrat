@@ -3,10 +3,10 @@
 //! each edited in place in a table with an input line.
 
 use super::*;
-use crate::config::AppStyle;
+use crate::config::{AppStyle, CleanMode};
 use crate::polish;
 
-pub const POLISH_ROWS: usize = 9;
+pub const POLISH_ROWS: usize = 10;
 
 #[derive(Default)]
 pub struct PolishUi {
@@ -102,6 +102,22 @@ impl ListInput {
     }
 }
 
+/// The clean mode as the clean-up screen shows it.
+pub fn clean_label(mode: CleanMode) -> &'static str {
+    match mode {
+        CleanMode::Always => "every take",
+        CleanMode::Key => "on a key",
+        CleanMode::Off => "off",
+    }
+}
+
+/// The next clean mode, in the order the screen lists them.
+fn step_clean(mode: CleanMode, dir: i32) -> CleanMode {
+    const ORDER: [CleanMode; 3] = [CleanMode::Always, CleanMode::Key, CleanMode::Off];
+    let i = ORDER.iter().position(|m| *m == mode).unwrap_or(0) as i32;
+    ORDER[(i + dir).rem_euclid(3) as usize]
+}
+
 /// "~/x" with the home folder spelled out.
 fn expand_home(path: &str) -> PathBuf {
     match (path.strip_prefix("~/"), dirs::home_dir()) {
@@ -175,9 +191,9 @@ impl App {
     /// The list the selected row stands for, if it is one of the three.
     pub fn polish_list(&self) -> Option<ListKind> {
         match self.polish_ui.sel {
-            6 => Some(ListKind::Words),
-            7 => Some(ListKind::Replacements),
-            8 => Some(ListKind::Apps),
+            7 => Some(ListKind::Words),
+            8 => Some(ListKind::Replacements),
+            9 => Some(ListKind::Apps),
             _ => None,
         }
     }
@@ -234,6 +250,7 @@ impl App {
         vec![
             ("remove um/uh", if p.fillers { "on" } else { "off" }.to_string()),
             ("AI rewrite", polish::backend_label(&p.backend).to_string()),
+            ("clean", clean_label(p.clean).to_string()),
             ("model", if p.backend.is_empty() { "-".into() } else { polish::model_for(&self.cfg, &p.backend) }),
             ("style", if p.style.is_empty() { "clean".to_string() } else { p.style.clone() }),
             ("instructions", cut(&p.instructions)),
@@ -267,13 +284,26 @@ impl App {
         match self.polish_ui.sel {
             0 => "strips filler sounds on your machine, no model involved",
             1 => "on-device stays on your machine; cloud sends the text to that provider",
-            2 => "← → browses what the backend offers, enter types a name",
-            3 => "how the rewrite should sound",
-            4 => "enter to type: anything you'd tell an editor, e.g. 'British spelling'",
-            5 => "for LM Studio, llama-server or any OpenAI-compatible server (AI rewrite: custom)",
-            6 => "names and terms spelled exactly; the speech model hears them as hints. enter edits the list",
-            7 => "say a phrase, get its text word for word. enter edits the list",
+            2 => self.clean_hint(),
+            3 => "← → browses what the backend offers, enter types a name",
+            4 => "how the rewrite should sound",
+            5 => "enter to type: anything you'd tell an editor, e.g. 'British spelling'",
+            6 => "for LM Studio, llama-server or any OpenAI-compatible server (AI rewrite: custom)",
+            7 => "names and terms spelled exactly; the speech model hears them as hints. enter edits the list",
+            8 => "say a phrase, get its text word for word. enter edits the list",
             _ => "a style, language and instructions for each app you dictate into. enter edits the list",
+        }
+    }
+
+    /// What the clean row's setting does, as set now.
+    fn clean_hint(&self) -> &'static str {
+        if self.cfg.polish.backend.is_empty() {
+            return "which takes the AI rewrite cleans up; needs an AI rewrite (the row above)";
+        }
+        match self.cfg.polish.clean {
+            CleanMode::Always => "every take is cleaned up",
+            CleanMode::Key => "only takes you press c during are cleaned up; the others are pasted as said",
+            CleanMode::Off => "takes are pasted as said",
         }
     }
 
@@ -295,7 +325,8 @@ impl App {
                 }
                 self.refresh_polish_models();
             }
-            2 => {
+            2 => self.cfg.polish.clean = step_clean(self.cfg.polish.clean, dir),
+            3 => {
                 let backend = self.cfg.polish.backend.clone();
                 let cur = polish::model_for(&self.cfg, &backend);
                 let items = self.polish_ui.models.lock().map(|m| m.clone()).unwrap_or_default();
@@ -303,7 +334,7 @@ impl App {
                     self.cfg.polish.models.insert(backend, m);
                 }
             }
-            3 => {
+            4 => {
                 let items: Vec<String> = polish::STYLES.iter().map(|(n, ..)| n.to_string()).collect();
                 let cur = if self.cfg.polish.style.is_empty() { "clean".to_string() } else { self.cfg.polish.style.clone() };
                 if let Some(s) = bump(&items, &cur) {
@@ -311,7 +342,7 @@ impl App {
                 }
             }
             // The three lists have no value to step through: → walks in.
-            6..=8 if dir > 0 => return self.polish_apply(),
+            7..=9 if dir > 0 => return self.polish_apply(),
             _ => return,
         }
         self.cfg.save();
@@ -320,19 +351,19 @@ impl App {
     /// Enter / click on the selected row.
     pub(crate) fn polish_apply(&mut self) {
         match self.polish_ui.sel {
-            2 if !self.cfg.polish.backend.is_empty() => {
+            3 if !self.cfg.polish.backend.is_empty() => {
                 self.key_input = polish::model_for(&self.cfg, &self.cfg.polish.backend);
                 self.polish_ui.typing = Some(0);
             }
-            4 => {
+            5 => {
                 self.key_input = self.cfg.polish.instructions.clone();
                 self.polish_ui.typing = Some(1);
             }
-            5 => {
+            6 => {
                 self.key_input = self.cfg.polish.base_url.clone();
                 self.polish_ui.typing = Some(2);
             }
-            6..=8 => {
+            7..=9 => {
                 self.polish_ui.list_focus = true;
                 if self.polish_list() == Some(ListKind::Apps) {
                     self.fetch_running_apps();

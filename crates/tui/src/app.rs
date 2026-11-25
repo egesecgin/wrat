@@ -444,6 +444,9 @@ pub struct App {
     pub raw_transcript: Option<String>,
     /// A problem with clean-up or pasting that didn't cost the transcript.
     pub soft_warning: Option<String>,
+    /// The clean key was pressed during this take: with the clean mode "on a
+    /// key", it is the one take that is cleaned up.
+    pub clean_marked: bool,
     /// Modifier keys seen while capturing a hotkey.
     capture_mods: u64,
     /// The launch script could not place the window on the secondary display
@@ -610,6 +613,7 @@ impl App {
             job_stage: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             raw_transcript: None,
             soft_warning: None,
+            clean_marked: false,
             capture_mods: 0,
             accessibility_hint,
             history: Vec::new(),
@@ -682,6 +686,17 @@ impl App {
     /// press of the hotkey stops it.
     pub fn locked(&self) -> bool {
         self.latch.locked() && self.recording()
+    }
+
+    /// The clean key means something: the clean mode is "on a key" and there
+    /// is an AI rewrite to clean with.
+    pub fn clean_key(&self) -> bool {
+        wrat_core::polish::clean_on_key(&self.cfg)
+    }
+
+    /// This take will be cleaned up because c marked it.
+    pub fn marked(&self) -> bool {
+        self.clean_marked && self.clean_key() && self.recording()
     }
 
     /// Hotkey-launched instances tuck themselves away instead of quitting
@@ -1588,13 +1603,10 @@ impl App {
             KeyCode::Char('s') => self.open_settings(Screen::Record),
             KeyCode::Char('h') => self.open_history(Screen::Record),
             KeyCode::Char('r') if self.capture.is_none() => self.restart_recording(),
-            // CLEAN MODE HOOK. Core is getting a three-way clean-up setting
-            // (always / on a key / off). Once it lands: in "on a key" mode the
-            // clean key pressed here, during the take, marks this take for
-            // clean-up (shown in the status bar like "locked"), and
-            // `stop_and_transcribe` hands that mark to the `TakeJob`; "always"
-            // and "off" need nothing here. Deliberately not wired yet; `u` on
-            // the result screen still swaps the cleaned and the raw text.
+            // With the clean mode "on a key", c marks this take to be cleaned
+            // up and pressed again unmarks it; an unmarked take is pasted as
+            // it was said.
+            KeyCode::Char('c') if self.recording() && self.clean_key() => self.clean_marked = !self.clean_marked,
             _ => {}
         }
     }
@@ -2796,6 +2808,7 @@ impl App {
 
     fn restart_recording(&mut self) {
         self.latch.reset();
+        self.clean_marked = false;
         // Coming back from a finished take: a new one, a new surprise.
         if self.capture.is_none() {
             self.reroll_surprise();
@@ -2834,6 +2847,20 @@ impl App {
         self.screen = Screen::Record;
     }
 
+    /// The job for a take recorded to `wav`: cleaned up as the clean mode
+    /// says, and with "on a key" only if c marked it.
+    fn take_job(&mut self, wav: PathBuf) -> wrat_core::take::TakeJob {
+        let front = self.take_front.clone();
+        let mut job = wrat_core::take::TakeJob::from_cfg(&self.cfg, wav, front, self.command_take);
+        if std::mem::take(&mut self.clean_marked) {
+            job.clean = wrat_core::polish::cleans(&self.cfg, true);
+        }
+        if self.command_take {
+            job.selection = self.selection.take();
+        }
+        job
+    }
+
     fn stop_and_transcribe(&mut self) {
         self.latch.reset();
         let Some(capture) = self.capture.take() else {
@@ -2861,11 +2888,7 @@ impl App {
 
         // The whole pipeline (archive, transcribe, clean up) lives in the core,
         // shared with the native app.
-        let front = self.take_front.clone();
-        let mut job = wrat_core::take::TakeJob::from_cfg(&self.cfg, wav.clone(), front, self.command_take);
-        if self.command_take {
-            job.selection = self.selection.take();
-        }
+        let job = self.take_job(wav.clone());
         self.wav_path = Some(wav);
         self.archive_path = job.archive.clone();
         let note = self.job_note.clone();
@@ -2994,6 +3017,7 @@ mod tests {
             ("result", Box::new(|| result("paper")), &[" transcript ", "copied"]),
             ("tucked", Box::new(|| tucked("terminal")), &[" last take "]),
             ("locked", Box::new(|| recording_locked("spectrum")), &["locked", "REC", "next press of the hotkey stops"]),
+            ("marked", Box::new(|| recording_marked("spectrum")), &["locked", "clean", "c unmark"]),
             ("history", Box::new(|| history("aurora", "")), &[" search ", " transcripts ", "when", "Reply to Jonas"]),
             ("settings", Box::new(|| settings_screen("ember")), &[" engine ", " model ", " microphone ", " options ", "theme"]),
             ("models", Box::new(|| settings_models("citrus")), &[" model ", "on disk ", "small", "42%", "205 MB/488 MB", "not here"]),
@@ -3200,7 +3224,7 @@ mod tests {
     fn the_clean_up_lists_are_edited_with_keys() {
         let home = demo::sandbox();
         let mut app = demo::polish("terminal");
-        app.polish_ui.sel = 6;
+        app.polish_ui.sel = 7;
         press(&mut app, &[KeyCode::Enter]);
         assert!(app.polish_ui.list_focus);
         press(&mut app, &[KeyCode::Char('a')]);
@@ -3293,6 +3317,78 @@ mod tests {
         app.cfg.double_tap_lock = true;
         app.latch.release(true, Instant::now() - Duration::from_secs(2));
         assert!(!app.latch.press(Instant::now()));
+    }
+
+    /// Clean mode on the clean-up screen and during a take: a three-way row
+    /// after the AI rewrite; with "on a key", c marks the take (shown in the
+    /// status line and the key bar) and again unmarks it, and only a marked
+    /// take is cleaned; "always" and "off" leave c alone.
+    #[test]
+    fn the_clean_key_marks_a_take_with_the_clean_mode_on_a_key() {
+        use wrat_core::config::CleanMode;
+        let mut app = demo::recording("terminal", VizMode::Waterfall);
+        app.cfg.polish.backend = "ollama".into();
+        app.screen = Screen::Settings;
+        app.open_polish();
+        press(&mut app, &[KeyCode::Down, KeyCode::Down]);
+        assert_eq!(app.polish_rows()[app.polish_ui.sel], ("clean", "every take".to_string()));
+        assert_eq!(app.cfg.polish.clean, CleanMode::Always, "the default");
+        let shown = render(&mut app, 100, 30).join("\n");
+        assert!(shown.contains("every take is cleaned up"), "{shown}");
+        press(&mut app, &[KeyCode::Right]);
+        assert_eq!(app.cfg.polish.clean, CleanMode::Key);
+        assert_eq!(Config::load().polish.clean, CleanMode::Key, "saved");
+        let shown = render(&mut app, 100, 30).join("\n");
+        assert!(shown.contains("on a key") && shown.contains("only takes you press c during"), "{shown}");
+        press(&mut app, &[KeyCode::Right]);
+        assert_eq!(app.cfg.polish.clean, CleanMode::Off);
+        press(&mut app, &[KeyCode::Right]);
+        assert_eq!(app.cfg.polish.clean, CleanMode::Always, "round again");
+        press(&mut app, &[KeyCode::Left]);
+        assert_eq!(app.cfg.polish.clean, CleanMode::Off);
+        // The rows below still do what they did.
+        press(&mut app, &[KeyCode::Down, KeyCode::Down]);
+        assert_eq!(app.polish_rows()[app.polish_ui.sel].0, "style");
+        press(&mut app, &[KeyCode::Down, KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
+        assert_eq!(app.polish_list(), Some(ListKind::Words));
+        assert!(app.polish_ui.list_focus);
+
+        // On a key: c marks, again unmarks, and the screen says which.
+        app.cfg.polish.clean = CleanMode::Key;
+        app.polish_ui.list_focus = false;
+        app.screen = Screen::Record;
+        let shown = render(&mut app, 100, 24);
+        assert!(shown[0].contains("as said") && !shown[0].contains(" clean"), "{}", shown[0]);
+        assert!(shown.join("\n").contains("c clean"), "the key bar offers it");
+        press(&mut app, &[KeyCode::Char('c')]);
+        assert!(app.marked());
+        let shown = render(&mut app, 100, 24);
+        assert!(shown[0].contains("clean") && !shown[0].contains("as said"), "{}", shown[0]);
+        assert!(shown.join("\n").contains("c unmark"));
+        press(&mut app, &[KeyCode::Char('c')]);
+        assert!(!app.marked(), "pressed again: as said");
+        assert!(!app.take_job("x.wav".into()).clean, "unmarked: pasted as said");
+        press(&mut app, &[KeyCode::Char('c')]);
+        assert!(app.take_job("x.wav".into()).clean, "marked: cleaned");
+        assert!(!app.clean_marked, "the mark goes with the take");
+        press(&mut app, &[KeyCode::Char('?')]);
+        let shown = render(&mut app, 100, 30).join("\n");
+        assert!(shown.contains("clean up this take"), "{shown}");
+        press(&mut app, &[KeyCode::Esc]);
+
+        // Always and off: c means nothing during a take, nothing is offered.
+        for mode in [CleanMode::Always, CleanMode::Off] {
+            app.cfg.polish.clean = mode;
+            press(&mut app, &[KeyCode::Char('c')]);
+            assert!(!app.marked() && !app.clean_marked, "{mode:?}");
+            let shown = render(&mut app, 100, 24);
+            assert!(!shown[0].contains("as said") && !shown.join("\n").contains("c clean"), "{mode:?}");
+        }
+        // No AI rewrite: the key means nothing in any mode.
+        app.cfg.polish.clean = CleanMode::Key;
+        app.cfg.polish.backend.clear();
+        press(&mut app, &[KeyCode::Char('c')]);
+        assert!(!app.marked());
     }
 
     #[test]
