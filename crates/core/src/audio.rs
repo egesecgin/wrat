@@ -694,6 +694,60 @@ impl Capture {
         Ok(capture)
     }
 
+    /// A recording with no device behind it: `voice` (16 kHz mono) is fed
+    /// in as if it were being said, in real time and over again, until the
+    /// take ends. It opens no microphone and asks for no permission: for
+    /// scripted runs of a front-end, and its tests.
+    pub fn stand_in(path: &Path, voice: Vec<f32>) -> Result<Capture, String> {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let spec = hound::WavSpec { channels: 1, sample_rate: RECORD_RATE, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+        let writer = hound::WavWriter::create(path, spec).map_err(|e| format!("could not create the recording file: {e}"))?;
+        let shared = Arc::new(Shared {
+            tracks: [Track::new(), Track::new()],
+            writer: Mutex::new(Some(writer)),
+            frames: AtomicU64::new(0),
+            mix: Mutex::new(VecDeque::new()),
+            mixing: AtomicBool::new(false),
+            error: Mutex::new(None),
+            system_track: None,
+            system_started: AtomicU8::new(0),
+            system_heard: AtomicBool::new(false),
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let (shared, stop) = (shared.clone(), stop.clone());
+            std::thread::spawn(move || {
+                let mut feeder = Feeder::new(shared, 0, RECORD_RATE);
+                // 20 ms at a time, as a device would.
+                const CHUNK: usize = RECORD_RATE as usize / 50;
+                let mut at = 0usize;
+                while !stop.load(Ordering::Relaxed) {
+                    if !voice.is_empty() {
+                        feeder.push((0..CHUNK).map(|i| voice[(at + i) % voice.len()]));
+                        at = (at + CHUNK) % voice.len();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            });
+        }
+        Ok(Capture {
+            streams: Vec::new(),
+            child: None,
+            stop,
+            #[cfg(unix)]
+            fifo: None,
+            warning: None,
+            shared,
+            rates: [RECORD_RATE; 2],
+            labels: vec!["mic"],
+            device_name: "Stand-in".into(),
+            path: path.to_path_buf(),
+            finished: false,
+        })
+    }
+
     fn adopt(&mut self, running: SystemRunning, track: usize) {
         if let Some(stream) = running.stream {
             self.streams.push(stream);
@@ -880,6 +934,26 @@ pub fn lift_quiet_take(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stand-in take records its voice in real time with no device: the
+    /// graph hears it, the clock runs, the file is a WAV of that length; one
+    /// thrown away leaves no file.
+    #[test]
+    fn a_stand_in_take_records_without_a_device() {
+        let path = std::env::temp_dir().join(format!("wrat-stand-in-{}.wav", std::process::id()));
+        let voice: Vec<f32> = (0..1600).map(|i| (i as f32 * 0.07).sin() * 0.4).collect();
+        let cap = Capture::stand_in(&path, voice.clone()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(cap.seconds() > 0.1 && cap.level() > 0.1, "{} s at {}", cap.seconds(), cap.level());
+        assert_eq!(cap.labels, ["mic"]);
+        let (wav, seconds) = cap.finish().unwrap();
+        let r = hound::WavReader::open(&wav).unwrap();
+        assert!((r.duration() as f32 / RECORD_RATE as f32 - seconds).abs() < 0.05);
+        let _ = std::fs::remove_file(&wav);
+        let dropped = Capture::stand_in(&path, voice).unwrap();
+        drop(dropped);
+        assert!(!path.exists());
+    }
 
     #[test]
     fn quiet_takes_get_lifted_and_loud_ones_left_alone() {
