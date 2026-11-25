@@ -49,6 +49,10 @@ pub struct Config {
     pub hotkey_command: Option<String>,
     /// Brings up the native app's history, ready to search. Records nothing.
     pub hotkey_search: Option<String>,
+    /// Shows the native app's sheet of every shortcut. Records nothing.
+    pub hotkey_sheet: Option<String>,
+    /// Shortcuts that act on the take being recorded, see `TakeKeys`.
+    pub take_keys: TakeKeys,
     /// Hold a hotkey to record only while it is held (tap still toggles).
     /// None = on, which is the default for config files written before it
     /// existed.
@@ -195,6 +199,60 @@ impl Default for Look {
             keys: true,
             split: "auto".into(),
             fps: 30,
+        }
+    }
+}
+
+/// Shortcuts that work only while a take is recording, and are let go the
+/// moment it ends, so they never stand in the way of typing otherwise. Each
+/// is a combo as `hotkey` spells it, or None for no shortcut. See
+/// `hotkeys::TakeKey` for what each does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TakeKeys {
+    pub stop: Option<String>,
+    pub cancel: Option<String>,
+    /// Marks the take to be cleaned (or unmarks it), with `CleanMode::Key`.
+    pub clean: Option<String>,
+    pub view: Option<String>,
+    pub colors: Option<String>,
+    pub open: Option<String>,
+    pub history: Option<String>,
+}
+
+impl Default for TakeKeys {
+    fn default() -> Self {
+        // Only clean has one to start with: a bare key or Esc taken during
+        // a take would be kept from the app you are typing in meanwhile.
+        TakeKeys { stop: None, cancel: None, clean: Some("ctrl+c".into()), view: None, colors: None, open: None, history: None }
+    }
+}
+
+impl TakeKeys {
+    /// The combo for one action.
+    pub fn get(&self, key: crate::hotkeys::TakeKey) -> &Option<String> {
+        use crate::hotkeys::TakeKey::*;
+        match key {
+            Stop => &self.stop,
+            Cancel => &self.cancel,
+            Clean => &self.clean,
+            View => &self.view,
+            Colors => &self.colors,
+            Open => &self.open,
+            History => &self.history,
+        }
+    }
+
+    pub fn get_mut(&mut self, key: crate::hotkeys::TakeKey) -> &mut Option<String> {
+        use crate::hotkeys::TakeKey::*;
+        match key {
+            Stop => &mut self.stop,
+            Cancel => &mut self.cancel,
+            Clean => &mut self.clean,
+            View => &mut self.view,
+            Colors => &mut self.colors,
+            Open => &mut self.open,
+            History => &mut self.history,
         }
     }
 }
@@ -544,6 +602,7 @@ impl Config {
             (self.hotkey_both.as_deref(), Some("both")),
             (self.hotkey_command.as_deref(), Some("command")),
             (self.hotkey_search.as_deref(), Some(crate::hotkeys::SEARCH)),
+            (self.hotkey_sheet.as_deref(), Some(crate::hotkeys::SHEET)),
         ]
         .into_iter()
         .filter_map(|(combo, source)| Some((combo?.to_string(), source)))
@@ -836,6 +895,47 @@ mod tests {
         assert_eq!(back.polish.replacements[0].text, "https://cal.com/ege");
         assert_eq!(back.polish.apps.len(), 1);
         assert_eq!(back.polish.apps[0].style, "email");
+    }
+
+    /// Clean mode, the during-a-take shortcuts and the shortcut sheet's
+    /// hotkey: a file from before them reads as clean always, with clean on
+    /// ctrl+c and nothing else; they come back after a save and another
+    /// writer; a cleared key stays cleared; a mode from a newer version
+    /// reads as always.
+    #[test]
+    fn clean_mode_and_the_take_keys_survive_a_round_trip() {
+        let path = scratch("clean-mode");
+        std::fs::write(&path, r#"{"polish": {"backend": "ollama"}, "theme": "ice"}"#).unwrap();
+        let mut app = Config::load_from(&path);
+        assert_eq!(app.polish.clean, CleanMode::Always);
+        assert_eq!(app.take_keys, TakeKeys::default());
+        assert_eq!(app.take_keys.clean.as_deref(), Some("ctrl+c"));
+        assert!(app.take_keys.stop.is_none() && app.take_keys.cancel.is_none() && app.hotkey_sheet.is_none());
+        let mut tui = Config::load_from(&path);
+        app.polish.clean = CleanMode::Key;
+        app.take_keys.clean = None;
+        app.take_keys.stop = Some("ctrl+enter".into());
+        app.hotkey_sheet = Some("f19".into());
+        app.save_to(&path);
+        tui.viz = "rings".into();
+        tui.save_to(&path);
+        let back = Config::load_from(&path);
+        assert_eq!(back.polish.clean, CleanMode::Key);
+        assert_eq!(back.take_keys.clean, None, "cleared stays cleared");
+        assert_eq!(back.take_keys.stop.as_deref(), Some("ctrl+enter"));
+        assert_eq!(back.hotkey_sheet.as_deref(), Some("f19"));
+
+        assert!(back.hotkeys().contains(&("f19".to_string(), Some(crate::hotkeys::SHEET))));
+        assert_eq!((back.viz.as_str(), back.polish.backend.as_str()), ("rings", "ollama"));
+        assert_eq!(on_disk(&path)["polish"]["clean"], "key");
+        for (id, mode) in [("always", CleanMode::Always), ("key", CleanMode::Key), ("off", CleanMode::Off)] {
+            assert_eq!(CleanMode::from_id(id), mode);
+            assert_eq!(mode.id(), id);
+        }
+        std::fs::write(&path, r#"{"polish": {"clean": "sometimes"}}"#).unwrap();
+        let newer = Config::load_from(&path);
+        assert!(newer.load_error().is_none());
+        assert_eq!(newer.polish.clean, CleanMode::Always);
     }
 
     #[test]

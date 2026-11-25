@@ -91,6 +91,8 @@ pub fn run() -> Result<(), String> {
     let listener = crate::hotkeys::listen(&cfg, |fired| match fired {
         crate::hotkeys::Fired::Press(source) => request(source),
         crate::hotkeys::Fired::Release => stop_held(),
+        // The daemon registers none: those are the app's own, during a take.
+        crate::hotkeys::Fired::Take(_) => {}
     })?;
     for note in &listener.skipped {
         eprintln!("wrat daemon: skipping {note}");
@@ -200,9 +202,9 @@ fn request(source: Option<&str>) {
         });
         return;
     }
-    // Searching the history is the native app's; without it, nothing to do
-    // (and certainly no recording).
-    if source == Some(crate::hotkeys::SEARCH) {
+    // Searching the history and the shortcut sheet are the native app's;
+    // without it, nothing to do (and certainly no recording).
+    if !crate::hotkeys::records(source) {
         return;
     }
     // Before anything takes focus: this is where the transcript should go back
@@ -371,6 +373,7 @@ pub fn parse_app_signals(text: &str) -> Vec<crate::hotkeys::Fired> {
             "press both" => Some(Fired::Press(Some("both"))),
             "press command" => Some(Fired::Press(Some("command"))),
             "press search" => Some(Fired::Press(Some(crate::hotkeys::SEARCH))),
+            "press shortcuts" => Some(Fired::Press(Some(crate::hotkeys::SHEET))),
             _ => None,
         })
         .collect()
