@@ -6,11 +6,58 @@ into that version's heading.
 
 ## Unreleased
 
+## 0.3.0 - 2026-11-25
+
+### New
+
+- A new look for the terminal tool: tabs, framed panels, a status line and a
+  key bar, a level meter beside the graph, and themes that follow your
+  terminal or one of the named palettes. `?` lists every key on any screen.
+- Clean mode: clean up every take, none, or only the takes you mark by
+  pressing `c` while recording. An unmarked take is pasted as you said it.
+- Hands-free lock: while holding the shortcut, let go and tap it again to keep
+  recording; the next press stops. Off unless you switch it on.
+- Edit selection: select text, say how to change it, and the edit is pasted
+  over it. Your clipboard is put back afterwards.
+- History search: any word order, phrases in quotes, small typos forgiven,
+  newest first. `wrat history` and `wrat search` from the shell.
+- Dictionary: names and terms spelled exactly, also passed to the speech
+  engine as hints. Replacements: say a phrase, get saved text word for word.
+  Styles per app: a style, language and instructions for each app you dictate
+  into. All three are edited on the clean-up screen, with import and export.
+- Model library: every model with its size and whether it is on disk;
+  download with progress, cancel, and delete. Downloads are checked before
+  use.
+- whisper.cpp is built in, so it works with nothing else installed, and keeps
+  its model loaded between takes, which makes each take start faster.
+- More AI rewrite providers (OpenRouter, Gemini, NVIDIA, xAI Grok) with live
+  model lists, and translation into a chosen language.
+- Transcribe an audio or video file with the chosen engine; long files sent
+  to a cloud engine are compressed and split.
+- Nine colour palettes, plus custom palettes of two to four colours.
 - `wrat update` installs the newest release (checksum verified), or names the
   Homebrew or cargo command when one of those installed wrat.
 - A one-line notice on exit when a newer wrat is out (checked at most daily;
   off with `"updates": {"check": false}` or `WRAT_NO_UPDATE_CHECK=1`).
+
+### Changed
+
+- Settings are kept between runs, and the settings screen can be left at any
+  time. A background helper stands by for the shortcuts.
+- Mic and system audio share one graph unless side by side is switched on.
+- The terminal has its own theme setting and no longer changes the app's
+  colours.
+- Settings, history and kept recordings are readable only by you; API keys
+  are hidden from logs and error messages.
 - The installer checks the release's SHA256SUMS before installing.
+
+### Fixed
+
+- A settings file that cannot be read is set aside and never written over.
+- Local engines transcribe the original recording, not a converted copy.
+- Quitting with a whisper.cpp model loaded no longer crashes.
+- Installing the background service waits for macOS instead of failing to
+  start it.
 
 ## 0.2.0
 

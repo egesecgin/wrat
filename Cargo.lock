@@ -2475,7 +2475,7 @@ dependencies = [
 
 [[package]]
 name = "wrat"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "crossterm",
  "dirs",
@@ -2487,7 +2487,7 @@ dependencies = [
 
 [[package]]
 name = "wrat-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "arboard",
  "cpal",
