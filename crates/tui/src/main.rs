@@ -1,6 +1,7 @@
 mod app;
 mod history_cmd;
 mod ui;
+mod update_cmd;
 
 // The engine room lives in wrat-core; re-exported here so every `crate::audio`
 // style path in the UI keeps reading the way it always has.
@@ -43,6 +44,7 @@ COMMANDS:
   app install          add wrat to Spotlight / your app menu / the Start menu,
                        with its icon (separate from the hotkey)
   app uninstall        remove it
+  update               install the newest wrat (--check: only look)
 
 OPTIONS:
   -q, --quick          exit automatically right after the transcript is copied
@@ -79,6 +81,9 @@ fn main() {
     let all: Vec<String> = std::env::args().skip(1).collect();
     if matches!(all.first().map(String::as_str), Some("history" | "search")) {
         exit(history_cmd::run(all[1..].to_vec()));
+    }
+    if all.first().map(String::as_str) == Some("update") {
+        exit(update_cmd::run(all[1..].to_vec()));
     }
 
     let mut args = std::env::args().skip(1);
@@ -219,6 +224,8 @@ fn main() {
     let first_run = config::Config::path().map(|p| !p.exists()).unwrap_or(false);
     let run_setup = setup || (first_run && !quick && !hotkey);
 
+    let update_notice = update_cmd::start(&cfg);
+
     let mut terminal = ratatui::init();
     let _ = crossterm::execute!(
         std::io::stdout(),
@@ -240,6 +247,9 @@ fn main() {
         crossterm::event::DisableBracketedPaste
     );
     ratatui::restore();
+    if let Some(line) = update_cmd::notice(update_notice) {
+        eprintln!("{line}");
+    }
 
     match outcome {
         Ok(Some(text)) => println!("{text}"),

@@ -67,6 +67,8 @@ pub struct Config {
     pub keep_days: u32,
     /// The native app's own look, see `Desk`.
     pub desk: Desk,
+    /// Looking for and installing new versions, see `Updates`.
+    pub updates: Updates,
     /// What this config looked like when it was last read or written. `save`
     /// writes only what differs from it, see there.
     #[serde(skip)]
@@ -131,6 +133,25 @@ impl Default for Desk {
             sounds: false,
             private: false,
         }
+    }
+}
+
+/// New versions (see `update`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Updates {
+    /// Look for a new version at launch and once a day. The terminal tool
+    /// then says so in one line when it quits.
+    pub check: bool,
+    /// The app installs a new version by itself, between takes, while its
+    /// window is closed, and opens again. Only ever a version signed by the
+    /// same developer as the running one.
+    pub install: bool,
+}
+
+impl Default for Updates {
+    fn default() -> Self {
+        Updates { check: true, install: true }
     }
 }
 

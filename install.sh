@@ -1,12 +1,15 @@
 #!/bin/sh
-# wrat installer, grabs the latest release binary for this platform, puts it
-# on PATH, and runs the guided setup. Falls back to building from source with
-# cargo when no prebuilt binary matches.
+# wrat installer, grabs the latest release binary for this platform, checks
+# it against the release's SHA256SUMS, puts it on PATH, and runs the guided
+# setup. Falls back to building from source with cargo when no prebuilt
+# binary matches. A binary whose checksum does not match is never installed.
 #
-#   curl -fsSL https://raw.githubusercontent.com/ekmekswiss/wrat/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/egesecgin/wrat/main/install.sh | sh
+#
+# Afterwards `wrat update` keeps it current.
 set -eu
 
-REPO="${WRAT_REPO:-ekmekswiss/wrat}"   # set WRAT_REPO=you/wrat to override
+REPO="${WRAT_REPO:-egesecgin/wrat}"   # set WRAT_REPO=you/wrat to override
 BIN_DIR="${WRAT_BIN_DIR:-$HOME/.local/bin}"
 
 say() { printf '\033[38;5;215m▸\033[0m %s\n' "$1"; }
@@ -25,13 +28,32 @@ esac
 mkdir -p "$BIN_DIR"
 installed=""
 
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
 if [ -n "$target" ]; then
-  url="https://github.com/$REPO/releases/latest/download/wrat-$target.tar.gz"
-  say "trying prebuilt binary: $url"
-  if curl -fsSL "$url" -o /tmp/wrat.tar.gz 2>/dev/null; then
-    tar -xzf /tmp/wrat.tar.gz -C "$BIN_DIR" wrat
-    chmod +x "$BIN_DIR/wrat"
-    rm -f /tmp/wrat.tar.gz
+  base="https://github.com/$REPO/releases/latest/download"
+  file="wrat-$target.tar.gz"
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  say "trying prebuilt binary: $base/$file"
+  if curl -fsSL --proto '=https' --tlsv1.2 "$base/$file" -o "$tmp/$file" 2>/dev/null; then
+    curl -fsSL --proto '=https' --tlsv1.2 "$base/SHA256SUMS" -o "$tmp/SHA256SUMS" 2>/dev/null \
+      || die "the release has no SHA256SUMS to check the download against"
+    want=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$tmp/SHA256SUMS")
+    got=$(sha256_of "$tmp/$file")
+    [ -n "$want" ] || die "SHA256SUMS does not list $file"
+    [ "$want" = "$got" ] || die "checksum mismatch for $file: expected $want, got $got"
+    say "checksum matches"
+    mkdir "$tmp/x"
+    tar -xzf "$tmp/$file" -C "$tmp/x" wrat
+    [ -f "$tmp/x/wrat" ] && [ ! -L "$tmp/x/wrat" ] || die "the archive holds no wrat"
+    chmod 755 "$tmp/x/wrat"
+    mv -f "$tmp/x/wrat" "$BIN_DIR/wrat"
+    rm -rf "$tmp"
     installed="binary"
   else
     say "no prebuilt binary for $target, will build from source"

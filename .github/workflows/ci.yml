@@ -1,0 +1,49 @@
+name: ci
+
+# Pull requests and by hand only: pushes to a private repository would spend
+# Actions minutes on every commit.
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      # Reported, not enforced, until the code base has had one `cargo fmt`
+      # (see RELEASING.md); then remove continue-on-error.
+      - name: fmt
+        run: cargo fmt --all --check
+        continue-on-error: true
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: tests
+        run: |
+          # Tests write settings: give them a home of their own.
+          HOME=$(mktemp -d)
+          export HOME
+          cargo test --workspace --locked
+      - name: installer script
+        run: sh -n install.sh && sh -n scripts/release.sh

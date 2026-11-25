@@ -18,6 +18,12 @@ ureq = { version = "2", features = ["json"] }
 global-hotkey = "0.7"
 # Already in the tree through serde_json: the history search's substring scan.
 memchr = "2"
+# Updates: the sha256 every download is checked against.
+sha2 = "0.10"
+
+# Already in the tree; the updater's atomic swap (renamex_np) and access().
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # Already in the tree through cpal; used directly for the system-audio tap,
 # which cpal can only build per-output-device and never for a device with a mic.
