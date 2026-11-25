@@ -98,6 +98,78 @@ impl Latch {
 /// brings up the history, so it is a press and never a push-to-talk release.
 pub const SEARCH: &str = "search";
 
+/// The source a "Show shortcuts" hotkey fires with: the native app's sheet
+/// of every shortcut. Like `SEARCH`, it records nothing.
+pub const SHEET: &str = "shortcuts";
+
+/// A hotkey with this source starts and stops takes; the others (`SEARCH`,
+/// `SHEET`) bring something up and are never a push-to-talk release.
+pub fn records(source: Option<&str>) -> bool {
+    !matches!(source, Some(SEARCH) | Some(SHEET))
+}
+
+/// What a during-a-take shortcut does (see `config::TakeKeys`). The same
+/// actions the terminal app has keys for while it records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeKey {
+    /// Stop and transcribe.
+    Stop,
+    /// Throw the take away.
+    Cancel,
+    /// Mark the take to be cleaned up, or unmark it (`CleanMode::Key`).
+    Clean,
+    /// The next view.
+    View,
+    /// The next colors.
+    Colors,
+    /// Bring up the app's window.
+    Open,
+    /// Bring up the history.
+    History,
+}
+
+/// Every during-a-take action, in the order they are shown: the action,
+/// its id, and what it is called.
+pub const TAKE_KEYS: [(TakeKey, &str, &str); 7] = [
+    (TakeKey::Clean, "clean", "Clean this take"),
+    (TakeKey::Stop, "stop", "Stop and transcribe"),
+    (TakeKey::Cancel, "cancel", "Discard the take"),
+    (TakeKey::View, "view", "Next view"),
+    (TakeKey::Colors, "colors", "Next colors"),
+    (TakeKey::Open, "open", "Open wrat"),
+    (TakeKey::History, "history", "Search history"),
+];
+
+impl TakeKey {
+    pub fn id(self) -> &'static str {
+        TAKE_KEYS.iter().find(|(k, ..)| *k == self).map_or("", |(_, id, _)| id)
+    }
+
+    pub fn label(self) -> &'static str {
+        TAKE_KEYS.iter().find(|(k, ..)| *k == self).map_or("", |(.., label)| label)
+    }
+}
+
+/// The during-a-take shortcuts a take should listen for right now: those
+/// set, the clean one only while it means something (`polish::clean_on_key`),
+/// none that is also a global hotkey (that one is the global's), and none
+/// without a real key (a bare modifier is watched for, not registered).
+pub fn take_keys_for(cfg: &Config) -> Vec<(Combo, TakeKey)> {
+    let global: Vec<String> = cfg.hotkeys().iter().filter_map(|(c, _)| Combo::parse(c)).map(|c| c.canonical()).collect();
+    let mut out: Vec<(Combo, TakeKey)> = Vec::new();
+    for (key, ..) in TAKE_KEYS {
+        if key == TakeKey::Clean && !crate::polish::clean_on_key(cfg) {
+            continue;
+        }
+        let Some(combo) = cfg.take_keys.get(key).as_deref().and_then(Combo::parse) else { continue };
+        if combo.is_modifier_only() || global.contains(&combo.canonical()) || out.iter().any(|(c, _)| c.canonical() == combo.canonical()) {
+            continue;
+        }
+        out.push((combo, key));
+    }
+    out
+}
+
 /// What a hotkey did.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fired {
@@ -106,14 +178,25 @@ pub enum Fired {
     Press(Option<&'static str>),
     /// A held hotkey was let go: finish now, never start.
     Release,
+    /// A during-a-take shortcut was pressed.
+    Take(TakeKey),
 }
 
 type Handler = Arc<dyn Fn(Fired) + Send + Sync>;
+/// Registered hotkey ids and the source each fires with.
+type Sources = Arc<std::sync::Mutex<Vec<(u32, Option<&'static str>)>>>;
+/// Registered during-a-take shortcut ids and what each does.
+type Takes = Arc<std::sync::Mutex<Vec<(u32, TakeKey)>>>;
 
 /// The live registrations. Dropping it stops listening, which is how a
 /// rebound hotkey takes effect: drop the old listener, `listen` again.
 pub struct Listener {
-    _manager: Option<GlobalHotKeyManager>,
+    manager: Option<GlobalHotKeyManager>,
+    on: Handler,
+    sources: Sources,
+    takes: Takes,
+    /// The during-a-take shortcuts registered right now.
+    take_hotkeys: Vec<HotKey>,
     stop: Arc<AtomicBool>,
     /// Hold-to-talk on or off, read on every release, so it can change while
     /// the hotkeys stay registered.
@@ -137,12 +220,88 @@ impl Listener {
     pub fn push_to_talk_switch(&self) -> Arc<AtomicBool> {
         self.ptt.clone()
     }
+
+    /// A listener with no hotkeys of its own: for the during-a-take
+    /// shortcuts while something else (the daemon) holds the global ones.
+    /// Main thread only, like `listen`.
+    pub fn idle(on: impl Fn(Fired) + Send + Sync + 'static) -> Listener {
+        Listener::new(Arc::new(on), Arc::new(AtomicBool::new(false)))
+    }
+
+    fn new(on: Handler, ptt: Arc<AtomicBool>) -> Listener {
+        Listener {
+            manager: None,
+            on,
+            sources: Arc::default(),
+            takes: Arc::default(),
+            take_hotkeys: Vec::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+            ptt,
+            skipped: Vec::new(),
+            needs_event_loop: false,
+        }
+    }
+
+    /// The OS hotkey manager, made (with the one event handler for all of
+    /// this listener's hotkeys) the first time it is needed.
+    fn manager(&mut self) -> Result<&GlobalHotKeyManager, String> {
+        if self.manager.is_none() {
+            let m = GlobalHotKeyManager::new().map_err(|e| format!("hotkey backend: {e}"))?;
+            install_handler(self.on.clone(), self.sources.clone(), self.takes.clone(), self.ptt.clone());
+            self.manager = Some(m);
+        }
+        self.manager.as_ref().ok_or_else(|| "hotkey backend".to_string())
+    }
+
+    /// Register exactly these during-a-take shortcuts, letting go of any
+    /// registered before: a take started (`take_keys_for`), or it ended
+    /// (none). Main thread only. Says which could not be registered.
+    pub fn set_take_keys(&mut self, keys: &[(Combo, TakeKey)]) -> Vec<String> {
+        let mut skipped = Vec::new();
+        if let Some(m) = &self.manager {
+            for hotkey in self.take_hotkeys.drain(..) {
+                let _ = m.unregister(hotkey);
+            }
+        }
+        if let Ok(mut takes) = self.takes.lock() {
+            takes.clear();
+        }
+        if keys.is_empty() {
+            return skipped;
+        }
+        let mut registered = Vec::new();
+        let mut ids = Vec::new();
+        match self.manager() {
+            Ok(m) => {
+                for (combo, key) in keys {
+                    match to_hotkey(combo).and_then(|h| m.register(h).map(|()| h).map_err(|e| format!("{e} (already taken?)"))) {
+                        Ok(h) => {
+                            ids.push((h.id(), *key));
+                            registered.push(h);
+                        }
+                        Err(e) => skipped.push(format!("{}: {e}", combo.canonical())),
+                    }
+                }
+            }
+            Err(e) => skipped.push(e),
+        }
+        self.take_hotkeys = registered;
+        if let Ok(mut takes) = self.takes.lock() {
+            *takes = ids;
+        }
+        skipped
+    }
+
+    /// How many during-a-take shortcuts are registered right now.
+    pub fn take_keys_registered(&self) -> usize {
+        self.take_hotkeys.len()
+    }
 }
 
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if self.needs_event_loop {
+        if self.manager.is_some() {
             GlobalHotKeyEvent::set_event_handler(None::<fn(GlobalHotKeyEvent)>);
         }
     }
@@ -181,7 +340,7 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
     if taps.is_empty() && keyed.is_empty() {
         return Err("no hotkey configured".into());
     }
-    let stop = Arc::new(AtomicBool::new(false));
+    let mut listener = Listener::new(on.clone(), ptt.clone());
 
     // Wayland doesn't let anyone read the keyboard state, by design.
     if !taps.is_empty() && keys::modifiers().is_none() {
@@ -195,18 +354,17 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
         taps.clear();
     }
     if !taps.is_empty() {
-        let (on, stop, ptt) = (on.clone(), stop.clone(), ptt.clone());
+        let (on, stop, ptt) = (on.clone(), listener.stop.clone(), ptt.clone());
         std::thread::spawn(move || modifier_poll_loop(wanted, ptt, on, stop));
     }
 
-    let mut manager = None;
     // id -> source override, so the handler knows which hotkey fired.
     //
     // Each registration stands alone: one combo another app already owns must
     // not take the working ones (and the modifier-tap thread) down with it.
     let mut sources: Vec<(u32, Option<&'static str>)> = Vec::new();
     if !keyed.is_empty() {
-        let m = GlobalHotKeyManager::new().map_err(|e| format!("hotkey backend: {e}"))?;
+        let m = listener.manager()?;
         for (combo, source, text) in &keyed {
             let registered = to_hotkey(combo).and_then(|hotkey| {
                 m.register(hotkey).map(|()| hotkey.id()).map_err(|e| format!("{e} (already taken?)"))
@@ -216,45 +374,55 @@ pub fn listen(cfg: &Config, on: impl Fn(Fired) + Send + Sync + 'static) -> Resul
                 Err(e) => skipped.push(format!("{text}: {e}")),
             }
         }
-        manager = Some(m);
     }
     if sources.is_empty() && taps.is_empty() {
         return Err(format!("none of the hotkeys could be registered ({})", skipped.join("; ")));
     }
-    let needs_event_loop = !sources.is_empty();
-    if needs_event_loop {
-        // Press starts, release only matters if you held it: that single rule
-        // gives tap-to-toggle and hold-to-talk without a timer. A tap's release
-        // does nothing, so the recording keeps running until the next tap; a
-        // long hold's release finishes it. The handler has to be Fn, and it has
-        // to remember when each key went down, so the press times live behind
-        // a lock.
-        let held: std::sync::Mutex<Vec<(u32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
-        let ptt = ptt.clone();
-        GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
-            let Some(source) = sources.iter().find(|(id, _)| *id == event.id).map(|(_, s)| *s) else {
-                return;
-            };
-            match event.state {
-                HotKeyState::Pressed => {
-                    if let Ok(mut down) = held.lock() {
-                        down.retain(|(id, _)| *id != event.id);
-                        down.push((event.id, std::time::Instant::now()));
-                    }
-                    on(Fired::Press(source));
+    listener.needs_event_loop = !sources.is_empty();
+    if let Ok(mut s) = listener.sources.lock() {
+        *s = sources;
+    }
+    listener.skipped = skipped;
+    Ok(listener)
+}
+
+/// The one handler for a listener's registered hotkeys. Press starts,
+/// release only matters if you held it: that single rule gives
+/// tap-to-toggle and hold-to-talk without a timer. A tap's release does
+/// nothing, so the recording keeps running until the next tap; a long
+/// hold's release finishes it. The handler has to be Fn, and it has to
+/// remember when each key went down, so the press times live behind a lock.
+/// A during-a-take shortcut is a press and nothing else.
+fn install_handler(on: Handler, sources: Sources, takes: Takes, ptt: Arc<AtomicBool>) {
+    let held: std::sync::Mutex<Vec<(u32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+    GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
+        if let Some(key) = takes.lock().ok().and_then(|t| t.iter().find(|(id, _)| *id == event.id).map(|(_, k)| *k)) {
+            if event.state == HotKeyState::Pressed {
+                on(Fired::Take(key));
+            }
+            return;
+        }
+        let Some(source) = sources.lock().ok().and_then(|s| s.iter().find(|(id, _)| *id == event.id).map(|(_, s)| *s)) else {
+            return;
+        };
+        match event.state {
+            HotKeyState::Pressed => {
+                if let Ok(mut down) = held.lock() {
+                    down.retain(|(id, _)| *id != event.id);
+                    down.push((event.id, std::time::Instant::now()));
                 }
-                HotKeyState::Released => {
-                    let since = held.lock().ok().and_then(|mut down| {
-                        down.iter().position(|(id, _)| *id == event.id).map(|i| down.remove(i).1.elapsed())
-                    });
-                    if ptt.load(Ordering::Relaxed) && since.map(|d| d >= PTT_HOLD).unwrap_or(false) && source != Some(SEARCH) {
-                        on(Fired::Release);
-                    }
+                on(Fired::Press(source));
+            }
+            HotKeyState::Released => {
+                let since = held.lock().ok().and_then(|mut down| {
+                    down.iter().position(|(id, _)| *id == event.id).map(|i| down.remove(i).1.elapsed())
+                });
+                if ptt.load(Ordering::Relaxed) && since.map(|d| d >= PTT_HOLD).unwrap_or(false) && records(source) {
+                    on(Fired::Release);
                 }
             }
-        }));
-    }
-    Ok(Listener { _manager: manager, stop, ptt, skipped, needs_event_loop })
+        }
+    }));
 }
 
 /// What the watcher waits for: these modifiers held (exactly), and for a
@@ -593,7 +761,7 @@ fn modifier_poll_loop(
             let for_how_long = armed_at.elapsed();
             if fired {
                 // Push-to-talk: it has been recording since the hold began.
-                if source != Some(SEARCH) {
+                if records(source) {
                     on(Fired::Release);
                 }
             } else if !dirty
@@ -693,6 +861,35 @@ fn code_from_name(name: &str) -> Option<Code> {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// The shortcuts a take listens for: those set; clean only on a key
+    /// with a rewrite; never one that is also a global hotkey, nor a bare
+    /// modifier, nor the same combo twice.
+    #[test]
+    fn a_take_listens_only_for_the_keys_that_mean_something() {
+        use crate::config::CleanMode;
+        let names = |cfg: &Config| take_keys_for(cfg).into_iter().map(|(c, k)| (c.canonical(), k)).collect::<Vec<_>>();
+        let mut cfg = Config::default();
+        cfg.hotkey = Some("ctrl+shift".into());
+        assert!(names(&cfg).is_empty(), "clean always: ctrl+c is left alone");
+        cfg.polish.clean = CleanMode::Key;
+        assert!(names(&cfg).is_empty(), "no backend: still left alone");
+        cfg.polish.backend = "ollama".into();
+        assert_eq!(names(&cfg), vec![("ctrl+c".to_string(), TakeKey::Clean)]);
+        cfg.take_keys.stop = Some("ctrl+enter".into());
+        cfg.take_keys.cancel = Some("ctrl+shift".into());
+        cfg.take_keys.view = Some("ctrl+c".into());
+        cfg.hotkey_desktop = Some("f18".into());
+        cfg.take_keys.history = Some("f18".into());
+        assert_eq!(names(&cfg), vec![("ctrl+c".to_string(), TakeKey::Clean), ("ctrl+enter".to_string(), TakeKey::Stop)]);
+        cfg.polish.clean = CleanMode::Off;
+        assert_eq!(names(&cfg), vec![("ctrl+enter".to_string(), TakeKey::Stop), ("ctrl+c".to_string(), TakeKey::View)]);
+        // Every action has an id and a name.
+        assert!(TAKE_KEYS.iter().all(|(k, id, label)| k.id() == *id && k.label() == *label && !label.is_empty()));
+        // The sheet and search bring something up; they never end a take.
+        assert!(records(None) && records(Some("desktop")) && !records(Some(SEARCH)) && !records(Some(SHEET)));
+        assert_eq!(crate::daemon::parse_app_signals("press shortcuts\n"), vec![Fired::Press(Some(SHEET))]);
+    }
 
     #[test]
     fn a_tap_right_after_letting_go_locks_the_take_on() {
