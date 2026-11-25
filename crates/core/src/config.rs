@@ -6,7 +6,7 @@ pub const LANGS: [&str; 10] = [
     "auto", "en", "de", "fr", "es", "it", "pt", "nl", "ja", "zh",
 ];
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Engine id: "mlx" | "whispercpp" | "groq". Empty = auto-pick at startup.
@@ -257,6 +257,25 @@ pub struct Replacement {
 /// Recording sources, in settings order.
 pub const SOURCES: [&str; 3] = ["mic", "desktop", "both"];
 
+/// Every setting, with the API keys left out: a `{:?}` of the settings must
+/// never put a key into a log, an error or a crash report.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut value = serde_json::to_value(self).unwrap_or_default();
+        if let Some(map) = value.as_object_mut() {
+            if let Some(keys) = map.get_mut("api_keys").and_then(|k| k.as_object_mut()) {
+                for v in keys.values_mut() {
+                    *v = serde_json::Value::String("[hidden]".into());
+                }
+            }
+            if map.contains_key("groq_api_key") {
+                map.insert("groq_api_key".into(), serde_json::Value::String("[hidden]".into()));
+            }
+        }
+        write!(f, "Config {value}")
+    }
+}
+
 impl Config {
     /// Recording source, defaulting to the microphone for old config files
     /// written before this setting existed.
@@ -313,6 +332,12 @@ impl Config {
     }
 
     fn load_from(path: &Path) -> Config {
+        // The file holds API keys: owner-only, and its folder too, even when an
+        // older wrat or a hand edit left them readable by others.
+        if let Some(parent) = path.parent() {
+            crate::private::tighten(parent);
+        }
+        crate::private::tighten(path);
         let seen = modified(path);
         let mut cfg = match read(path) {
             Read::Missing => Config::default(),
@@ -399,7 +424,7 @@ impl Config {
 
     fn save_to(&mut self, path: &Path) {
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = crate::private::dir(parent);
         }
         let Ok(ours) = serde_json::to_value(&*self) else { return };
         let mut disk = match read(path) {
@@ -431,14 +456,10 @@ impl Config {
             return;
         };
         let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-        if std::fs::write(&tmp, json).is_err() {
+        // Created 0600, never briefly readable by others between write and chmod.
+        if crate::private::write(&tmp, json).is_err() {
             self.baseline = Some(base);
             return;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
         }
         if std::fs::rename(&tmp, path).is_err() {
             let _ = std::fs::remove_file(&tmp);
@@ -471,13 +492,17 @@ impl Config {
 
     /// API key for a cloud engine: its env var wins, config second.
     pub fn api_key_for(&self, engine: &str) -> Option<String> {
+        self.api_key_from(engine, |name| std::env::var(name).ok())
+    }
+
+    /// `api_key_for` with the environment given, so it can be tested.
+    fn api_key_from(&self, engine: &str, env: impl Fn(&str) -> Option<String>) -> Option<String> {
         let env_key = match crate::engine::cloud::provider(engine) {
             Some(p) => p.env_key,
             // Not a speech engine, but the clean-up can run on it.
             None => crate::polish::backend(engine).map(|b| b.env_key).filter(|k| !k.is_empty())?,
         };
-        std::env::var(env_key)
-            .ok()
+        env(env_key)
             .filter(|k| !k.is_empty())
             .or_else(|| self.api_keys.get(engine).cloned().filter(|k| !k.is_empty()))
     }
@@ -683,6 +708,57 @@ mod tests {
 
     fn on_disk(path: &Path) -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn every_keyed_provider_reads_its_environment_variable_first() {
+        let mut cfg = Config::default();
+        let ids: Vec<(&str, &str)> = crate::engine::cloud::PROVIDERS
+            .iter()
+            .map(|p| (p.id, p.env_key))
+            .chain(crate::polish::CATALOG.iter().filter(|b| !b.env_key.is_empty()).map(|b| (b.id, b.env_key)))
+            .collect();
+        assert!(ids.len() >= 10);
+        for (id, var) in ids {
+            cfg.api_keys.insert(id.into(), "saved".into());
+            let env = |name: &str| (name == var).then(|| "from-env".to_string());
+            assert_eq!(cfg.api_key_from(id, env).as_deref(), Some("from-env"), "{id} ignores {var}");
+            assert_eq!(cfg.api_key_from(id, |_| Some(String::new())).as_deref(), Some("saved"), "{id}");
+            assert_eq!(cfg.api_key_from(id, |_| None).as_deref(), Some("saved"), "{id}");
+        }
+    }
+
+    #[test]
+    fn debug_output_never_shows_a_key() {
+        let mut cfg = Config::default();
+        cfg.api_keys.insert("groq".into(), "gsk_secret_value".into());
+        cfg.groq_api_key = Some("gsk_legacy_value".into());
+        let shown = format!("{cfg:?} {cfg:#?}");
+        assert!(!shown.contains("secret_value") && !shown.contains("legacy_value"), "{shown}");
+        assert!(shown.contains("groq"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_settings_file_and_its_folder_are_owner_only() {
+        use crate::private::mode;
+        use std::os::unix::fs::PermissionsExt;
+        let path = scratch("modes");
+        let dir = path.parent().unwrap().to_path_buf();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cfg = Config::load_from(&path);
+        cfg.api_keys.insert("groq".into(), "k".into());
+        cfg.save_to(&path);
+        assert_eq!(mode(&path), Some(0o600));
+        assert_eq!(mode(&dir), Some(0o700));
+        // Loosened by hand or by an older wrat: tightened on the next load.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = Config::load_from(&path);
+        assert_eq!(cfg.api_keys.get("groq").map(String::as_str), Some("k"));
+        assert_eq!(mode(&path), Some(0o600));
+        assert_eq!(mode(&dir), Some(0o700));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

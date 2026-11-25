@@ -816,6 +816,11 @@ fn tidy_reply(reply: &str) -> String {
 }
 
 fn chat(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
+    // An error quoting the server's answer never carries the key along.
+    chat_any(setup, system, user).map_err(|e| crate::private::redact(e, setup.api_key.as_deref()))
+}
+
+fn chat_any(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
     if setup.backend == "mlx" {
         return chat_mlx(setup, system, user);
     }
