@@ -615,7 +615,10 @@ impl Capture {
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
-        let writer = hound::WavWriter::create(path, spec)
+        // Owner-only from the first sample: the temp folder is shared on Linux.
+        let writer = crate::private::create(path)
+            .map_err(hound::Error::IoError)
+            .and_then(|f| hound::WavWriter::new(std::io::BufWriter::new(f), spec))
             .map_err(|e| format!("could not create the recording file: {e}"))?;
         let shared = Arc::new(Shared {
             tracks: [Track::new(), Track::new()],

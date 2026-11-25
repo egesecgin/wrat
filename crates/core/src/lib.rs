@@ -24,6 +24,7 @@ pub mod onboard;
 pub mod palette;
 pub mod paste;
 pub mod polish;
+pub mod private;
 pub mod scene;
 pub mod search;
 pub mod service;

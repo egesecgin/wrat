@@ -74,8 +74,7 @@ impl TakeJob {
         // Kept recordings are archived as m4a, roughly a fifth the size of the
         // WAV for speech, and a format every cloud engine accepts as-is.
         let archive = cfg.keep_recordings.then(|| {
-            let dir = crate::history::recordings_dir();
-            let _ = std::fs::create_dir_all(&dir);
+            let dir = crate::history::ensure_recordings_dir();
             let mut path = dir.join(format!("wrat-{}.m4a", stamp()));
             let mut n = 1;
             while path.exists() || path.with_extension("wav").exists() {
@@ -182,8 +181,7 @@ impl TakeJob {
             // What you said exists only in this file now, so it moves next to
             // the kept recordings instead of being cleaned up with the take.
             Err(e) if archive.is_none() => {
-                let dir = crate::history::recordings_dir();
-                let _ = std::fs::create_dir_all(&dir);
+                let dir = crate::history::ensure_recordings_dir();
                 let rescued = dir.join(format!("wrat-unsent-{}.wav", stamp()));
                 return Err(if std::fs::rename(&wav, &rescued).is_ok() || std::fs::copy(&wav, &rescued).is_ok() {
                     let _ = std::fs::remove_file(&wav);
