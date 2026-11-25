@@ -74,10 +74,12 @@ fn main() {
         ("history".into(), Box::new(|| demo::history("terminal", ""))),
         ("history-search".into(), Box::new(|| demo::history("terminal", "slides"))),
         ("settings".into(), Box::new(|| demo::settings_screen("terminal"))),
+        ("settings-models".into(), Box::new(|| demo::settings_models("terminal"))),
         ("look".into(), Box::new(|| demo::look("terminal"))),
         ("clean-up".into(), Box::new(|| demo::polish("terminal"))),
         ("setup-start".into(), Box::new(|| demo::setup("terminal", onboard::Step::Welcome))),
         ("setup-engine".into(), Box::new(|| demo::setup("terminal", onboard::Step::Engine))),
+        ("setup-model".into(), Box::new(|| demo::setup_models("terminal"))),
         ("setup-mic".into(), Box::new(|| demo::setup("terminal", onboard::Step::Mic))),
         ("help".into(), Box::new(|| demo::help("terminal"))),
     ];

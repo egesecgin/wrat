@@ -2,7 +2,7 @@
 //! `app.rs`. A list of the steps on the left, the current one on the right.
 
 use crate::app::{App, Hit};
-use crate::engine::{self, ModelStatus};
+use crate::engine;
 use crate::onboard::{HotkeyPhase, InputKind, Onboard, Step};
 
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -53,6 +53,12 @@ pub fn draw_onboard(f: &mut Frame, app: &App, hits: &mut Hits) {
         Step::Welcome => &[
             ("enter", "start", KeyHit::Code('\r')),
             ("s", "skip setup", KeyHit::Code('s')),
+            ("q", "quit", KeyHit::Code('q')),
+        ],
+        Step::Model if app.download.is_some() => &[
+            ("↑↓", "choose", KeyHit::None),
+            ("c", "cancel download", KeyHit::Code('c')),
+            ("s", "skip step", KeyHit::Code('s')),
             ("q", "quit", KeyHit::Code('q')),
         ],
         Step::Engine | Step::Model => &[
@@ -223,26 +229,7 @@ fn draw_model(f: &mut Frame, area: Rect, app: &App, ob: &Onboard, hits: &mut Hit
     let t = &app.theme();
     let [head, list, detail] = split3(area, 1, if ob.install.is_some() { 7 } else { 0 });
     f.render_widget(Paragraph::new(Span::styled(" larger models are more accurate, smaller ones faster", t.muted())), head);
-    let rows: Vec<ListRow> = app
-        .settings
-        .models
-        .iter()
-        .map(|m| {
-            let downloading = app.download.as_ref().filter(|d| d.model_id == m.id).and_then(|d| d.progress());
-            let tag = if let Some(p) = downloading {
-                Span::styled(format!("{:>3.0}%", p * 100.0), Style::default().fg(t.warn))
-            } else {
-                match m.status {
-                    ModelStatus::Installed => Span::styled("ready", Style::default().fg(t.ok)),
-                    ModelStatus::AutoDownload => Span::styled("on first use", t.muted()),
-                    ModelStatus::NeedsDownload { .. } => Span::styled("download", Style::default().fg(t.warn)),
-                    ModelStatus::Cloud => Span::styled("api", t.muted()),
-                }
-            };
-            ListRow::new(vec![Span::raw(m.label.clone()), Span::styled(format!("  {}", m.detail), t.muted())]).tag(tag)
-        })
-        .collect();
-    draw_list(f, list, t, "model", rows, ob.sel, true, Some((hits, &Hit::OnboardRow)));
+    super::draw_models(f, list, app, ob.sel, true, Some((hits, &Hit::OnboardRow)));
     if ob.install.is_some() {
         f.render_widget(Paragraph::new(job_lines(ob, t, 4)).block(t.block("install", false)), detail);
     }

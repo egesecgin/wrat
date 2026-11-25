@@ -11,7 +11,7 @@ pub use polish_ui::{polish_trial_text, PolishUi};
 use crate::audio::{self, Capture};
 use crate::config::Config;
 use crate::scene::Scene;
-use crate::engine::{self, Job, ModelStatus};
+use crate::engine::{self, library, Job, ModelStatus};
 use crate::onboard::{self, Combo, HotkeyPhase, InputKind, Onboard, Step};
 use crate::{clipboard, history, service, ui};
 
@@ -276,6 +276,15 @@ pub struct SettingsState {
     pub option_idx: usize,
     pub engines: Vec<EngineRow>,
     pub models: Vec<engine::ModelInfo>,
+    /// The engine's model library, row for row with `models` (empty for a
+    /// cloud engine): size, what it is good at, whether it is here.
+    pub library: Vec<library::Model>,
+    /// The model the library suggests for this machine.
+    pub recommended: String,
+    /// What wrat's model folder takes on disk.
+    pub disk: u64,
+    /// A model `x` was pressed on once; a second `x` deletes it.
+    pub confirm_delete: Option<String>,
     pub devices: Vec<String>,
     pub status: String,
 }
@@ -295,9 +304,28 @@ impl SettingsState {
             option_idx: 0,
             engines: Vec::new(),
             models: Vec::new(),
+            library: Vec::new(),
+            recommended: String::new(),
+            disk: 0,
+            confirm_delete: None,
             devices: Vec::new(),
             status: String::new(),
         }
+    }
+
+    /// The engine's models and the library's view of them, read again (after
+    /// a download, a delete, or a change of engine). Touches no devices.
+    pub(crate) fn refresh_models(&mut self, cfg: &Config) {
+        self.models = engine::models(&cfg.engine);
+        self.library = library::list(&cfg.engine);
+        if self.library.len() != self.models.len() {
+            self.library.clear();
+        }
+        self.recommended = if self.library.is_empty() { String::new() } else { library::recommended(&cfg.engine).to_string() };
+        self.disk = library::disk_use();
+        self.confirm_delete = None;
+        let current = cfg.model_for(&cfg.engine);
+        self.model_idx = self.models.iter().position(|m| m.id == current).unwrap_or(0);
     }
 
     fn refresh(&mut self, cfg: &Config) {
@@ -314,13 +342,7 @@ impl SettingsState {
             .position(|id| *id == cfg.engine)
             .unwrap_or(0);
 
-        self.models = engine::models(&cfg.engine);
-        let current = cfg.model_for(&cfg.engine);
-        self.model_idx = self
-            .models
-            .iter()
-            .position(|m| m.id == current)
-            .unwrap_or(0);
+        self.refresh_models(cfg);
 
         self.devices = audio::list_devices().unwrap_or_default();
         self.device_idx = match &cfg.device {
@@ -1190,15 +1212,16 @@ impl App {
                     // sit there downloaded until a second Enter picked it.
                     self.cfg.models.insert(dl.engine.clone(), dl.model_id.clone());
                     self.cfg.save();
-                    format!("✓ {} downloaded and selected", dl.model_id)
+                    format!("✓ {} downloaded and selected", short_id(&dl.model_id))
                 }
-                Err(e) => format!("download failed: {e}"),
+                Err(e) if e == library::CANCELLED => format!("download of {} cancelled, nothing was kept", short_id(&dl.model_id)),
+                Err(e) => format!("✗ download failed: {e}"),
             };
             self.settings.status = status.clone();
             if let Some(ob) = &mut self.onboard {
                 ob.status = status;
             }
-            self.settings.refresh(&self.cfg);
+            self.settings.refresh_models(&self.cfg);
         }
 
         // Finished install / warm-up job (onboarding)?
@@ -1860,6 +1883,22 @@ impl App {
             return;
         }
 
+        // A delete waits for a second `x`; any other key calls it off.
+        if code != KeyCode::Char('x') && self.settings.confirm_delete.take().is_some() {
+            self.settings.status.clear();
+            if code == KeyCode::Esc {
+                return;
+            }
+        }
+        if self.settings.panel == 1 {
+            let sel = self.settings.model_idx;
+            match code {
+                KeyCode::Char('d') => return self.download_selected(sel),
+                KeyCode::Char('x') => return self.delete_selected(sel),
+                KeyCode::Char('c') => return self.cancel_download(),
+                _ => {}
+            }
+        }
         let s = &mut self.settings;
         match code {
             KeyCode::Esc | KeyCode::Char('s') | KeyCode::Char('q') => {
@@ -2073,13 +2112,7 @@ impl App {
                     return;
                 };
                 match &model.status {
-                    ModelStatus::NeedsDownload { url, dest } => {
-                        if self.download.is_some() {
-                            self.settings.status = "a download is already running".into();
-                        } else {
-                            self.start_download(model.id.clone(), url.clone(), dest.clone());
-                        }
-                    }
+                    ModelStatus::NeedsDownload { .. } => self.start_download(model.id.clone()),
                     _ => {
                         self.cfg
                             .models
@@ -2312,6 +2345,13 @@ impl App {
                 }
                 KeyCode::Char('s') => self.onboard_start_mic(),
                 KeyCode::Char('q') => self.should_quit = true,
+                KeyCode::Char('c') => {
+                    self.cancel_download();
+                    let status = self.settings.status.clone();
+                    if let Some(ob) = &mut self.onboard {
+                        ob.status = status;
+                    }
+                }
                 KeyCode::Enter => {
                     if ob.install.is_some() || self.download.is_some() {
                         ob.status = "still working, hold on".into();
@@ -2326,9 +2366,7 @@ impl App {
                     self.cfg.save();
                     match model.status {
                         ModelStatus::Installed | ModelStatus::Cloud => self.onboard_start_mic(),
-                        ModelStatus::NeedsDownload { url, dest } => {
-                            self.start_download(model.id, url, dest);
-                        }
+                        ModelStatus::NeedsDownload { .. } => self.start_download(model.id),
                         ModelStatus::AutoDownload => {
                             let ob = self.onboard.as_mut().unwrap();
                             ob.status.clear();
@@ -2576,10 +2614,77 @@ impl App {
         self.restart_recording();
     }
 
-    fn start_download(&mut self, model_id: String, url: String, dest: PathBuf) {
-        let dl = Download::start(&self.cfg.engine, &model_id, url, dest);
-        self.settings.status = format!("downloading {}…", dl.model_id);
-        self.download = Some(dl);
+    /// Fetch a model of the current engine from the library: pinned,
+    /// checksummed, with progress; `c` cancels it.
+    fn start_download(&mut self, model_id: String) {
+        if self.download.is_some() {
+            self.settings.status = "a download is already running, c cancels it".into();
+            return;
+        }
+        match library::download(&self.cfg.engine, &model_id) {
+            Ok(dl) => {
+                self.settings.status = format!("downloading {}", short_id(&model_id));
+                self.download = Some(dl);
+            }
+            Err(e) => self.settings.status = format!("✗ {e}"),
+        }
+        if let Some(ob) = &mut self.onboard {
+            ob.status.clear();
+        }
+    }
+
+    /// Stop the download in flight; it finishes as cancelled and leaves
+    /// nothing behind.
+    pub(crate) fn cancel_download(&mut self) {
+        match &self.download {
+            Some(dl) => {
+                dl.cancel();
+                self.settings.status = format!("cancelling {}", short_id(&dl.model_id));
+            }
+            None => self.settings.status = "no download is running".into(),
+        }
+    }
+
+    /// `d` in the model panel: fetch the selected model.
+    pub(crate) fn download_selected(&mut self, sel: usize) {
+        let Some(m) = self.settings.library.get(sel) else {
+            self.settings.status = "cloud models need no download".into();
+            return;
+        };
+        match m.state {
+            library::State::Missing => self.start_download(m.id.clone()),
+            library::State::Ready { .. } => self.settings.status = format!("{} is already here", m.label),
+            library::State::ByTool => {
+                self.settings.status = format!("{} is fetched by {} the first time it runs", m.label, engine::label(m.engine))
+            }
+        }
+    }
+
+    /// `x` in the model panel: the first press asks, the second deletes.
+    pub(crate) fn delete_selected(&mut self, sel: usize) {
+        let Some(m) = self.settings.library.get(sel).cloned() else { return };
+        match m.state {
+            library::State::Ready { removable: true, on_disk } => {
+                if self.settings.confirm_delete.as_deref() != Some(m.id.as_str()) {
+                    self.settings.confirm_delete = Some(m.id.clone());
+                    self.settings.status = format!("x again deletes {} ({}), any other key keeps it", m.label, library::size(on_disk));
+                    return;
+                }
+                self.settings.status = match library::delete(m.engine, &m.id) {
+                    Ok(()) if m.id == self.cfg.model_for(&self.cfg.engine) => {
+                        format!("{} deleted; it was in use, pick or download another", m.label)
+                    }
+                    Ok(()) => format!("{} deleted, {} freed", m.label, library::size(on_disk)),
+                    Err(e) => format!("✗ {e}"),
+                };
+                self.settings.refresh_models(&self.cfg);
+                self.settings.model_idx = sel.min(self.settings.models.len().saturating_sub(1));
+            }
+            library::State::Ready { removable: false, .. } => {
+                self.settings.status = format!("{} lives in the Hugging Face cache, wrat leaves it alone", m.label)
+            }
+            _ => self.settings.status = format!("{} is not on disk", m.label),
+        }
     }
 
     fn restart_recording(&mut self) {
@@ -2722,6 +2827,11 @@ fn accessibility_granted() -> bool {
 
 use wrat_core::take::new_recording_path;
 
+/// "small" for "small", "whisper-large-v3-turbo" for "mlx-community/whisper-large-v3-turbo".
+pub(crate) fn short_id(id: &str) -> &str {
+    id.rsplit('/').next().unwrap_or(id)
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -2771,6 +2881,8 @@ mod tests {
             ("tucked", Box::new(|| tucked("terminal")), &[" last take "]),
             ("history", Box::new(|| history("aurora", "")), &[" search ", " transcripts ", "when", "Reply to Jonas"]),
             ("settings", Box::new(|| settings_screen("ember")), &[" engine ", " model ", " microphone ", " options ", "theme"]),
+            ("models", Box::new(|| settings_models("citrus")), &[" model ", "on disk ", "small", "42%", "205 MB/488 MB", "not here"]),
+            ("setup models", Box::new(|| setup_models("terminal")), &[" model ", "recommended", "42%", "cancel download"]),
             ("look", Box::new(|| look("synthwave")), &[" look ", "mic · waterfall"]),
             ("clean-up", Box::new(|| polish("moss")), &[" clean-up ", " try it "]),
             ("setup", Box::new(|| setup("terminal", Step::Engine)), &[" engine ", "step 2 of 7"]),
@@ -2785,7 +2897,7 @@ mod tests {
                 for want in *wanted {
                     assert!(all.contains(want), "{name} at {w}x{h} lacks {want:?}:\n{all}");
                 }
-                if *name != "setup" && *name != "mic check" {
+                if !name.starts_with("setup") && *name != "mic check" {
                     for tab in ui::TABS {
                         assert!(rows[0].contains(tab), "{name} at {w}x{h}: tab {tab} clipped");
                     }
@@ -2794,7 +2906,7 @@ mod tests {
                 match *name {
                     "help" => {}
                     // Setup has its keys, but no key list to point at.
-                    "setup" | "mic check" => assert!(last.contains("quit"), "{name} at {w}x{h}: no key bar"),
+                    "setup" | "mic check" | "setup models" => assert!(last.contains("quit"), "{name} at {w}x{h}: no key bar"),
                     _ => assert!(last.contains("? keys"), "{name} at {w}x{h}: no key bar"),
                 }
             }
@@ -2836,6 +2948,114 @@ mod tests {
         app.on_key(key(KeyCode::Down));
         assert!(!app.help);
         assert_eq!(app.settings.option_idx, 0, "the closing key did something else too");
+    }
+
+    fn key(c: KeyCode) -> crossterm::event::KeyEvent {
+        crossterm::event::KeyEvent::new(c, KeyModifiers::empty())
+    }
+
+    /// A stand-in for Hugging Face: serves `body` to every request, slowly
+    /// when asked, so a cancel lands midway.
+    fn stand_in(body: Vec<u8>, slow: bool) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let body = body.clone();
+                std::thread::spawn(move || {
+                    let _ = s.read(&mut [0u8; 2048]);
+                    let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(head.as_bytes());
+                    for chunk in body.chunks(8192) {
+                        if s.write_all(chunk).is_err() {
+                            return;
+                        }
+                        if slow {
+                            std::thread::sleep(Duration::from_millis(4));
+                        }
+                    }
+                });
+            }
+        });
+        format!("http://{addr}/ggml-test.bin")
+    }
+
+    /// One pinned file of a stand-in model, landing in a scratch folder.
+    fn stand_in_file(name: &str, slow: bool) -> library::File {
+        let body: Vec<u8> = (0..600_000u32).map(|i| (i * 31 % 251) as u8).collect();
+        let dir = demo::sandbox().join("downloads").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let probe = dir.join("probe");
+        std::fs::write(&probe, &body).unwrap();
+        let sha = Box::leak(library::sha256_of(&probe).unwrap().into_boxed_str());
+        std::fs::remove_file(probe).unwrap();
+        library::File { url: stand_in(body.clone(), slow), sha256: sha, bytes: body.len() as u64, dest: dir.join("ggml-test.bin"), executable: false }
+    }
+
+    fn settle(app: &mut App) {
+        for _ in 0..4000 {
+            if app.download.as_ref().is_some_and(|d| d.finished().is_some()) {
+                app.poll_background();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the download never finished");
+    }
+
+    /// The model panel drives a real download from a stand-in server: the
+    /// gauge moves, `c` cancels and nothing is left, a finished one is
+    /// selected.
+    #[test]
+    fn a_model_downloads_with_a_gauge_and_cancels_clean() {
+        let mut app = demo::settings_models("terminal");
+        let file = stand_in_file("cancel", true);
+        app.download = Some(Download::spawn("whispercpp", "test", vec![file.clone()]));
+        while app.download.as_ref().unwrap().progress().unwrap_or(0.0) < 0.05 {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let all = render(&mut app, 80, 24).join("\n");
+        assert!(all.contains("test ") && all.contains("/600 KB"), "no gauge:\n{all}");
+        app.on_key(key(KeyCode::Char('c')));
+        settle(&mut app);
+        assert!(app.download.is_none());
+        assert!(app.settings.status.contains("cancelled"), "{}", app.settings.status);
+        let left: Vec<_> = std::fs::read_dir(file.dest.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
+
+        let file = stand_in_file("done", false);
+        app.download = Some(Download::spawn("whispercpp", "test", vec![file.clone()]));
+        settle(&mut app);
+        assert!(file.dest.is_file());
+        assert_eq!(app.cfg.models.get("whispercpp").map(String::as_str), Some("test"));
+        assert!(app.settings.status.contains("downloaded and selected"), "{}", app.settings.status);
+    }
+
+    /// `x` asks first; a second `x` deletes, only inside wrat's own folder.
+    #[test]
+    fn a_model_is_deleted_on_the_second_x_only() {
+        let home = demo::sandbox();
+        let mut app = demo::settings_screen("terminal");
+        app.cfg.engine = "whispercpp".into();
+        let path = library::whisper_cpp_path("tiny.en-q5_1");
+        assert!(path.starts_with(&home), "would touch real models: {}", path.display());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"not really a model").unwrap();
+        app.settings.refresh_models(&app.cfg);
+        app.settings.panel = 1;
+        app.settings.model_idx = app.settings.models.iter().position(|m| m.id == "tiny.en-q5_1").unwrap();
+        assert!(app.settings.library[app.settings.model_idx].ready());
+        app.on_key(key(KeyCode::Char('x')));
+        assert!(path.exists() && app.settings.status.contains("x again"));
+        // Anything else calls it off.
+        app.on_key(key(KeyCode::Down));
+        app.on_key(key(KeyCode::Up));
+        app.on_key(key(KeyCode::Char('x')));
+        assert!(path.exists());
+        app.on_key(key(KeyCode::Char('x')));
+        assert!(!path.exists(), "{}", app.settings.status);
+        assert!(!app.settings.library[app.settings.model_idx].ready());
     }
 
     #[test]

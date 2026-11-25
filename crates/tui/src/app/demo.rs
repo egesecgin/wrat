@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::engine::ModelInfo;
+use wrat_core::engine::library;
 
 /// Deterministic noise, so every shot comes out the same.
 struct Lcg(u64);
@@ -223,8 +224,28 @@ fn settings() -> SettingsState {
     s
 }
 
+/// Tests run with HOME in a scratch folder of their own, so whatever a key
+/// saves, downloads or deletes never reaches the real settings, history or
+/// models. Returns that folder.
+#[cfg(test)]
+pub fn sandbox() -> PathBuf {
+    static HOME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| {
+        let home = std::env::temp_dir().join(format!("wrat-tui-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).unwrap();
+        std::env::set_var("HOME", &home);
+        std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+        std::env::set_var("XDG_DATA_HOME", home.join(".local/share"));
+        home
+    })
+    .clone()
+}
+
 /// A window on the given theme with an invented setup and nothing live.
 pub fn app(theme: &str) -> App {
+    #[cfg(test)]
+    sandbox();
     let mut cfg = Config::default();
     cfg.look.theme = theme.to_string();
     cfg.engine = "parakeet".into();
@@ -353,6 +374,87 @@ pub fn settings_screen(theme: &str) -> App {
     app.screen = Screen::Settings;
     app.settings.panel = 3;
     app.settings.option_idx = 5;
+    app
+}
+
+/// An invented whisper.cpp library: a few models here, the rest not, one
+/// recommended. Sizes are the real ones.
+pub fn whisper_library() -> Vec<library::Model> {
+    use library::{Speed, State};
+    let model = |id: &str, speed, languages, bytes: u64, state| library::Model {
+        engine: "whispercpp",
+        id: id.into(),
+        label: id.into(),
+        speed,
+        languages,
+        bytes,
+        host: "huggingface.co",
+        featured: true,
+        state,
+    };
+    vec![
+        model("tiny.en-q5_1", Speed::Fastest, "English", 32_166_155, State::Ready { on_disk: 32_166_155, removable: true }),
+        model("tiny-q5_1", Speed::Fastest, "99 languages", 32_152_673, State::Missing),
+        model("base.en", Speed::Fast, "English", 147_964_211, State::Ready { on_disk: 147_964_211, removable: true }),
+        model("base", Speed::Fast, "99 languages", 147_951_465, State::Missing),
+        model("small", Speed::Balanced, "99 languages", 487_601_967, State::Missing),
+        model("medium", Speed::Balanced, "99 languages", 1_533_763_059, State::Missing),
+        model("large-v3-turbo-q5_0", Speed::Balanced, "99 languages", 574_041_195, State::Ready { on_disk: 574_041_195, removable: true }),
+        model("large-v3-turbo", Speed::MostAccurate, "99 languages", 1_624_555_275, State::Missing),
+        model("large-v3", Speed::MostAccurate, "99 languages", 3_095_033_483, State::Missing),
+    ]
+}
+
+/// A download that stands still at `received` of `total` bytes: nothing is
+/// fetched, nothing is written.
+pub fn download_at(engine: &str, id: &str, received: u64, total: u64) -> Arc<Download> {
+    use std::sync::atomic::Ordering;
+    let dl = Download::spawn(engine, id, Vec::new());
+    while dl.finished().is_none() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    if let Ok(mut done) = dl.done.lock() {
+        *done = None;
+    }
+    dl.total.store(total, Ordering::Relaxed);
+    dl.received.store(received, Ordering::Relaxed);
+    dl
+}
+
+/// Settings on whisper.cpp with the model panel in focus and `small`
+/// coming in.
+pub fn settings_models(theme: &str) -> App {
+    let mut app = settings_screen(theme);
+    app.cfg.engine = "whispercpp".into();
+    app.cfg.models.insert("whispercpp".into(), "large-v3-turbo-q5_0".into());
+    let lib = whisper_library();
+    app.settings.models = lib
+        .iter()
+        .map(|m| ModelInfo {
+            id: m.id.clone(),
+            label: m.label.clone(),
+            detail: m.summary(),
+            status: if m.ready() { ModelStatus::Installed } else { ModelStatus::NeedsDownload { url: String::new(), dest: PathBuf::new() } },
+        })
+        .collect();
+    app.settings.library = lib;
+    app.settings.recommended = "large-v3-turbo-q5_0".into();
+    app.settings.disk = 754_171_561;
+    app.settings.engine_idx = 2;
+    app.settings.panel = 1;
+    app.settings.model_idx = 4;
+    app.download = Some(download_at("whispercpp", "small", 204_792_826, 487_601_967));
+    app
+}
+
+/// The model step of setup, the same library, a download running.
+pub fn setup_models(theme: &str) -> App {
+    let mut app = settings_models(theme);
+    app.screen = Screen::Onboard;
+    let mut ob = Onboard::new();
+    ob.step = Step::Model;
+    ob.sel = 4;
+    app.onboard = Some(ob);
     app
 }
 

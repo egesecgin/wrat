@@ -941,6 +941,19 @@ pub(crate) fn draw_list<'a>(
     let block = t.block(title, focused);
     let inner = block.inner(area);
     f.render_widget(block, area);
+    draw_rows(f, inner, t, rows, selected, focused, hit);
+}
+
+/// The rows of a list panel, without its frame.
+pub(crate) fn draw_rows<'a>(
+    f: &mut Frame,
+    inner: Rect,
+    t: &Theme,
+    rows: Vec<ListRow<'a>>,
+    selected: usize,
+    focused: bool,
+    hit: Option<(&mut Hits, &dyn Fn(usize) -> Hit)>,
+) {
     let height = inner.height as usize;
     if height == 0 {
         return;
@@ -975,6 +988,119 @@ pub(crate) fn draw_list<'a>(
             hits.push((rect, hit_fn(i)));
         }
     }
+}
+
+/// The model library of the current engine, for settings and setup: each
+/// model with its size, whether it is here, the one recommended for this
+/// machine marked; under the list, the selected model's facts, or the
+/// download in flight as a gauge. The title carries what models take on disk.
+pub(crate) fn draw_models(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    sel: usize,
+    focused: bool,
+    hit: Option<(&mut Hits, &dyn Fn(usize) -> Hit)>,
+) {
+    use crate::engine::library::{self, State};
+    let t = &app.theme();
+    let s = &app.settings;
+    let mut block = t.block("model", focused);
+    if !s.library.is_empty() && s.disk > 0 {
+        block = block.title(Line::from(Span::styled(format!(" {} on disk ", library::size(s.disk)), t.muted())).right_aligned());
+    }
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let footer = if inner.height >= 3 { 1 } else { 0 };
+    let parts = Layout::vertical([Constraint::Min(1), Constraint::Length(footer)]).split(inner);
+    let wide = inner.width >= 56;
+    let in_use = app.cfg.model_for(&app.cfg.engine);
+    let download = app.download.as_ref().filter(|d| d.engine == app.cfg.engine);
+    let name_w = s.models.iter().map(|m| m.label.chars().count()).max().unwrap_or(0);
+    let rows: Vec<ListRow> = s
+        .models
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let lib = s.library.get(i);
+            let active = m.id == in_use;
+            let (mark, mark_color) = match (lib.map(|l| &l.state), &m.status) {
+                (Some(State::Ready { .. }), _) | (None, ModelStatus::Installed) => ("●", t.ok),
+                (Some(State::ByTool), _) | (None, ModelStatus::AutoDownload) => ("◌", t.dim),
+                (None, ModelStatus::Cloud) => ("●", t.value),
+                _ => ("○", t.dim),
+            };
+            let name = if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() };
+            // Names padded to one width, so sizes and marks line up.
+            let label = if wide { format!("{:<name_w$}", m.label) } else { m.label.clone() };
+            let mut left = vec![Span::styled(format!("{mark} "), Style::default().fg(mark_color)), Span::styled(label, name)];
+            match lib {
+                Some(l) if wide => left.push(Span::styled(format!(" {:>7}", library::size(l.bytes)), t.muted())),
+                None if wide => left.push(Span::styled(format!("  {}", m.detail), t.muted())),
+                _ => {}
+            }
+            if !s.recommended.is_empty() && m.id == s.recommended {
+                left.push(Span::styled(if wide { "  recommended" } else { " rec" }, Style::default().fg(t.accent)));
+            }
+            let tag = match download.filter(|d| d.model_id == m.id) {
+                Some(dl) => Span::styled(
+                    dl.progress().map(|p| format!("{:>3.0}%", p * 100.0)).unwrap_or_else(|| "starting".into()),
+                    Style::default().fg(t.warn),
+                ),
+                None if active => Span::styled("in use", t.value()),
+                None => match (lib.map(|l| &l.state), &m.status) {
+                    (Some(State::Ready { .. }), _) | (None, ModelStatus::Installed) => Span::styled("on disk", Style::default().fg(t.ok)),
+                    (Some(State::ByTool), _) | (None, ModelStatus::AutoDownload) => Span::styled("first use", t.muted()),
+                    (None, ModelStatus::Cloud) => Span::styled("api", t.muted()),
+                    _ => Span::styled("not here", t.muted()),
+                },
+            };
+            ListRow::new(left).tag(tag)
+        })
+        .collect();
+    draw_rows(f, parts[0], t, rows, sel, focused, hit);
+    if footer == 0 {
+        return;
+    }
+    let line = parts[1];
+    if let Some(dl) = download {
+        let p = dl.progress().unwrap_or(0.0);
+        let total = dl.total.load(std::sync::atomic::Ordering::Relaxed);
+        let got = dl.received.load(std::sync::atomic::Ordering::Relaxed);
+        let what = crate::app::short_id(&dl.model_id);
+        let label = if dl.cancelled() {
+            format!("{what} cancelling ")
+        } else if total > 0 {
+            format!("{what} {:>3.0}% {}/{} ", p * 100.0, library::size(got), library::size(total))
+        } else {
+            format!("{what} starting ")
+        };
+        f.render_widget(
+            LineGauge::default()
+                .ratio(p)
+                .label(Span::styled(label, t.text()))
+                .line_set(symbols::line::THICK)
+                .filled_style(Style::default().fg(t.accent))
+                .unfilled_style(Style::default().fg(t.border)),
+            line,
+        );
+        return;
+    }
+    let text = match (s.models.get(sel), s.library.get(sel)) {
+        (_, Some(l)) if s.confirm_delete.as_deref() == Some(l.id.as_str()) => {
+            Line::from(Span::styled(format!("x again deletes {}, any other key keeps it", l.label), Style::default().fg(t.warn)))
+        }
+        (_, Some(l)) => {
+            let mut spans = vec![Span::styled(l.summary(), t.muted())];
+            if l.id == s.recommended {
+                spans.push(Span::styled(" · suits this machine", Style::default().fg(t.accent)));
+            }
+            Line::from(spans)
+        }
+        (Some(m), None) => Line::from(Span::styled(m.detail.clone(), t.muted())),
+        _ => Line::from(""),
+    };
+    f.render_widget(Paragraph::new(text), line);
 }
 
 /// The options panel's rows: (label, value).
@@ -1012,14 +1138,16 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
     let t = &app.theme();
     let s = &app.settings;
     let message = settings_message(app).map(|m| Line::from(Span::styled(m, Style::default().fg(t.warn))));
-    let keys: Keys = &[
-        ("tab", "panel", KeyHit::Tab),
-        ("↑↓", "move", KeyHit::None),
-        ("enter", "select", KeyHit::Code('\r')),
-        ("esc", "back", KeyHit::Esc),
-    ];
+    let mut keys = vec![("tab", "panel", KeyHit::Tab), ("↑↓", "move", KeyHit::None), ("enter", "select", KeyHit::Code('\r'))];
+    if app.download.is_some() {
+        keys.push(("c", "cancel download", KeyHit::Code('c')));
+    }
+    if s.panel == 1 && !s.library.is_empty() {
+        keys.extend([("d", "download", KeyHit::Code('d')), ("x", "delete", KeyHit::Code('x'))]);
+    }
+    keys.push(("esc", "back", KeyHit::Esc));
     let status = Line::from(Span::styled(format!("{} · {} ", engine::label(&app.cfg.engine), short_model(app)), t.muted()));
-    let body = chrome(f, app, hits, status, message, Some(keys));
+    let body = chrome(f, app, hits, status, message, Some(&keys));
 
     // engine | model | microphone | options when there is room; otherwise the
     // three lists share a column beside the options.
@@ -1029,11 +1157,10 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
         [c[0], c[1], c[2], c[3]]
     } else if body.width >= 72 {
         let c = Layout::horizontal([Constraint::Fill(1), Constraint::Length(opt_w)]).split(body);
-        let l = Layout::vertical([
-            Constraint::Length((s.engines.len() as u16 + 2).min(c[0].height / 2)),
-            Constraint::Fill(3),
-            Constraint::Fill(2),
-        ])
+        // The panel in use gets the room: the engine list shrinks while the
+        // model library or the microphones have the focus.
+        let engines = (s.engines.len() as u16 + 2).min(c[0].height / if s.panel == 0 { 2 } else { 3 });
+        let l = Layout::vertical([Constraint::Length(engines), Constraint::Fill(3), Constraint::Fill(if s.panel == 2 { 3 } else { 2 })])
         .split(c[0]);
         [l[0], l[1], l[2], c[1]]
     } else {
@@ -1058,34 +1185,7 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
         .collect();
     draw_list(f, rects[0], t, "engine", engine_rows, s.engine_idx, s.panel == 0, Some((hits, &|row| Hit::SettingsRow { panel: 0, row })));
 
-    let model_rows: Vec<ListRow> = s
-        .models
-        .iter()
-        .map(|m| {
-            let active = m.id == app.cfg.model_for(&app.cfg.engine);
-            let downloading = app.download.as_ref().filter(|d| d.model_id == m.id && d.engine == app.cfg.engine);
-            let tag = if let Some(dl) = downloading {
-                match dl.progress() {
-                    Some(p) => Span::styled(format!("{:>3.0}%", p * 100.0), Style::default().fg(t.warn)),
-                    None => Span::styled("fetching", Style::default().fg(t.warn)),
-                }
-            } else {
-                match m.status {
-                    ModelStatus::Installed => Span::styled("ready", Style::default().fg(t.ok)),
-                    ModelStatus::AutoDownload => Span::styled("on first use", t.muted()),
-                    ModelStatus::NeedsDownload { .. } => Span::styled("download", Style::default().fg(t.warn)),
-                    ModelStatus::Cloud => Span::styled("api", t.muted()),
-                }
-            };
-            let name = if active { t.value().add_modifier(Modifier::BOLD) } else { Style::default() };
-            ListRow::new(vec![
-                Span::styled(m.label.clone(), name),
-                Span::styled(format!("  {}", m.detail), t.muted()),
-            ])
-            .tag(tag)
-        })
-        .collect();
-    draw_list(f, rects[1], t, "model", model_rows, s.model_idx, s.panel == 1, Some((hits, &|row| Hit::SettingsRow { panel: 1, row })));
+    draw_models(f, rects[1], app, s.model_idx, s.panel == 1, Some((hits, &|row| Hit::SettingsRow { panel: 1, row })));
 
     let device_rows: Vec<ListRow> = if s.devices.is_empty() {
         vec![ListRow::new(vec![Span::styled("no input devices", t.muted())])]
@@ -1143,11 +1243,10 @@ fn settings_message(app: &App) -> Option<String> {
         "press a combo, or hold modifiers together and let go · t types one · x removes it · esc cancels".to_string()
     } else if app.hotkey_typing {
         "type the combo and press enter · esc cancels".to_string()
-    } else if let Some(dl) = &app.download {
-        match dl.progress() {
-            Some(p) => format!("downloading {}, {:.0}%", dl.model_id, p * 100.0),
-            None => format!("downloading {}", dl.model_id),
-        }
+    } else if let Some(dl) = app.download.as_ref().filter(|d| d.engine != app.cfg.engine) {
+        // The gauge is in the model panel of its own engine; elsewhere, a line.
+        let p = dl.progress().unwrap_or(0.0);
+        format!("downloading {} for {}, {:.0}% · c cancels", crate::app::short_id(&dl.model_id), engine::label(&dl.engine), p * 100.0)
     } else if !s.status.is_empty() {
         s.status.clone()
     } else if s.panel == 0 {
@@ -1205,7 +1304,10 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
             ("tab, ←→", "next panel"),
             ("↑↓, j k", "move"),
             ("enter", "select, toggle, or set up"),
-            ("c", "copy an engine's install command"),
+            ("c", "engine: copy its install command"),
+            ("d", "model: download it"),
+            ("x, x", "model: delete it from disk"),
+            ("c", "model: cancel the download"),
             ("right click", "pick an option from a list"),
             ("esc, s", "back"),
         ],
