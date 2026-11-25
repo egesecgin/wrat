@@ -195,6 +195,9 @@ impl Talker {
     }
 }
 
+/// One talker tick, in seconds.
+pub const TICK_SECS: f32 = 533.0 / RATE;
+
 /// Run the talker for `seconds` of take.
 pub fn speak(app: &mut App, seconds: f32) {
     let panes = if app.two_panes() { 2 } else { 1 };
@@ -325,13 +328,20 @@ pub fn app(theme: &str) -> App {
 
 /// Recording, mid-sentence.
 pub fn recording(theme: &str, view: VizMode) -> App {
+    let mut app = recording_live(theme, view);
+    speak(&mut app, 16.0);
+    app
+}
+
+/// About to record from the microphone, nothing said yet: feed it with a
+/// `Talker` to draw a take as it goes.
+pub fn recording_live(theme: &str, view: VizMode) -> App {
     let mut app = app(theme);
     app.viz_modes[0] = view;
     app.staged = Some(Staged {
         device: "Shure MV7+".into(),
         labels: vec!["mic"],
     });
-    speak(&mut app, 14.6);
     app
 }
 
@@ -424,16 +434,18 @@ pub fn tucked(theme: &str) -> App {
 }
 
 /// Believable dictation, newest first, ages in seconds.
-const HISTORY: [(u64, &str); 22] = [
+const HISTORY: [(u64, &str); 24] = [
     (240, "Reply to Jonas: thanks for the review, I folded in the naming changes and left the retry logic as it was, since the timeout already covers it."),
     (1_500, "Note for tomorrow: check why the build cache misses on the release branch, it might be the timestamp in the version string."),
     (5_400, "Grocery list: oat milk, two lemons, basil, the good sourdough, coffee beans, and something for dinner on Friday."),
+    (7_200, "Release checklist: bump the version, tag it, write the notes in plain words, and post the link before anyone asks."),
     (9_800, "The meeting with the design team moved to Thursday at three. Bring the onboarding screenshots and the numbers from the last test."),
     (18_000, "Dear Ms. Alvarez, thank you for the quick turnaround on the contract. I have signed the second page and attached it to this email."),
     (30_000, "Idea: the transcript view could show where the speaker paused, maybe as a faint gap between sentences."),
     (52_000, "Remind me to call the dentist before Wednesday and to move the standup if the release slips again."),
     (80_000, "In the paper's second section the authors compare three decoding strategies; beam search wins on long audio but costs twice the memory."),
     (100_000, "Commit message: history search, shared index in core, case and accent blind, any word order, phrases, small typos."),
+    (115_000, "Ask Mira whether the release can wait a day, the installer still wants a signed build and I would rather not rush it."),
     (130_000, "Podcast notes: the guest argued that keyboards are not going anywhere, voice is for drafts and keyboards are for editing."),
     (170_000, "Tell Mira the slides look great, but slide nine needs a source for the chart, and the font on the title slide is too thin."),
     (220_000, "Weekend plan: hike up to the lake on Saturday if the weather holds, otherwise the museum and that ramen place."),
@@ -471,8 +483,8 @@ pub fn history_entries() -> Vec<history::Entry> {
                 "mlx-community/parakeet-tdt-0.6b-v3".into()
             },
             audio: match i {
-                7 => Some("/Users/demo/Papers/decoding-talk.m4a".into()),
-                9 => Some("/Users/demo/Podcasts/episode-212.mp3".into()),
+                8 => Some("/Users/demo/Papers/decoding-talk.m4a".into()),
+                11 => Some("/Users/demo/Podcasts/episode-212.mp3".into()),
                 _ => None,
             },
         })

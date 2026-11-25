@@ -2,11 +2,15 @@
 //!
 //!     cargo run -p wrat --example shots -- <out dir> [--size 110x32] [--no-png]
 //!         [--only record,theme-]   (screens whose names start with these)
+//!         [--frames THEME:VIEW:N]  (also N frames of a take, 30 a second)
 //!
 //! Writes `<screen>.svg` (bare cells) and `<screen>.framed.svg` (in a window
 //! frame), plus a 2x PNG of each through `rsvg-convert` when it is installed.
 //! Every screen is drawn in the default theme, the record screen in every
-//! theme (the nine palettes, custom colours and "follow the app" included).
+//! theme (the nine palettes, custom colours and "follow the app" included),
+//! every view in a theme of its own, and a few screens in other themes for a
+//! tour. `--frames` writes `frames/NNNN.framed.svg` (and PNGs) of the record
+//! screen as a take goes on, for an animation.
 //! Nothing reads the real settings, history or devices: HOME points at a
 //! throwaway folder for the whole run.
 #![allow(dead_code, unused_imports)]
@@ -40,6 +44,7 @@ fn main() {
     let (mut w, mut h) = (110u16, 32u16);
     let mut png = true;
     let mut only: Vec<String> = Vec::new();
+    let mut frames: Option<(String, String, usize)> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -50,6 +55,17 @@ fn main() {
                 h = b.parse().expect("height");
             }
             "--no-png" => png = false,
+            "--frames" => {
+                let spec = args.next().unwrap_or_default();
+                let mut it = spec.splitn(3, ':');
+                let (t, v, n) = (it.next(), it.next(), it.next());
+                frames = Some((
+                    t.expect("--frames THEME:VIEW:N").to_string(),
+                    v.expect("--frames THEME:VIEW:N").to_string(),
+                    n.and_then(|n| n.parse().ok())
+                        .expect("--frames THEME:VIEW:N"),
+                ));
+            }
             "--only" => only.extend(
                 args.next()
                     .unwrap_or_default()
@@ -159,18 +175,43 @@ fn main() {
             Box::new(move || demo::recording_custom(name, VizMode::Waterfall)),
         ));
     }
-    // Two more views per theme family, for collages.
+    // Every view, each in a theme of its own, for collages.
     for (name, view) in [
-        ("synthwave", VizMode::Bars),
+        ("spectrum", VizMode::Waterfall),
         ("aurora", VizMode::Ridge),
-        ("ember", VizMode::Flame),
-        ("ice", VizMode::Scope),
+        ("synthwave", VizMode::Bars),
         ("magma", VizMode::Rings),
         ("moss", VizMode::Duo),
+        ("rose", VizMode::Lissa),
+        ("citrus", VizMode::Matrix),
+        ("ice", VizMode::Swarm),
+        ("ember", VizMode::Flame),
+        ("custom", VizMode::Plasma),
+        ("app", VizMode::Warp),
+        ("ice", VizMode::Scope),
     ] {
         shots.push((
             format!("view-{}-{name}", view.name()),
-            Box::new(move || demo::recording(name, view)),
+            Box::new(move || talk(demo::recording_custom(name, view), w, h, 0, |_, _| {})),
+        ));
+    }
+    // The other screens in other colours, for the tour.
+    type Make = fn(&str) -> App;
+    let tour: [(&str, &str, Make); 9] = [
+        ("history", "synthwave", |t| demo::history(t, "relase")),
+        ("settings-models", "aurora", demo::settings_models),
+        ("clean-up-apps", "ember", demo::polish_apps),
+        ("clean-up", "citrus", demo::polish),
+        ("result", "magma", demo::result),
+        ("look", "spectrum", demo::look),
+        ("help", "rose", demo::help),
+        ("record-both", "synthwave", demo::recording_both),
+        ("record-marked", "spectrum", demo::recording_marked),
+    ];
+    for (screen, theme, make) in tour {
+        shots.push((
+            format!("tour-{screen}-{theme}"),
+            Box::new(move || make(theme)),
         ));
     }
     for (name, make) in shots {
@@ -179,27 +220,89 @@ fn main() {
         }
         let mut app = make();
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        term.draw(|f| ui::draw(f, &mut app)).unwrap();
-        let buf = term.backend().buffer().clone();
-        let theme = app.theme();
-        let (bg, fg) = colours(&theme);
-        for framed in [false, true] {
-            let opts = svg::Opts {
-                frame: framed,
-                title: "wrat",
-                bg,
-                fg,
-                ansi: svg::ANSI_DARK,
-            };
-            let file = out.join(format!("{name}{}.svg", if framed { ".framed" } else { "" }));
-            std::fs::write(&file, svg::render(&buf, &opts)).unwrap();
-            if png {
-                to_png(&file);
-            }
+        // A second of drawing first: the views that build up as they are
+        // drawn (flame, swarm, the done animation) get going.
+        for _ in 0..30 {
+            term.draw(|f| ui::draw(f, &mut app)).unwrap();
         }
+        save(&out, &name, &term, &app, &[false, true], png);
         println!("{name}");
     }
+    if let Some((theme, view, n)) = frames {
+        let view = VizMode::ALL
+            .into_iter()
+            .find(|v| v.name() == view)
+            .expect("a view name, like waterfall");
+        let dir = out.join("frames");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut i = 0usize;
+        talk(
+            demo::recording_custom(&theme, view),
+            w,
+            h,
+            n,
+            |term, app| {
+                save(&dir, &format!("{i:04}"), term, app, &[true], png);
+                i += 1;
+            },
+        );
+        println!("frames: {n} in {}", dir.display());
+    }
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// The demo take, spoken into `app` tick by tick and drawn as it goes, as the
+/// app would: the views that build up while drawn (flame) come out right.
+/// Sixteen seconds unseen, then `frames` more, each passed to `each`.
+fn talk(
+    mut app: App,
+    w: u16,
+    h: u16,
+    frames: usize,
+    mut each: impl FnMut(&Terminal<TestBackend>, &App),
+) -> App {
+    let (warm, tick) = (16.0, demo::TICK_SECS);
+    let mut talker = demo::Talker::new(warm + frames as f32 * tick + 1.0);
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    let panes = if app.two_panes() { 2 } else { 1 };
+    let ticks = (warm / tick) as usize;
+    for k in 0..ticks + frames {
+        talker.tick(&mut app, panes);
+        app.rec_seconds = (k + 1) as f32 * tick;
+        term.draw(|f| ui::draw(f, &mut app)).unwrap();
+        if k >= ticks {
+            each(&term, &app);
+        }
+    }
+    app
+}
+
+/// Write what `term` shows as `<name>.svg` and/or `<name>.framed.svg`, and a
+/// PNG of each when `png`.
+fn save(
+    out: &Path,
+    name: &str,
+    term: &Terminal<TestBackend>,
+    app: &App,
+    kinds: &[bool],
+    png: bool,
+) {
+    let buf = term.backend().buffer();
+    let (bg, fg) = colours(&app.theme());
+    for &framed in kinds {
+        let opts = svg::Opts {
+            frame: framed,
+            title: "wrat",
+            bg,
+            fg,
+            ansi: svg::ANSI_DARK,
+        };
+        let file = out.join(format!("{name}{}.svg", if framed { ".framed" } else { "" }));
+        std::fs::write(&file, svg::render(buf, &opts)).unwrap();
+        if png {
+            to_png(&file);
+        }
+    }
 }
 
 /// The window colours a theme stands on; the terminal theme gets the dark
