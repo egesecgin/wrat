@@ -67,6 +67,8 @@ pub struct Config {
     pub keep_days: u32,
     /// The native app's own look, see `Desk`.
     pub desk: Desk,
+    /// The native app's first-run setup was finished or skipped.
+    pub setup_done: bool,
     /// What this config looked like when it was last read or written. `save`
     /// writes only what differs from it, see there.
     #[serde(skip)]
