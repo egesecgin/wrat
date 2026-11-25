@@ -36,6 +36,9 @@ pub struct Config {
     pub polish: Polish,
     /// Paste the transcript straight into the app you were in.
     pub auto_paste: bool,
+    /// After an auto-paste, put back what was on the clipboard before, so
+    /// the transcript does not replace it. Off: the transcript stays there.
+    pub keep_clipboard: bool,
     /// Color palette name (see ui::theme::PALETTES).
     pub theme: String,
     /// Global hotkey combo for the daemon, canonical form e.g. "ctrl+alt+space".
