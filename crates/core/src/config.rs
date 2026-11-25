@@ -95,7 +95,8 @@ pub struct Config {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Desk {
-    /// Where the capsule sits: "top" or "bottom" edge of the screen.
+    /// Where the capsule sits: "top" or "bottom" edge of the screen, or
+    /// "middle", the centre of it.
     pub edge: String,
     /// "left", "center" or "right" along that edge.
     pub align: String,
@@ -130,6 +131,45 @@ pub struct Desk {
     /// The menu-bar icon in the palette's colours instead of the plain
     /// black-and-white one macOS tints.
     pub tray_color: bool,
+    /// The capsule (or display) goes where it was dragged and is the size
+    /// it was dragged to, see `spots`, instead of where `edge` and `align`
+    /// put it.
+    pub custom: bool,
+    /// Where it was dragged, one for each arrangement of displays and each
+    /// shape: on a laptop alone it can sit somewhere else than with the
+    /// monitor plugged in. An arrangement with none uses `edge` and `align`.
+    pub spots: Vec<Spot>,
+}
+
+/// Where the capsule or the display was dragged to, and its size, in points
+/// in the desktop's space (from the top-left of the main display).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spot {
+    /// The arrangement of displays it was dragged on, as the app writes it.
+    pub screens: String,
+    /// "pill" or "stage", as `Desk::mode`.
+    pub mode: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Desk {
+    /// Where it was dragged on this arrangement, in this shape.
+    pub fn spot(&self, screens: &str, mode: &str) -> Option<&Spot> {
+        self.spots.iter().find(|s| s.screens == screens && s.mode == mode)
+    }
+
+    /// Remember where it was dragged, in place of the one before for that
+    /// arrangement and shape; the oldest go past a dozen.
+    pub fn set_spot(&mut self, spot: Spot) {
+        self.spots.retain(|s| !(s.screens == spot.screens && s.mode == spot.mode));
+        self.spots.push(spot);
+        let over = self.spots.len().saturating_sub(12);
+        self.spots.drain(..over);
+    }
 }
 
 impl Default for Desk {
@@ -149,6 +189,8 @@ impl Default for Desk {
             private: false,
             colors: Vec::new(),
             tray_color: false,
+            custom: false,
+            spots: Vec::new(),
         }
     }
 }
@@ -936,6 +978,39 @@ mod tests {
         let newer = Config::load_from(&path);
         assert!(newer.load_error().is_none());
         assert_eq!(newer.polish.clean, CleanMode::Always);
+    }
+
+    /// Where the capsule was dragged: one spot per arrangement of displays
+    /// and shape, the newest kept, a dozen at most; it survives a save and
+    /// another writer, and a file from before has none.
+    #[test]
+    fn a_dragged_spot_is_kept_per_arrangement() {
+        let path = scratch("spots");
+        std::fs::write(&path, r#"{"desk": {"edge": "bottom"}}"#).unwrap();
+        let mut app = Config::load_from(&path);
+        assert!(!app.desk.custom && app.desk.spots.is_empty());
+        let mut tui = Config::load_from(&path);
+        let at = |screens: &str, mode: &str, x: f32| Spot { screens: screens.into(), mode: mode.into(), x, y: 500.0, w: 300.0, h: 48.0 };
+        app.desk.custom = true;
+        app.desk.set_spot(at("0,0,1512,982", "pill", 300.0));
+        app.desk.set_spot(at("0,0,1512,982", "pill", 310.0));
+        app.desk.set_spot(at("0,0,1512,982;1512,0,1920,1080", "pill", 2000.0));
+        app.save_to(&path);
+        tui.viz = "rings".into();
+        tui.save_to(&path);
+        let back = Config::load_from(&path);
+        assert!(back.desk.custom);
+        assert_eq!(back.desk.edge, "bottom");
+        assert_eq!(back.desk.spots.len(), 2, "one per arrangement and shape");
+        assert_eq!(back.desk.spot("0,0,1512,982", "pill").map(|s| s.x), Some(310.0));
+        assert_eq!(back.desk.spot("0,0,1512,982;1512,0,1920,1080", "pill").map(|s| s.x), Some(2000.0));
+        assert!(back.desk.spot("0,0,1512,982", "stage").is_none());
+        let mut many = Desk::default();
+        for i in 0..20 {
+            many.set_spot(at(&format!("{i}"), "pill", i as f32));
+        }
+        assert_eq!(many.spots.len(), 12);
+        assert!(many.spot("19", "pill").is_some() && many.spot("7", "pill").is_none());
     }
 
     #[test]
