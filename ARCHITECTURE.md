@@ -48,40 +48,63 @@ raw text ──► fillers, dictionary, snippets, AI rewrite ──► clipboard
 | file | what it does |
 |---|---|
 | `main.rs` | argument parsing (hand-rolled, no clap), terminal setup, subcommands |
-| `app.rs`, `app/` | all state and input handling; the only place that mutates anything |
-| `ui/` | rendering only, takes `&App`, mutates nothing |
+| `history_cmd.rs` | `wrat history [QUERY]`: the history search, from the shell |
+| `update_cmd.rs` | `wrat update`, and the one-line "newer version" notice on the way out |
+| `app.rs` | all state and input handling; the only place that mutates anything |
+| `app/look.rs` | the look screen: what the record screen shows, previewed live |
+| `app/polish_ui.rs` | the clean-up screen and its three list editors |
+| `app/demo.rs` | invented windows and a synthetic talker, for tests and screenshots |
+| `ui/mod.rs` | rendering only, reads `App`, lays out every screen |
+| `ui/viz.rs` | the twelve views, drawn into cells or a braille canvas |
+| `ui/spectrogram.rs` | the waterfall: two pixels per cell through half blocks |
+| `ui/theme.rs` | the fourteen themes, from the shared palettes and the terminal's own colours |
+| `ui/look.rs`, `ui/onboard.rs` | the look, clean-up and setup screens |
+| `ui/pixel.rs` | the 3x5 pixel font of the big clock |
+| `examples/shots/` | draws every screen from `app/demo.rs` into SVG and PNG (`scripts/shots.sh`) |
 
 `crates/core`:
 
 | file | what it does |
 |---|---|
 | `take.rs` | one finished take: archive, transcribe, clean up. Both apps run exactly this |
-| `hotkeys.rs` | listening for the global hotkeys, in the daemon or inside the app |
-| `palette.rs` | the colour palettes, as plain RGB |
 | `audio.rs` | capture, tracks, streaming resampler, choosing where system audio comes from |
 | `systap.rs` | macOS: the global audio tap and the helper app that runs it |
-| `scene.rs` | everything one signal needs to be drawn: spectrum, particles, phases |
-| `polish.rs` | transcript clean-up: fillers, dictionary, snippets, AI rewrite |
-| `paste.rs` | putting text back into the app you came from |
 | `dsp.rs` | FFT, spectrogram columns, log-frequency bands, oscilloscope trigger |
+| `scene.rs` | everything one signal needs to be drawn: spectrum, particles, phases |
+| `noise.rs` | deterministic noise and seeds for the scene physics |
+| `palette.rs` | the colour palettes, as plain RGB, shared by both apps |
 | `engine/` | transcription backends, keyed by id string |
+| `engine/library.rs` | every downloadable model: pinned URL, size, sha256; downloads with progress and cancel |
+| `engine/whisper_cpp.rs` | whisper.cpp, linked in (the default `whisper` feature), model kept warm between takes |
+| `engine/parakeet.rs`, `engine/mlx.rs` | Parakeet and MLX Whisper on Apple Silicon, through their CLIs |
+| `engine/whistle.rs` | Whistle, a tiny fetched runner and model |
 | `engine/cloud.rs` | one multipart client covering six providers |
-| `media.rs` | file input, format conversion, m4a archiving |
+| `polish.rs` | clean-up: fillers, dictionary, replacements, snippets, styles, AI rewrite |
+| `paste.rs` | putting text back into the app you came from |
 | `history.rs` | append-only JSONL transcript log |
-| `config.rs` | settings on disk |
+| `search.rs` | the in-memory history index: any word order, accents, prefixes, one typo |
+| `config.rs` | settings on disk, merged on save (see below) |
+| `private.rs` | owner-only files and folders: settings, history, recordings |
+| `access.rs` | macOS permissions: what is granted, and asking properly |
 | `clipboard.rs` | copy, with the Linux daemonizing-helper preference |
-| `onboard.rs` | first-run wizard logic, hotkey targets, terminal launch script |
-| `daemon.rs` | the global-hotkey listener process, key-state polling per platform |
+| `hotkeys.rs` | the global hotkeys, hold-to-talk and the hands-free latch |
+| `daemon.rs` | the hotkey listener process, and the signal files it talks through |
 | `service.rs` | install the daemon as a login service per platform |
-| `macapp.rs` | generate the macOS `.app` bundle |
+| `onboard.rs` | first-run setup logic, hotkey targets, terminal launch script |
+| `update.rs` | the daily update check and a checked, atomic replace |
+| `child.rs` | fire-and-forget child processes that never leave zombies |
+| `media.rs` | file input, format conversion, m4a archiving |
+| `macapp.rs` | `wrat app install` on macOS: the launcher bundle and its icon |
 | `desktop_entry.rs` | the same for Linux (`.desktop`) and Windows (Start menu) |
-| `icon.rs` | the app icon, drawn from geometry per size, and a tiny PNG writer |
-| `branding.rs` | the interlocked pixel logo grid for the TUI |
+| `icon.rs` | the four-bar icon, drawn from geometry per size, and a tiny PNG writer |
 
 `app.rs` is the big one. It's a state machine over `Screen` (record,
 transcribing, result, tucked, settings, history, onboarding, look, clean-up).
 The look and clean-up screens already live in `app/`; if it keeps growing,
 splitting settings and history out the same way is the obvious next cut.
+
+The brand artwork (`assets/brand/`) is the source for the README; `icon.rs`
+draws the same shapes in code so the binary needs no image files.
 
 ## Dependencies, and why each one is here
 
@@ -100,14 +123,17 @@ Kept deliberately small, the whole binary is about 3 MB.
 | `arboard` | clipboard | with a shell fallback on Linux, see `clipboard.rs` |
 | `dirs` | per-platform paths | so config lands where each OS expects |
 | `global-hotkey` | OS-wide key registration | wraps Carbon/RegisterHotKey/XGrabKey |
+| `whisper-rs` | whisper.cpp, linked in | a fresh install transcribes with nothing else installed |
+| `sha2` | checking downloads | models and updates are verified before use |
 
 Deliberately **not** used: tokio (nothing here needs async), clap (40 lines of
 matching is enough), any image crate (the app icon is rasterized by hand and
-handed to macOS's own `sips`), any GUI toolkit.
+handed to macOS's own `iconutil`), any GUI toolkit.
 
 External tools, looked up at runtime and never required to build:
-`ffmpeg`/`afconvert` for format conversion, `mlx_whisper` or `whisper-cli` for
-local transcription, `sips`/`iconutil` for the macOS icon.
+`ffmpeg`/`afconvert` for format conversion, `parakeet-mlx` or `mlx_whisper` for
+the MLX engines (`whisper-cli` only in a build without the `whisper` feature),
+`iconutil` for the macOS icon.
 
 ## More than one wrat at a time
 
@@ -125,6 +151,18 @@ Three rules keep them from stepping on each other.
 - **Only one thing listens for the hotkeys.** While the daemon runs, the app
   registers nothing; the daemon hands it each press (`daemon::take_app_signals`).
   Without a daemon the app listens for itself.
+
+The daemon talks through two files in the data folder, one line per event,
+always appended (a hold's release can land a tick after its press):
+
+```
+signal       → the terminal window holding instance.pid:  toggle [desktop|both] | stop
+app-signal   → the native app holding its own pidfile:    press [desktop|both|command|search|shortcuts] | release
+```
+
+When the native app is alive every press goes to it; otherwise a terminal
+window gets a toggle, or a new one is launched. A reader renames the file
+before reading it, so nothing appended meanwhile is lost.
 
 ## Platform notes worth knowing before you touch them
 
