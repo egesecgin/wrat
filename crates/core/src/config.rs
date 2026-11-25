@@ -188,6 +188,26 @@ pub struct Polish {
     pub dictionary: Vec<String>,
     /// Say this, get that: spoken phrases and the text each one becomes.
     pub replacements: Vec<Replacement>,
+    /// How the rewrite writes for particular apps, see `polish::app_rule`.
+    pub apps: Vec<AppStyle>,
+}
+
+/// How the rewrite writes for one app: dictating into Mail, Slack or a code
+/// editor each can have its own style, language and instructions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppStyle {
+    /// The app: its bundle id on a Mac.
+    pub app: String,
+    /// Its name, as shown.
+    pub name: String,
+    /// One of `polish::STYLES`; empty keeps the style chosen for everything.
+    pub style: String,
+    /// A language to translate into, "off" for none; empty keeps the setting
+    /// for everything.
+    pub translate: String,
+    /// Followed in this app, after the instructions for everything.
+    pub instructions: String,
 }
 
 /// One "say this, get that", see `polish::expand`.

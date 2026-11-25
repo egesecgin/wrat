@@ -74,6 +74,50 @@ fn parse_bundle_id(info: &str) -> Option<String> {
     plausible.then(|| id.to_string())
 }
 
+/// The apps with a window open right now, by name, with their bundle ids:
+/// what a rule per app can be made for. `lsappinfo` needs no permission.
+pub fn running_apps() -> Vec<(String, String)> {
+    #[cfg(target_os = "macos")]
+    {
+        stdout_of("lsappinfo", &["list"]).map(|list| parse_app_list(&list)).unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
+/// (name, bundle id) of each foreground app in `lsappinfo list`, sorted by
+/// name, each once.
+#[cfg(any(target_os = "macos", test))]
+fn parse_app_list(list: &str) -> Vec<(String, String)> {
+    let mut apps: Vec<(String, String)> = Vec::new();
+    let (mut name, mut bundle): (Option<String>, Option<String>) = (None, None);
+    for line in list.lines() {
+        let t = line.trim_start();
+        // A record starts with ` 12) "Name" ASN:…`.
+        if let Some((n, rest)) = t.split_once(") \"") {
+            if n.chars().all(|c| c.is_ascii_digit()) {
+                name = rest.split('"').next().map(str::to_string);
+                bundle = None;
+                continue;
+            }
+        }
+        if t.starts_with("bundleID=") {
+            bundle = parse_bundle_id(t);
+        }
+        if t.contains("type=\"Foreground\"") {
+            if let (Some(n), Some(b)) = (name.take(), bundle.take()) {
+                if !apps.iter().any(|(_, have)| *have == b) {
+                    apps.push((n, b));
+                }
+            }
+        }
+    }
+    apps.sort_by_key(|(n, _)| n.to_lowercase());
+    apps
+}
+
 /// The app the current take was started from, unless that's wrat's own terminal
 /// (dictating into wrat itself isn't a thing).
 pub fn front_app() -> Option<String> {
@@ -275,7 +319,16 @@ pub fn paste_here() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_bundle_id;
+    use super::{parse_app_list, parse_bundle_id};
+
+    #[test]
+    fn running_apps_are_the_foreground_ones() {
+        let list = " 1) \"loginwindow\" ASN:0x0-0x2002: \n    bundleID=\"com.apple.loginwindow\"\n    pid = 420 type=\"UIElement\" flavor=3\n \
+                    2) \"Slack\" ASN:0x0-0x9: \n    bundleID=\"com.tinyspeck.slackmacgap\"\n    pid = 7 type=\"Foreground\" flavor=3\n \
+                    3) \"helper\" ASN:0x0-0xa: \n    bundleID=[ NULL ] \n    pid = 8 type=\"Foreground\"\n \
+                    4) \"Mail\" ASN:0x0-0xb: \n    bundleID=\"com.apple.mail\"\n    pid = 9 !signalled type=\"Foreground\" flavor=3\n";
+        assert_eq!(parse_app_list(list), vec![("Mail".to_string(), "com.apple.mail".to_string()), ("Slack".to_string(), "com.tinyspeck.slackmacgap".to_string())]);
+    }
 
     #[test]
     fn bundle_ids_come_out_clean() {

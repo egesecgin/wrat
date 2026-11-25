@@ -13,7 +13,7 @@
 //! A failing rewrite never costs you the transcript: `run` falls back to the
 //! text it had, and reports why.
 
-use crate::config::{Config, Replacement};
+use crate::config::{AppStyle, Config, Replacement};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -207,27 +207,68 @@ pub struct Setup {
 }
 
 impl Setup {
-    /// `app` is the bundle id of the app you dictated into, which can pick the
-    /// style through app-styles.txt.
+    /// `app` is the bundle id of the app you dictated into: its rule, if it
+    /// has one, picks the style, the language and more instructions.
     pub fn from_cfg(cfg: &Config, app: Option<&str>) -> Setup {
         let p = &cfg.polish;
-        let style = app
-            .and_then(app_style)
-            .unwrap_or_else(|| if p.style.is_empty() { "clean".into() } else { p.style.clone() });
+        let rule = app_rule(cfg, app);
         Setup {
             fillers: p.fillers,
             language: cfg.language.clone(),
             backend: p.backend.clone(),
             model: model_for(cfg, &p.backend),
-            style,
-            instructions: p.instructions.clone(),
-            translate: p.translate.clone(),
+            style: style_for(cfg, app).to_string(),
+            instructions: match rule.map(|r| r.instructions.trim()).filter(|i| !i.is_empty()) {
+                Some(more) if !p.instructions.trim().is_empty() => format!("{}\n{more}", p.instructions.trim()),
+                Some(more) => more.to_string(),
+                None => p.instructions.clone(),
+            },
+            translate: match rule.map(|r| r.translate.as_str()) {
+                Some("off") => String::new(),
+                Some(lang) if !lang.is_empty() => lang.to_string(),
+                _ => p.translate.clone(),
+            },
             base_url: p.base_url.clone(),
             api_key: cfg.api_key_for(&p.backend),
             words: dictionary(cfg),
             replacements: cfg.polish.replacements.iter().filter(|r| !words_in(&r.say).is_empty()).map(|r| (r.say.clone(), r.text.clone())).collect(),
         }
     }
+}
+
+/// The rule for the app you are dictating into, if there is one.
+pub fn app_rule<'a>(cfg: &'a Config, app: Option<&str>) -> Option<&'a AppStyle> {
+    let app = app?;
+    cfg.polish.apps.iter().find(|r| !r.app.is_empty() && r.app.eq_ignore_ascii_case(app))
+}
+
+/// The style a take into `app` is written in: its rule's, else the one for
+/// everything, else clean.
+pub fn style_for<'a>(cfg: &'a Config, app: Option<&str>) -> &'a str {
+    let page = cfg.polish.style.as_str();
+    match app_rule(cfg, app).map(|r| r.style.as_str()) {
+        Some(style) if style_label(style).is_some() => style,
+        _ if style_label(page).is_some() => page,
+        _ => "clean",
+    }
+}
+
+/// What the capsule says a take into `app` will be written as: the style's
+/// name while a rewrite is on, nothing while it is off.
+pub fn style_shown(cfg: &Config, app: Option<&str>) -> Option<&'static str> {
+    if cfg.polish.backend.is_empty() {
+        return None;
+    }
+    style_label(style_for(cfg, app)).map(|l| l.name)
+}
+
+/// Give an app a rule of its own, keeping the one it has. True if it was new.
+pub fn add_app_rule(list: &mut Vec<AppStyle>, app: &str, name: &str) -> bool {
+    if app.trim().is_empty() || list.iter().any(|r| r.app.eq_ignore_ascii_case(app)) {
+        return false;
+    }
+    list.push(AppStyle { app: app.trim().to_string(), name: name.trim().to_string(), ..AppStyle::default() });
+    true
 }
 
 /// The dictionary in use: the settings' list, each word once.
@@ -417,13 +458,6 @@ pub fn app_styles_path() -> PathBuf {
     )
 }
 
-fn app_style(app: &str) -> Option<String> {
-    lines_of(app_styles_path()).into_iter().find_map(|l| {
-        let (id, style) = l.split_once('=')?;
-        (id.trim() == app).then(|| style.trim().to_string())
-    })
-}
-
 fn lines_of(path: PathBuf) -> Vec<String> {
     std::fs::read_to_string(path)
         .unwrap_or_default()
@@ -433,7 +467,8 @@ fn lines_of(path: PathBuf) -> Vec<String> {
         .collect()
 }
 
-/// Before they were settings, the dictionary and the snippets were these
+/// Before they were settings, the dictionary, the snippets and the styles
+/// per app were these
 /// text files (and the terminal app's "open file" still makes them). Whatever
 /// they hold moves into `cfg`; the files that held something are returned,
 /// for the caller to set aside once the settings are saved. Creates nothing.
@@ -462,6 +497,21 @@ fn adopt_old_files_in(cfg: &mut Config, dir: &std::path::Path) -> Vec<PathBuf> {
     if lines_of(snippets.clone()).iter().any(|l| l.contains("=>")) {
         import_replacements(&mut cfg.polish.replacements, &text);
         adopted.push(snippets);
+    }
+    let apps = dir.join("app-styles.txt");
+    let rules: Vec<(String, String)> = lines_of(apps.clone())
+        .iter()
+        .filter_map(|l| l.split_once('=').map(|(app, style)| (app.trim().to_string(), style.trim().to_string())))
+        .collect();
+    if !rules.is_empty() {
+        for (app, style) in rules {
+            if add_app_rule(&mut cfg.polish.apps, &app, &app) {
+                if let Some(rule) = cfg.polish.apps.last_mut() {
+                    rule.style = style;
+                }
+            }
+        }
+        adopted.push(apps);
     }
     adopted
 }
@@ -1147,15 +1197,61 @@ mod tests {
         assert!(adopt_old_files_in(&mut cfg, &dir).is_empty());
         std::fs::write(dir.join("dictionary.txt"), "# words\nSupabase\nrat tui -> ratatui\n").unwrap();
         std::fs::write(dir.join("snippets.txt"), "sign off => Thanks,\\nEge\n").unwrap();
+        std::fs::write(dir.join("app-styles.txt"), "# Style per app\ncom.apple.mail = email\n").unwrap();
         cfg.polish.dictionary.push("supabase".into());
         let files = adopt_old_files_in(&mut cfg, &dir);
-        assert_eq!(files, vec![dir.join("dictionary.txt"), dir.join("snippets.txt")]);
+        assert_eq!(files, vec![dir.join("dictionary.txt"), dir.join("snippets.txt"), dir.join("app-styles.txt")]);
+        assert_eq!((cfg.polish.apps[0].app.as_str(), cfg.polish.apps[0].style.as_str()), ("com.apple.mail", "email"));
         assert_eq!(cfg.polish.dictionary, ["supabase"], "already there, case aside");
         assert_eq!(
             cfg.polish.replacements,
             vec![Replacement { say: "rat tui".into(), text: "ratatui".into() }, Replacement { say: "sign off".into(), text: "Thanks,\nEge".into() }]
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_app_can_have_its_own_style_language_and_instructions() {
+        let mut cfg = Config::default();
+        cfg.polish.style = "formal".into();
+        cfg.polish.instructions = "British spelling.".into();
+        cfg.polish.translate = "German".into();
+        assert!(add_app_rule(&mut cfg.polish.apps, "com.apple.mail", "Mail"));
+        assert!(!add_app_rule(&mut cfg.polish.apps, "COM.APPLE.MAIL", "Mail"), "one rule per app");
+        add_app_rule(&mut cfg.polish.apps, "com.tinyspeck.slackmacgap", "Slack");
+        add_app_rule(&mut cfg.polish.apps, "com.microsoft.VSCode", "Code");
+        cfg.polish.apps[0].style = "email".into();
+        cfg.polish.apps[1] = AppStyle { style: "casual".into(), translate: "off".into(), instructions: "No emoji.".into(), ..cfg.polish.apps[1].clone() };
+        cfg.polish.apps[2].translate = "English".into();
+        let mail = Setup::from_cfg(&cfg, Some("com.apple.mail"));
+        assert_eq!((mail.style.as_str(), mail.translate.as_str(), mail.instructions.as_str()), ("email", "German", "British spelling."));
+        let slack = Setup::from_cfg(&cfg, Some("com.tinyspeck.slackmacgap"));
+        assert_eq!((slack.style.as_str(), slack.translate.as_str(), slack.instructions.as_str()), ("casual", "", "British spelling.\nNo emoji."));
+        let code = Setup::from_cfg(&cfg, Some("com.microsoft.VSCode"));
+        assert_eq!((code.style.as_str(), code.translate.as_str()), ("formal", "English"), "no style of its own: the one for everything");
+        let other = Setup::from_cfg(&cfg, Some("com.apple.Notes"));
+        assert_eq!((other.style.as_str(), other.translate.as_str()), ("formal", "German"));
+        // The capsule names the style only while a rewrite is on.
+        assert_eq!(style_shown(&cfg, Some("com.apple.mail")), None);
+        cfg.polish.backend = "ollama".into();
+        assert_eq!(style_shown(&cfg, Some("com.apple.mail")), Some("Email"));
+        assert_eq!(style_shown(&cfg, None), Some("Formal"));
+    }
+
+    #[test]
+    fn the_style_for_the_app_reaches_the_rewrite() {
+        let (url, seen) = stand_in_server(echo);
+        let mut cfg = Config::default();
+        cfg.polish.backend = "custom".into();
+        cfg.polish.base_url = url;
+        add_app_rule(&mut cfg.polish.apps, "com.apple.mail", "Mail");
+        cfg.polish.apps[0].style = "email".into();
+        cfg.polish.apps[0].instructions = "Sign as Ege.".into();
+        run("see you tomorrow", &Setup::from_cfg(&cfg, Some("com.apple.mail")));
+        run("see you tomorrow", &Setup::from_cfg(&cfg, Some("com.apple.Notes")));
+        let sent = seen.lock().unwrap().clone();
+        assert!(sent[0].0.contains(style_text("email")) && sent[0].0.contains("Sign as Ege."), "{}", sent[0].0);
+        assert!(sent[1].0.contains(style_text("clean")) && !sent[1].0.contains("Sign as Ege."));
     }
 
     #[test]
