@@ -13,7 +13,7 @@
 //! A failing rewrite never costs you the transcript: `run` falls back to the
 //! text it had, and reports why.
 
-use crate::config::Config;
+use crate::config::{Config, Replacement};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -202,6 +202,8 @@ pub struct Setup {
     pub api_key: Option<String>,
     /// Your dictionary: names and terms to spell exactly.
     pub words: Vec<String>,
+    /// Say this, get that: (phrase, text), see `expand`.
+    pub replacements: Vec<(String, String)>,
 }
 
 impl Setup {
@@ -223,16 +225,16 @@ impl Setup {
             base_url: p.base_url.clone(),
             api_key: cfg.api_key_for(&p.backend),
             words: dictionary(cfg),
+            replacements: cfg.polish.replacements.iter().filter(|r| !words_in(&r.say).is_empty()).map(|r| (r.say.clone(), r.text.clone())).collect(),
         }
     }
 }
 
-/// The dictionary in use: the settings' list, then any plain words still in
-/// the old dictionary.txt, each once.
+/// The dictionary in use: the settings' list, each word once.
 pub fn dictionary(cfg: &Config) -> Vec<String> {
     let mut words = Vec::new();
-    for w in cfg.polish.dictionary.iter().cloned().chain(lines_of(dictionary_path()).into_iter().filter(|l| !l.contains("->"))) {
-        add_word(&mut words, &w);
+    for w in &cfg.polish.dictionary {
+        add_word(&mut words, w);
     }
     words
 }
@@ -262,6 +264,103 @@ pub fn import_words(list: &mut Vec<String>, text: &str) -> usize {
 /// A dictionary as plain text, one per line: what `import_words` reads.
 pub fn export_words(list: &[String]) -> String {
     list.iter().map(|w| format!("{w}\n")).collect()
+}
+
+/// A phrase as it is compared: its words, case and accents aside.
+fn phrase_key(say: &str) -> Vec<String> {
+    words_in(say).into_iter().map(|w| w.folded).collect()
+}
+
+/// Where this phrase is in the list, case, accents and punctuation aside.
+pub fn find_replacement(list: &[Replacement], say: &str) -> Option<usize> {
+    let key = phrase_key(say);
+    (!key.is_empty()).then(|| list.iter().position(|r| phrase_key(&r.say) == key)).flatten()
+}
+
+/// Add a "say this, get that", or give a phrase already there new text. True
+/// if it was new; false also when the phrase has no words at all.
+pub fn set_replacement(list: &mut Vec<Replacement>, say: &str, text: &str) -> bool {
+    let say = say.split_whitespace().collect::<Vec<_>>().join(" ");
+    let key = phrase_key(&say);
+    if key.is_empty() {
+        return false;
+    }
+    match find_replacement(list, &say) {
+        Some(i) => {
+            list[i].text = text.to_string();
+            false
+        }
+        None => {
+            list.push(Replacement { say, text: text.to_string() });
+            true
+        }
+    }
+}
+
+/// Read "say => text" lines ("->" works too, and "\n" is a new line inside
+/// the text), as `export_replacements` writes them. How many were new.
+pub fn import_replacements(list: &mut Vec<Replacement>, text: &str) -> usize {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_once("=>").or_else(|| l.split_once("->")))
+        .filter(|(say, text)| set_replacement(list, say.trim(), &text.trim().replace("\\n", "\n")))
+        .count()
+}
+
+/// Replacements as plain text: one "say => text" per line.
+pub fn export_replacements(list: &[Replacement]) -> String {
+    list.iter().map(|r| format!("{} => {}\n", r.say, r.text.replace('\n', "\\n"))).collect()
+}
+
+/// Where each phrase of `list` is said in `text`, whole words, with case,
+/// accents and the punctuation between words not mattering: (first word,
+/// words covered, which entry). Longer phrases win over shorter ones that
+/// start at the same word.
+fn find_said(words: &[Word], list: &[(String, String)]) -> Vec<(usize, usize, usize)> {
+    let mut phrases: Vec<(usize, Vec<String>)> = list.iter().enumerate().map(|(i, (say, _))| (i, phrase_key(say))).filter(|(_, k)| !k.is_empty()).collect();
+    phrases.sort_by_key(|(_, k)| std::cmp::Reverse(k.len()));
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let hit = phrases.iter().find(|(_, key)| words.len() - i >= key.len() && words[i..i + key.len()].iter().zip(key).all(|(w, k)| w.folded == *k));
+        match hit {
+            Some((which, key)) => {
+                found.push((i, key.len(), *which));
+                i += key.len();
+            }
+            None => i += 1,
+        }
+    }
+    found
+}
+
+/// `text` with every phrase of `list` put in place by `put(entry)`. When the
+/// phrase is all that was said, the punctuation the speech engine put around
+/// it goes too: "My email." is just the address.
+fn place(text: &str, list: &[(String, String)], mut put: impl FnMut(usize) -> String) -> String {
+    let words = words_in(text);
+    let found = find_said(&words, list);
+    if let [(0, n, which)] = found[..] {
+        if n == words.len() {
+            return put(which);
+        }
+    }
+    let (mut out, mut copied) = (String::with_capacity(text.len()), 0);
+    for (first, n, which) in found {
+        let (start, end) = (words[first].at.start, words[first + n - 1].at.end);
+        out.push_str(&text[copied..start]);
+        out.push_str(&put(which));
+        copied = end;
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// Say this, get that: every phrase of `list` said in `text` becomes its
+/// text, exactly as written.
+pub fn expand(text: &str, list: &[(String, String)]) -> String {
+    place(text, list, |which| list[which].1.clone())
 }
 
 pub fn model_for(cfg: &Config, backend: &str) -> String {
@@ -318,6 +417,13 @@ pub fn app_styles_path() -> PathBuf {
     )
 }
 
+fn app_style(app: &str) -> Option<String> {
+    lines_of(app_styles_path()).into_iter().find_map(|l| {
+        let (id, style) = l.split_once('=')?;
+        (id.trim() == app).then(|| style.trim().to_string())
+    })
+}
+
 fn lines_of(path: PathBuf) -> Vec<String> {
     std::fs::read_to_string(path)
         .unwrap_or_default()
@@ -327,12 +433,39 @@ fn lines_of(path: PathBuf) -> Vec<String> {
         .collect()
 }
 
-fn app_style(app: &str) -> Option<String> {
-    lines_of(app_styles_path()).into_iter().find_map(|l| {
-        let (id, style) = l.split_once('=')?;
-        (id.trim() == app).then(|| style.trim().to_string())
-    })
+/// Before they were settings, the dictionary and the snippets were these
+/// text files (and the terminal app's "open file" still makes them). Whatever
+/// they hold moves into `cfg`; the files that held something are returned,
+/// for the caller to set aside once the settings are saved. Creates nothing.
+pub fn adopt_old_files(cfg: &mut Config) -> Vec<PathBuf> {
+    match dirs::data_dir() {
+        Some(dir) => adopt_old_files_in(cfg, &dir.join("wrat")),
+        None => Vec::new(),
+    }
 }
+
+fn adopt_old_files_in(cfg: &mut Config, dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut adopted = Vec::new();
+    let dictionary = dir.join("dictionary.txt");
+    let lines = lines_of(dictionary.clone());
+    if !lines.is_empty() {
+        for line in lines {
+            match line.split_once("->") {
+                Some((heard, written)) => drop(set_replacement(&mut cfg.polish.replacements, heard.trim(), written.trim())),
+                None => drop(add_word(&mut cfg.polish.dictionary, &line)),
+            }
+        }
+        adopted.push(dictionary);
+    }
+    let snippets = dir.join("snippets.txt");
+    let text = std::fs::read_to_string(&snippets).unwrap_or_default();
+    if lines_of(snippets.clone()).iter().any(|l| l.contains("=>")) {
+        import_replacements(&mut cfg.polish.replacements, &text);
+        adopted.push(snippets);
+    }
+    adopted
+}
+
 
 /// The most of a dictionary a speech engine is told: whisper reads only the
 /// last couple of hundred tokens of its prompt, and the cloud engines cap it.
@@ -518,33 +651,6 @@ pub fn fix_spelling(text: &str, terms: &[String]) -> String {
 
 // ── local steps ─────────────────────────────────────────────────────────────
 
-/// Replace whole-word occurrences of `from`, ignoring case. ASCII lowering keeps
-/// byte offsets lined up with the original.
-fn replace_phrase(text: &str, from: &str, to: &str) -> String {
-    let (hay, needle) = (text.to_ascii_lowercase(), from.to_ascii_lowercase());
-    if needle.is_empty() {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut at = 0;
-    while let Some(i) = hay[at..].find(&needle) {
-        let start = at + i;
-        let end = start + needle.len();
-        let before = text[..start].chars().next_back();
-        let after = text[end..].chars().next();
-        let boundary = |c: Option<char>| c.map(|c| !c.is_alphanumeric()).unwrap_or(true);
-        out.push_str(&text[at..start]);
-        if boundary(before) && boundary(after) {
-            out.push_str(to);
-        } else {
-            out.push_str(&text[start..end]);
-        }
-        at = end;
-    }
-    out.push_str(&text[at..]);
-    out
-}
-
 /// Sounds that are never words. "um", "er" and "mm" used to be here too, and
 /// are in English, but German "Er kommt um drei" came out as "Kommt drei" and
 /// "5 mm wide" as "5 wide"; those three are only dropped when the language is
@@ -612,25 +718,6 @@ pub fn strip_fillers_in(text: &str, language: Option<&str>) -> String {
         }
     }
     out.concat().trim().to_string()
-}
-
-fn apply_dictionary(mut text: String) -> String {
-    for line in lines_of(dictionary_path()) {
-        if let Some((from, to)) = line.split_once("->") {
-            text = replace_phrase(&text, from.trim(), to.trim());
-        }
-    }
-    text
-}
-
-fn snippets() -> Vec<(String, String)> {
-    lines_of(snippets_path())
-        .into_iter()
-        .filter_map(|l| {
-            let (cue, body) = l.split_once("=>")?;
-            Some((cue.trim().to_string(), body.trim().replace("\\n", "\n")))
-        })
-        .collect()
 }
 
 // ── the AI rewrite ──────────────────────────────────────────────────────────
@@ -898,23 +985,23 @@ pub fn run(raw: &str, setup: &Setup) -> (String, Option<String>) {
     if setup.fillers {
         text = strip_fillers_in(&text, setup.language.as_deref());
     }
-    text = apply_dictionary(text);
 
-    // Snippets go through the rewrite as opaque tokens, so a model can't
+    // Replacements go through the rewrite as opaque tokens, so a model can't
     // "improve" your saved text or drop it.
-    let mut expansions: Vec<(String, String)> = Vec::new();
-    for (cue, body) in snippets() {
-        let token = format!("[[{}]]", expansions.len() + 1);
-        let next = replace_phrase(&text, &cue, &token);
-        if next != text {
-            text = next;
-            expansions.push((token, body));
+    let list = &setup.replacements;
+    let mut used: Vec<usize> = Vec::new();
+    text = place(&text, list, |which| {
+        if !used.contains(&which) {
+            used.push(which);
         }
-    }
+        token(which)
+    });
+    // Nothing but saved text: nothing for a model to do.
+    let only_saved = !used.is_empty() && !untokened(&text).chars().any(char::is_alphanumeric);
 
     let mut note = None;
-    let mut rewritten = false;
-    if !setup.backend.is_empty() {
+    let mut rewritten = only_saved;
+    if !setup.backend.is_empty() && !only_saved {
         let user = format!("<transcript>{text}</transcript>");
         match chat(setup, &system_prompt(setup), &user) {
             Ok(clean) => {
@@ -928,10 +1015,36 @@ pub fn run(raw: &str, setup: &Setup) -> (String, Option<String>) {
     if !rewritten {
         text = fix_spelling(&text, &setup.words);
     }
-    for (token, body) in expansions {
-        text = text.replace(&token, &body);
+    // And once more on what came back, in case the rewrite brought a phrase
+    // back in its own words.
+    text = expand(&text, list);
+    for which in used {
+        text = text.replace(&token(which), &list[which].1);
     }
     (text, note)
+}
+
+/// What stands in for a replacement's text while the rewrite runs.
+fn token(which: usize) -> String {
+    format!("[[{}]]", which + 1)
+}
+
+/// `text` without the tokens in it.
+fn untokened(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("[[") {
+        out.push_str(&rest[..i]);
+        match rest[i..].find("]]") {
+            Some(j) => rest = &rest[i + j + 2..],
+            None => {
+                rest = &rest[i..];
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Voice command on selected text: "make this shorter", "translate to German".
@@ -1002,12 +1115,63 @@ mod tests {
         assert_eq!(strip_fillers_in("um", Some("en")), "");
     }
 
+    fn said(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect()
+    }
+
     #[test]
-    fn phrases_replace_on_word_boundaries_only() {
-        assert_eq!(replace_phrase("Rat tui is nice", "rat tui", "ratatui"), "ratatui is nice");
-        assert_eq!(replace_phrase("pirate tuition", "rat", "X"), "pirate tuition");
-        assert_eq!(replace_phrase("a rat. A RAT", "rat", "cat"), "a cat. A cat");
-        assert_eq!(replace_phrase("ümlaut rat", "rat", "cat"), "ümlaut cat");
+    fn replacements_match_whole_phrases_whatever_the_case_and_punctuation() {
+        let list = said(&[("my email", "ege@example.com"), ("sign off", "Thanks,\nEge"), ("email", "E-MAIL"), ("rat tui", "ratatui")]);
+        let x = |t: &str| expand(t, &list);
+        assert_eq!(x("send it to my email, thanks"), "send it to ege@example.com, thanks");
+        assert_eq!(x("Send it to My Email."), "Send it to ege@example.com.");
+        // All that was said: just the text, without the engine's full stop.
+        assert_eq!(x("My email."), "ege@example.com");
+        assert_eq!(x("  Sign-off!  "), "Thanks,\nEge");
+        // The longer phrase wins; a shorter one still works on its own.
+        assert_eq!(x("an email to my email"), "an E-MAIL to ege@example.com");
+        // Whole words only.
+        assert_eq!(x("pirate tuition, emails"), "pirate tuition, emails");
+        assert_eq!(x("Rat, tui is nice"), "ratatui is nice");
+        assert_eq!(x("nothing here"), "nothing here");
+    }
+
+    #[test]
+    fn the_old_word_files_move_into_the_settings() {
+        let dir = std::env::temp_dir().join(format!("wrat-adopt-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Just the template: nothing to adopt, nothing touched.
+        std::fs::write(dir.join("snippets.txt"), "# Say the cue\n#   sign off => x\n").unwrap();
+        let mut cfg = Config::default();
+        assert!(adopt_old_files_in(&mut cfg, &dir).is_empty());
+        std::fs::write(dir.join("dictionary.txt"), "# words\nSupabase\nrat tui -> ratatui\n").unwrap();
+        std::fs::write(dir.join("snippets.txt"), "sign off => Thanks,\\nEge\n").unwrap();
+        cfg.polish.dictionary.push("supabase".into());
+        let files = adopt_old_files_in(&mut cfg, &dir);
+        assert_eq!(files, vec![dir.join("dictionary.txt"), dir.join("snippets.txt")]);
+        assert_eq!(cfg.polish.dictionary, ["supabase"], "already there, case aside");
+        assert_eq!(
+            cfg.polish.replacements,
+            vec![Replacement { say: "rat tui".into(), text: "ratatui".into() }, Replacement { say: "sign off".into(), text: "Thanks,\nEge".into() }]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replacements_import_and_export_as_plain_text() {
+        let mut list = Vec::new();
+        assert!(set_replacement(&mut list, "my  email", "a@b.c"));
+        assert!(!set_replacement(&mut list, "My Email", "x@y.z"), "the same phrase gets new text");
+        assert_eq!(list, vec![Replacement { say: "my email".into(), text: "x@y.z".into() }]);
+        assert!(!set_replacement(&mut list, " ,. ", "nothing to say"));
+        assert_eq!(import_replacements(&mut list, "# mine\nsign off => Thanks,\\nEge\nrat tui -> ratatui\nno arrow here\n"), 2);
+        let text = export_replacements(&list);
+        assert_eq!(text, "my email => x@y.z\nsign off => Thanks,\\nEge\nrat tui => ratatui\n");
+        let mut again = Vec::new();
+        import_replacements(&mut again, &text);
+        assert_eq!(again, list);
+        assert_eq!(again[1].text, "Thanks,\nEge");
     }
 
     fn list(words: &[&str]) -> Vec<String> {
@@ -1121,6 +1285,31 @@ mod tests {
         let (text, note) = run("we moved to supabass", &broken);
         assert_eq!(text, "we moved to Supabase");
         assert!(note.is_some());
+    }
+
+    /// Uppercases the transcript, keeping tokens: a rewrite that visibly ran.
+    fn shout(_: &str, user: &str) -> String {
+        echo("", user).to_uppercase()
+    }
+
+    #[test]
+    fn replacements_survive_the_rewrite_word_for_word() {
+        let (url, seen) = stand_in_server(shout);
+        let mut setup = custom_setup(&url);
+        setup.replacements = said(&[("my signature", "Best,\nEge Seçgin\nege@example.com"), ("my link", "https://cal.com/ege")]);
+        // The model sees a token, never the saved text, and can't change it.
+        let (text, note) = run("um here is my link and my signature", &Setup { fillers: true, ..setup.clone() });
+        assert_eq!(note, None);
+        assert_eq!(text, "HERE IS https://cal.com/ege AND Best,\nEge Seçgin\nege@example.com");
+        let (_, user) = seen.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(user, "<transcript>here is [[2]] and [[1]]</transcript>");
+        // Only the phrase: no model at all, and exactly the text.
+        let asked = seen.lock().unwrap().len();
+        assert_eq!(run("My signature.", &setup).0, "Best,\nEge Seçgin\nege@example.com");
+        assert_eq!(seen.lock().unwrap().len(), asked);
+        // Without a rewrite: expanded all the same.
+        setup.backend.clear();
+        assert_eq!(run("Here is my link.", &setup).0, "Here is https://cal.com/ege.");
     }
 
     #[test]

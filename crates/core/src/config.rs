@@ -166,7 +166,7 @@ impl Default for Look {
 }
 
 /// Clean-up applied to a dictated transcript before it reaches the clipboard.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Polish {
     /// Strip um/uh locally, no AI involved.
@@ -186,6 +186,18 @@ pub struct Polish {
     /// Names and terms to spell exactly: a hint to the speech engine and the
     /// rewrite, and a fix-up for near misses when nothing rewrites.
     pub dictionary: Vec<String>,
+    /// Say this, get that: spoken phrases and the text each one becomes.
+    pub replacements: Vec<Replacement>,
+}
+
+/// One "say this, get that", see `polish::expand`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Replacement {
+    /// What you say: a word or a phrase.
+    pub say: String,
+    /// What it becomes, exactly as written: one line or several.
+    pub text: String,
 }
 
 /// Recording sources, in settings order.
@@ -216,8 +228,33 @@ impl Config {
     /// and `save` will not write over it (see there).
     pub fn load() -> Config {
         match Self::path() {
-            Some(path) => Self::load_from(&path),
+            Some(path) => {
+                let mut cfg = Self::load_from(&path);
+                cfg.adopt_old_files(&path);
+                cfg
+            }
             None => Config::default(),
+        }
+    }
+
+    /// Word lists that were plain-text files before they were settings (see
+    /// `polish::adopt_old_files`) move in, and the files are set aside once
+    /// the settings on disk hold them.
+    fn adopt_old_files(&mut self, path: &Path) {
+        if self.load_error.is_some() {
+            return;
+        }
+        let files = crate::polish::adopt_old_files(self);
+        if files.is_empty() {
+            return;
+        }
+        self.save_to(path);
+        if let Read::Good(disk, _) = read(path) {
+            if disk.polish == self.polish {
+                for file in files {
+                    let _ = std::fs::rename(&file, file.with_extension("txt.imported"));
+                }
+            }
         }
     }
 
