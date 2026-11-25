@@ -53,6 +53,9 @@ pub struct Config {
     /// None = on, which is the default for config files written before it
     /// existed.
     pub push_to_talk: Option<bool>,
+    /// While holding a shortcut to talk, let go and tap it again at once to
+    /// keep recording hands-free (see `hotkeys::Latch`).
+    pub double_tap_lock: bool,
     /// Surprise mode: pick a random visualizer + theme on every launch.
     pub randomize: bool,
     /// Which "copied" animation to play: one of `viz::FinishFx` by name, or
