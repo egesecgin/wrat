@@ -143,7 +143,7 @@ impl TakeJob {
             }
             None => wav.clone(),
         };
-        let hint = crate::polish::vocabulary();
+        let hint = crate::polish::vocabulary(&setup.words);
         // `prepare` is a no-op when the engine already accepts this file, and
         // converts (e.g. m4a -> wav for whisper-cli) when it doesn't.
         let raw = match crate::media::prepare(&source, &engine_id) {
@@ -249,7 +249,7 @@ impl FileJob {
         let name = crate::media::file_name(&self.path);
         stage.store(STAGE_CONVERTING, Ordering::Relaxed);
         let prepared = crate::media::prepare_file(&self.path, &self.engine)?;
-        let hint = crate::polish::vocabulary();
+        let hint = crate::polish::vocabulary(&self.setup.words);
         let mut parts = Vec::new();
         stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
         for piece in &prepared.pieces {

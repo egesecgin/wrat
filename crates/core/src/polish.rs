@@ -200,6 +200,8 @@ pub struct Setup {
     pub translate: String,
     pub base_url: String,
     pub api_key: Option<String>,
+    /// Your dictionary: names and terms to spell exactly.
+    pub words: Vec<String>,
 }
 
 impl Setup {
@@ -220,8 +222,46 @@ impl Setup {
             translate: p.translate.clone(),
             base_url: p.base_url.clone(),
             api_key: cfg.api_key_for(&p.backend),
+            words: dictionary(cfg),
         }
     }
+}
+
+/// The dictionary in use: the settings' list, then any plain words still in
+/// the old dictionary.txt, each once.
+pub fn dictionary(cfg: &Config) -> Vec<String> {
+    let mut words = Vec::new();
+    for w in cfg.polish.dictionary.iter().cloned().chain(lines_of(dictionary_path()).into_iter().filter(|l| !l.contains("->"))) {
+        add_word(&mut words, &w);
+    }
+    words
+}
+
+/// Add one word or name to a dictionary, unless it is empty or already there
+/// (case and accents aside). True if it was added.
+pub fn add_word(list: &mut Vec<String>, word: &str) -> bool {
+    let word = word.split_whitespace().collect::<Vec<_>>().join(" ");
+    let key = crate::search::fold(&word);
+    if word.is_empty() || list.iter().any(|w| crate::search::fold(w) == key) {
+        return false;
+    }
+    list.push(word);
+    true
+}
+
+/// Add every line of a plain-text list (one word or name per line; empty
+/// lines and lines starting with # are skipped). How many were new.
+pub fn import_words(list: &mut Vec<String>, text: &str) -> usize {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|l| add_word(list, l))
+        .count()
+}
+
+/// A dictionary as plain text, one per line: what `import_words` reads.
+pub fn export_words(list: &[String]) -> String {
+    list.iter().map(|w| format!("{w}\n")).collect()
 }
 
 pub fn model_for(cfg: &Config, backend: &str) -> String {
@@ -294,13 +334,186 @@ fn app_style(app: &str) -> Option<String> {
     })
 }
 
+/// The most of a dictionary a speech engine is told: whisper reads only the
+/// last couple of hundred tokens of its prompt, and the cloud engines cap it.
+const HINT_CHARS: usize = 600;
+
 /// Words to hint to the speech model, joined the way whisper's prompt likes.
-pub fn vocabulary() -> Option<String> {
-    let words: Vec<String> = lines_of(dictionary_path())
-        .into_iter()
-        .filter(|l| !l.contains("->"))
+pub fn vocabulary(words: &[String]) -> Option<String> {
+    let mut hint = String::new();
+    for w in words {
+        if hint.len() + w.len() + 2 > HINT_CHARS {
+            break;
+        }
+        if !hint.is_empty() {
+            hint.push_str(", ");
+        }
+        hint.push_str(w);
+    }
+    (!hint.is_empty()).then_some(hint)
+}
+
+// ── spelling your words ─────────────────────────────────────────────────────
+
+/// A word of some text: where it is, and how it reads with case and accents
+/// gone.
+struct Word {
+    at: std::ops::Range<usize>,
+    folded: String,
+}
+
+/// The words of `text`: runs of letters and digits, an apostrophe inside one
+/// ("don't") and accents written as separate marks included.
+fn words_in(text: &str) -> Vec<Word> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        let mark = ('\u{300}'..='\u{36f}').contains(&c);
+        let apostrophe = matches!(c, '\'' | '\u{2019}') && start.is_some() && chars.get(k + 1).is_some_and(|(_, n)| n.is_alphanumeric());
+        if c.is_alphanumeric() || (mark && start.is_some()) || apostrophe {
+            start.get_or_insert(i);
+        } else if let Some(s) = start.take() {
+            out.push(Word { at: s..i, folded: fold_word(&text[s..i]) });
+        }
+    }
+    if let Some(s) = start {
+        out.push(Word { at: s..text.len(), folded: fold_word(&text[s..]) });
+    }
+    out
+}
+
+fn fold_word(word: &str) -> String {
+    crate::search::fold(word).chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// Edits between two words (a letter changed, added, dropped, or two
+/// neighbours swapped), counted up to `cap + 1`.
+fn edits(a: &[char], b: &[char], cap: usize) -> usize {
+    if a.len().abs_diff(b.len()) > cap {
+        return cap + 1;
+    }
+    let (n, m) = (a.len(), b.len());
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut v = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
+        }
+    }
+    d[n][m].min(cap + 1)
+}
+
+/// Is `heard` a near miss for `term` (both folded)? Short words must be
+/// exact; longer ones may be one letter off, long ones two, and the first
+/// letter is never wrong.
+fn near_miss(heard: &str, term: &str) -> bool {
+    if heard == term {
+        return true;
+    }
+    // "supabases" is the plural, not a slip.
+    if heard.starts_with(term) {
+        return false;
+    }
+    let (h, t): (Vec<char>, Vec<char>) = (heard.chars().collect(), term.chars().collect());
+    let slack = match t.len() {
+        0..=4 => return false,
+        5..=8 => 1,
+        _ => 2,
+    };
+    h.len() >= 4 && h.first() == t.first() && h.iter().any(|c| c.is_alphabetic()) && edits(&h, &t, slack) <= slack
+}
+
+/// How well `term` (its folded words) matches the text starting at `words`:
+/// (0 same words, 1 the same letters split or joined differently, 2 a near
+/// miss; how many words of the text it covers).
+fn match_term(words: &[Word], term: &[String]) -> Option<(u8, usize)> {
+    let n = term.len();
+    if words.len() >= n && words[..n].iter().zip(term).all(|(w, t)| w.folded == *t) {
+        return Some((0, n));
+    }
+    // "supa base" for Supabase, "egeseçgin" for Ege Seçgin.
+    let joined: String = term.concat();
+    let mut heard = String::new();
+    for (k, w) in words.iter().take(n + 2).enumerate() {
+        heard.push_str(&w.folded);
+        if heard.len() > joined.len() {
+            break;
+        }
+        if heard == joined && k + 1 != n {
+            return Some((1, k + 1));
+        }
+    }
+    if words.len() >= n && words[..n].iter().zip(term).all(|(w, t)| near_miss(&w.folded, t)) {
+        return Some((2, n));
+    }
+    None
+}
+
+/// `term` in place of `heard`: a term written all in lower case still starts
+/// a sentence with a capital.
+fn cased(term: &str, heard: &str) -> String {
+    let starts_upper = heard.chars().next().is_some_and(char::is_uppercase);
+    if starts_upper && !term.chars().any(char::is_uppercase) {
+        let mut c = term.chars();
+        return c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    }
+    term.to_string()
+}
+
+/// Spell the dictionary's words the way they are written there: the same
+/// words in another case or without their accents, written apart or
+/// together, or a letter or two off (long words only, never the first
+/// letter, and never when two entries are equally close). Whole words only.
+/// What a rewrite does with the dictionary, done without one.
+pub fn fix_spelling(text: &str, terms: &[String]) -> String {
+    let terms: Vec<(&str, Vec<String>)> = terms
+        .iter()
+        .map(|t| (t.as_str(), words_in(t).into_iter().map(|w| w.folded).collect::<Vec<_>>()))
+        .filter(|(_, parts)| !parts.is_empty())
         .collect();
-    (!words.is_empty()).then(|| words.join(", "))
+    if terms.is_empty() {
+        return text.to_string();
+    }
+    let words = words_in(text);
+    let (mut out, mut copied, mut i) = (String::with_capacity(text.len()), 0, 0);
+    while i < words.len() {
+        let mut best: Option<(u8, usize, &str)> = None;
+        let mut tied = false;
+        for (term, parts) in &terms {
+            let Some((quality, len)) = match_term(&words[i..], parts) else { continue };
+            match best {
+                Some((q, l, t)) if (q, std::cmp::Reverse(l)) == (quality, std::cmp::Reverse(len)) => tied |= t != *term,
+                Some((q, l, _)) if (q, std::cmp::Reverse(l)) < (quality, std::cmp::Reverse(len)) => {}
+                _ => {
+                    best = Some((quality, len, term));
+                    tied = false;
+                }
+            }
+        }
+        match best {
+            Some((quality, len, term)) if !(tied && quality == 2) => {
+                let span = words[i].at.start..words[i + len - 1].at.end;
+                out.push_str(&text[copied..span.start]);
+                out.push_str(&cased(term, &text[span.clone()]));
+                copied = span.end;
+                i += len;
+            }
+            _ => i += 1,
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 // ── local steps ─────────────────────────────────────────────────────────────
@@ -442,7 +655,7 @@ fn system_prompt(setup: &Setup) -> String {
     }
     p.push_str("Output only the cleaned text: no preamble, no quotes, no tags.\n");
     p.push_str(&format!("\nStyle: {}\n", style_text(&setup.style)));
-    if let Some(words) = vocabulary() {
+    if let Some(words) = vocabulary(&setup.words) {
         p.push_str(&format!("\nSpell these exactly when they occur: {words}\n"));
     }
     if !setup.instructions.trim().is_empty() {
@@ -700,12 +913,20 @@ pub fn run(raw: &str, setup: &Setup) -> (String, Option<String>) {
     }
 
     let mut note = None;
+    let mut rewritten = false;
     if !setup.backend.is_empty() {
         let user = format!("<transcript>{text}</transcript>");
         match chat(setup, &system_prompt(setup), &user) {
-            Ok(clean) => text = clean,
+            Ok(clean) => {
+                text = clean;
+                rewritten = true;
+            }
             Err(e) => note = Some(format!("clean-up skipped: {e}")),
         }
+    }
+    // Nothing rewrote it: the dictionary's spellings are put right here.
+    if !rewritten {
+        text = fix_spelling(&text, &setup.words);
     }
     for (token, body) in expansions {
         text = text.replace(&token, &body);
@@ -718,10 +939,15 @@ pub fn command(instruction: &str, selection: &str, setup: &Setup) -> Result<Stri
     if setup.backend.is_empty() {
         return Err("voice commands need an AI backend, pick one in clean-up settings".into());
     }
-    let system = "You edit text as instructed. The user gives an instruction and the text inside \
-                  <text> tags. Reply with only the resulting text: no preamble, no quotes, no tags.";
+    let mut system = String::from(
+        "You edit text as instructed. The user gives an instruction and the text inside \
+         <text> tags. Reply with only the resulting text: no preamble, no quotes, no tags.",
+    );
+    if let Some(words) = vocabulary(&setup.words) {
+        system.push_str(&format!("\nSpell these exactly when they occur: {words}"));
+    }
     let user = format!("Instruction: {instruction}\n<text>{selection}</text>");
-    chat(setup, system, &user).map(|t| {
+    chat(setup, &system, &user).map(|t| {
         let t = t.strip_prefix("<text>").unwrap_or(&t);
         t.strip_suffix("</text>").unwrap_or(t).trim().to_string()
     })
@@ -782,6 +1008,119 @@ mod tests {
         assert_eq!(replace_phrase("pirate tuition", "rat", "X"), "pirate tuition");
         assert_eq!(replace_phrase("a rat. A RAT", "rat", "cat"), "a cat. A cat");
         assert_eq!(replace_phrase("ümlaut rat", "rat", "cat"), "ümlaut cat");
+    }
+
+    fn list(words: &[&str]) -> Vec<String> {
+        words.iter().map(|w| w.to_string()).collect()
+    }
+
+    #[test]
+    fn dictionary_words_are_spelled_as_written() {
+        let words = list(&["Supabase", "Ege Seçgin", "ratatui", "Kubernetes", "PostgreSQL"]);
+        let fix = |t: &str| fix_spelling(t, &words);
+        // Case, accents, spacing.
+        assert_eq!(fix("we use supabase and POSTGRESQL."), "we use Supabase and PostgreSQL.");
+        assert_eq!(fix("ask ege secgin about it"), "ask Ege Seçgin about it");
+        assert_eq!(fix("supa base, rata tui"), "Supabase, ratatui");
+        assert_eq!(fix("Ratatui is a crate"), "Ratatui is a crate", "a sentence still starts with a capital");
+        // Near misses, on long words only.
+        assert_eq!(fix("deploy it on kubernetis today"), "deploy it on Kubernetes today");
+        assert_eq!(fix("supabass works"), "Supabase works");
+        // Whole words only, and nothing that merely looks alike.
+        assert_eq!(fix("supabases and the base"), "supabases and the base");
+        assert_eq!(fix("upabase"), "upabase", "the first letter is never the mistake");
+        assert_eq!(fix("the cloud"), "the cloud");
+        // Two entries equally close: neither.
+        let twins = list(&["Marlena", "Marlene"]);
+        assert_eq!(fix_spelling("marlenu said", &twins), "marlenu said");
+        assert_eq!(fix_spelling("marlene said", &twins), "Marlene said");
+        assert_eq!(fix_spelling("nothing to do", &[]), "nothing to do");
+    }
+
+    #[test]
+    fn dictionaries_import_and_export_as_plain_text() {
+        let mut words = list(&["Supabase"]);
+        assert_eq!(import_words(&mut words, "# mine\nratatui\n\n  SUPABASE \nEge   Seçgin\nratatui\n"), 2);
+        assert_eq!(words, list(&["Supabase", "ratatui", "Ege Seçgin"]));
+        assert!(!add_word(&mut words, "ege secgin"), "accents aside, it is there");
+        assert_eq!(export_words(&words), "Supabase\nratatui\nEge Seçgin\n");
+        let mut again = Vec::new();
+        import_words(&mut again, &export_words(&words));
+        assert_eq!(again, words);
+        // The speech engine's hint stays short whatever the dictionary holds.
+        let many: Vec<String> = (0..500).map(|i| format!("word{i}")).collect();
+        let hint = vocabulary(&many).unwrap();
+        assert!(hint.len() <= HINT_CHARS && hint.starts_with("word0, word1"));
+        assert_eq!(vocabulary(&[]), None);
+    }
+
+    /// A stand-in for an OpenAI-compatible server on this machine: answers
+    /// every chat request with `reply(system, user)` and keeps what it was
+    /// sent. Returns its address.
+    /// Every (system, user) pair a stand-in server was sent.
+    pub(crate) type Sent = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+    pub(crate) fn stand_in_server(reply: fn(&str, &str) -> String) -> (String, Sent) {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let kept = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let (mut line, mut length) = (String::new(), 0usize);
+                let _ = reader.read_line(&mut line);
+                loop {
+                    let mut header = String::new();
+                    if reader.read_line(&mut header).unwrap_or(0) == 0 || header.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0; length];
+                let _ = reader.read_exact(&mut body);
+                let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let (system, user) = (request["messages"][0]["content"].as_str().unwrap_or("").to_string(), request["messages"][1]["content"].as_str().unwrap_or("").to_string());
+                let answer = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": reply(&system, &user)}}]}).to_string();
+                kept.lock().unwrap().push((system, user));
+                let mut out = stream;
+                let _ = write!(out, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len());
+            }
+        });
+        (url, seen)
+    }
+
+    /// The text inside the transcript tags, as a rewrite that changes nothing.
+    pub(crate) fn echo(_: &str, user: &str) -> String {
+        user.trim_start_matches("<transcript>").trim_end_matches("</transcript>").to_string()
+    }
+
+    pub(crate) fn custom_setup(url: &str) -> Setup {
+        Setup { backend: "custom".into(), base_url: url.into(), model: "stand-in".into(), style: "clean".into(), ..Setup::default() }
+    }
+
+    #[test]
+    fn the_dictionary_reaches_the_rewrite_or_fixes_spelling_without_one() {
+        let (url, seen) = stand_in_server(echo);
+        let mut setup = custom_setup(&url);
+        setup.words = list(&["Supabase"]);
+        // With a rewrite: the model is told, and its answer is kept as it is.
+        let (text, note) = run("we moved to supabass", &setup);
+        assert_eq!((text.as_str(), note), ("we moved to supabass", None));
+        let (system, user) = seen.lock().unwrap()[0].clone();
+        assert!(system.contains("Spell these exactly when they occur: Supabase"), "{system}");
+        assert_eq!(user, "<transcript>we moved to supabass</transcript>");
+        // Without one, and when one fails: put right here.
+        setup.backend.clear();
+        assert_eq!(run("we moved to supabass", &setup).0, "we moved to Supabase");
+        let mut broken = custom_setup("http://127.0.0.1:9/v1");
+        broken.words = setup.words.clone();
+        let (text, note) = run("we moved to supabass", &broken);
+        assert_eq!(text, "we moved to Supabase");
+        assert!(note.is_some());
     }
 
     #[test]

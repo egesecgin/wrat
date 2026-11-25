@@ -183,6 +183,9 @@ pub struct Polish {
     pub base_url: String,
     /// Translate every rewrite into this language; empty keeps the speaker's.
     pub translate: String,
+    /// Names and terms to spell exactly: a hint to the speech engine and the
+    /// rewrite, and a fix-up for near misses when nothing rewrites.
+    pub dictionary: Vec<String>,
 }
 
 /// Recording sources, in settings order.
