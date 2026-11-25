@@ -391,8 +391,10 @@ mod tests {
         assert_eq!(by_name("").name, "terminal");
         assert_eq!(by_name("no such theme").name, "terminal");
         assert_eq!(by_name("ice").name, "ice");
+        // `theme` used to hold one of the first five palette names; those
+        // settings keep their look. Palettes added since are the app's only.
         let names: Vec<_> = THEMES.iter().map(|t| t.name).collect();
-        for p in PALETTES.iter() {
+        for p in PALETTES.iter().take(5) {
             assert!(names.contains(&p.name), "{} has no theme", p.name);
         }
     }

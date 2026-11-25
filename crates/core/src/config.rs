@@ -760,6 +760,45 @@ mod tests {
         assert_eq!(on_disk(&path)["theme"], "moss");
     }
 
+    /// Settings from every part of the app at once: colours, updates, the
+    /// first-run setup, the dictionary, replacements, per-app style and the
+    /// hands-free lock all come back after a save, and a second writer that
+    /// changes something else keeps them.
+    #[test]
+    fn every_kind_of_setting_survives_a_round_trip() {
+        let path = scratch("round-trip");
+        std::fs::write(&path, "{}").unwrap();
+        let mut app = Config::load_from(&path);
+        let mut tui = Config::load_from(&path);
+        app.theme = crate::palette::CUSTOM.into();
+        app.desk.colors = vec!["#ff4f8b".into(), "#4d9dff".into()];
+        app.desk.tray_color = true;
+        app.updates.check = false;
+        app.updates.install = false;
+        app.setup_done = true;
+        app.double_tap_lock = true;
+        app.polish.dictionary = vec!["Supabase".into(), "Ege".into()];
+        crate::polish::set_replacement(&mut app.polish.replacements, "my link", "https://cal.com/ege");
+        crate::polish::add_app_rule(&mut app.polish.apps, "com.apple.mail", "Mail");
+        app.polish.apps[0].style = "email".into();
+        app.save_to(&path);
+        tui.viz = "rings".into();
+        tui.save_to(&path);
+        let back = Config::load_from(&path);
+        assert_eq!(back.viz, "rings");
+        assert_eq!(back.theme, crate::palette::CUSTOM);
+        assert_eq!(back.desk.colors, app.desk.colors);
+        assert!(back.desk.tray_color);
+        assert!(!back.updates.check && !back.updates.install);
+        assert!(back.setup_done);
+        assert!(back.double_tap_lock);
+        assert_eq!(back.polish.dictionary, app.polish.dictionary);
+        assert_eq!(back.polish.replacements.len(), 1);
+        assert_eq!(back.polish.replacements[0].text, "https://cal.com/ege");
+        assert_eq!(back.polish.apps.len(), 1);
+        assert_eq!(back.polish.apps[0].style, "email");
+    }
+
     #[test]
     fn a_custom_palette_survives_a_save_and_another_writer() {
         let path = scratch("custom-palette");
