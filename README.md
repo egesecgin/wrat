@@ -78,13 +78,13 @@ What wrat doesn't have: phone apps, cross-device sync, team dictionaries, usage 
 On macOS or Linux, the one-liner grabs a release binary (or builds with [Rust](https://rustup.rs) if there isn't one for your machine) and offers what's optional:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ekmekswiss/wrat/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/egesecgin/wrat/main/install.sh | sh
 ```
 
 Or with cargo directly:
 
 ```sh
-cargo install --git https://github.com/ekmekswiss/wrat wrat
+cargo install --git https://github.com/egesecgin/wrat wrat
 ```
 
 Linux builds need the ALSA headers (`libasound2-dev` on Debian/Ubuntu, `alsa-lib` on Arch).
@@ -246,7 +246,7 @@ Your files stay in `~/Library/Application Support/wrat/` on macOS, `~/.local/sha
 
 ## Where it runs
 
-**macOS** is where wrat is developed and used every day. **Linux** and **Windows** builds are type-checked against each platform, but they get far less real-world use, so please [open an issue](https://github.com/ekmekswiss/wrat/issues) if something misbehaves.
+**macOS** is where wrat is developed and used every day. **Linux** and **Windows** builds are type-checked against each platform, but they get far less real-world use, so please [open an issue](https://github.com/egesecgin/wrat/issues) if something misbehaves.
 
 ## Under the hood
 
