@@ -1,4 +1,5 @@
 pub mod cloud;
+pub mod library;
 mod mlx;
 mod parakeet;
 mod whisper_cpp;
@@ -41,6 +42,9 @@ pub fn resolve(cfg: &crate::config::Config) -> String {
         pick_default(cfg)
     }
 }
+
+/// whisper.cpp is built into this wrat: it needs nothing installed.
+pub const WHISPER_LINKED: bool = whisper_cpp::LINKED;
 
 pub fn is_cloud(engine: &str) -> bool {
     cloud::provider(engine).is_some()
@@ -173,13 +177,28 @@ pub fn available(engine: &str, api_key: Option<&str>) -> Result<(), String> {
 }
 
 pub fn models(engine: &str) -> Vec<ModelInfo> {
-    match engine {
-        "mlx" => mlx::models(),
-        "parakeet" => parakeet::models(),
-        "whispercpp" => whisper_cpp::models(),
-        "whistle" => whistle::models(),
-        _ => cloud::models(engine),
+    if is_cloud(engine) {
+        return cloud::models(engine);
     }
+    library::list(engine)
+        .into_iter()
+        .map(|m| ModelInfo {
+            detail: m.summary(),
+            status: match &m.state {
+                library::State::Ready { .. } => ModelStatus::Installed,
+                library::State::ByTool => ModelStatus::AutoDownload,
+                library::State::Missing => {
+                    let files = library::files(engine, &m.id).unwrap_or_default();
+                    match (files.first(), files.last()) {
+                        (Some(first), Some(last)) => ModelStatus::NeedsDownload { url: first.url.clone(), dest: last.dest.clone() },
+                        _ => ModelStatus::AutoDownload,
+                    }
+                }
+            },
+            id: m.id,
+            label: m.label,
+        })
+        .collect()
 }
 
 pub fn transcribe(engine: &str, job: &Job) -> Result<String, String> {
@@ -299,7 +318,7 @@ pub fn assess_machine() -> Assessment {
 
 /// Asked once: the onboarding screen calls this on every frame, and on macOS
 /// the answer used to cost a `sysctl` process each time, thirty a second.
-fn total_ram_gb() -> Option<u64> {
+pub(crate) fn total_ram_gb() -> Option<u64> {
     static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *RAM.get_or_init(read_total_ram_gb)
 }
@@ -335,40 +354,51 @@ fn read_total_ram_gb() -> Option<u64> {
 // ── downloading a model ─────────────────────────────────────────────────────
 
 /// A model download running on a worker thread; whoever draws it reads the
-/// counters.
+/// counters. Every file is pinned and checked (see `library`).
 pub struct Download {
     pub engine: String,
     pub model_id: String,
     pub received: std::sync::atomic::AtomicU64,
     pub total: std::sync::atomic::AtomicU64,
     pub done: std::sync::Mutex<Option<Result<(), String>>>,
+    cancel: std::sync::atomic::AtomicBool,
 }
 
 impl Download {
-    /// Start fetching `url` into `dest`. Returns at once.
+    /// Start fetching the model `model_id` of `engine`. Returns at once. The
+    /// `url` and `dest` a `ModelStatus::NeedsDownload` carries are not used:
+    /// what is fetched, and where to, is the library's pinned list.
     pub fn start(engine: &str, model_id: &str, url: String, dest: PathBuf) -> std::sync::Arc<Download> {
-        let dl = std::sync::Arc::new(Download {
+        let _ = (url, dest);
+        match library::files(engine, model_id) {
+            Some(files) => Download::spawn(engine, model_id, files),
+            None => {
+                let dl = Download::new(engine, model_id);
+                if let Ok(mut done) = dl.done.lock() {
+                    *done = Some(Err(format!("{model_id} is not a model wrat can download")));
+                }
+                std::sync::Arc::new(dl)
+            }
+        }
+    }
+
+    fn new(engine: &str, model_id: &str) -> Download {
+        Download {
             engine: engine.to_string(),
             model_id: model_id.to_string(),
             received: Default::default(),
             total: Default::default(),
             done: std::sync::Mutex::new(None),
-        });
+            cancel: Default::default(),
+        }
+    }
+
+    /// Fetch exactly these files (the library's, or a test's), checked.
+    pub fn spawn(engine: &str, model_id: &str, files: Vec<library::File>) -> std::sync::Arc<Download> {
+        let dl = std::sync::Arc::new(Download::new(engine, model_id));
         let worker = dl.clone();
         std::thread::spawn(move || {
-            // Some engines need more than the model file (Whistle: its runner).
-            let extra = if worker.engine == "whistle" { whistle::companions() } else { Vec::new() };
-            let mut result = fetch(&url, &dest, &worker);
-            for (url, dest) in extra {
-                if result.is_ok() {
-                    worker.total.store(0, std::sync::atomic::Ordering::Relaxed);
-                    worker.received.store(0, std::sync::atomic::Ordering::Relaxed);
-                    result = fetch(&url, &dest, &worker);
-                }
-            }
-            if result.is_ok() && worker.engine == "whistle" {
-                whistle::after_download();
-            }
+            let result = library::fetch_all(&files, &worker);
             if let Ok(mut done) = worker.done.lock() {
                 *done = Some(result);
             }
@@ -376,54 +406,26 @@ impl Download {
         dl
     }
 
+    /// Stop. The download finishes with `library::CANCELLED` and leaves
+    /// nothing behind.
+    pub fn cancel(&self) {
+        self.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancel.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// 0.0..1.0 once the size is known.
     pub fn progress(&self) -> Option<f64> {
         use std::sync::atomic::Ordering;
         let total = self.total.load(Ordering::Relaxed);
-        (total > 0).then(|| self.received.load(Ordering::Relaxed) as f64 / total as f64)
+        (total > 0).then(|| (self.received.load(Ordering::Relaxed) as f64 / total as f64).min(1.0))
     }
 
     pub fn finished(&self) -> Option<Result<(), String>> {
         self.done.lock().ok().and_then(|g| g.clone())
     }
-}
-
-fn fetch(url: &str, dest: &std::path::Path, dl: &Download) -> Result<(), String> {
-    use std::sync::atomic::Ordering;
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("could not create {parent:?}: {e}"))?;
-    }
-    let response = ureq::get(url)
-        .timeout(std::time::Duration::from_secs(3600))
-        .call()
-        .map_err(|e| format!("request failed: {e}"))?;
-    let expected = response.header("content-length").and_then(|v| v.parse::<u64>().ok());
-    if let Some(len) = expected {
-        dl.total.store(len, Ordering::Relaxed);
-    }
-    let tmp = dest.with_extension("part");
-    let mut file = std::fs::File::create(&tmp).map_err(|e| format!("could not create file: {e}"))?;
-    let mut reader = response.into_reader();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = std::io::Read::read(&mut reader, &mut buf).map_err(|e| format!("the download broke off: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        std::io::Write::write_all(&mut file, &buf[..n]).map_err(|e| format!("could not write the file: {e}"))?;
-        dl.received.fetch_add(n as u64, Ordering::Relaxed);
-    }
-    drop(file);
-    // A connection that closes early ends the read loop exactly like a
-    // finished one, and half a model moved into place is a model that fails
-    // every transcription from then on.
-    let got = dl.received.load(Ordering::Relaxed);
-    if expected.is_some_and(|len| got != len) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("the download stopped early ({got} of {} bytes), try again", expected.unwrap_or(0)));
-    }
-    std::fs::rename(&tmp, dest).map_err(|e| format!("could not move file into place: {e}"))?;
-    Ok(())
 }
 
 #[cfg(test)]

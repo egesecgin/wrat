@@ -18,6 +18,16 @@ ureq = { version = "2", features = ["json"] }
 global-hotkey = "0.7"
 # Already in the tree through serde_json: the history search's substring scan.
 memchr = "2"
+# Checks every downloaded model file against the sha256 written in the
+# library before it is used.
+sha2 = "0.10"
+# whisper.cpp linked in (the `whisper` feature): a fresh install transcribes
+# with nothing else installed. Metal on macOS (below), the CPU elsewhere.
+whisper-rs = { version = "0.16", optional = true }
+
+[features]
+default = ["whisper"]
+whisper = ["dep:whisper-rs"]
 
 # Already in the tree through cpal; used directly for the system-audio tap,
 # which cpal can only build per-output-device and never for a device with a mic.
@@ -26,3 +36,4 @@ objc2 = "0.6"
 objc2-core-audio = "0.3"
 objc2-core-foundation = "0.3"
 objc2-foundation = "0.3"
+whisper-rs = { version = "0.16", optional = true, features = ["metal"] }

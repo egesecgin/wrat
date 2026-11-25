@@ -6,13 +6,9 @@
 //! Seven languages (en, de, fr, es, it, nl, pl), detected automatically.
 
 use super::Missing;
-use super::{Job, ModelInfo, ModelStatus};
+use super::Job;
 use std::path::PathBuf;
 use std::process::Command;
-
-/// The runner release this was written against.
-const RELEASE: &str = "4.1.1";
-const WEIGHTS_URL: &str = "https://huggingface.co/Cactus-Compute/whistle/resolve/main/whistle.cact";
 
 /// The runner's folder name for this machine, where one is published.
 fn platform() -> Option<&'static str> {
@@ -23,16 +19,13 @@ fn platform() -> Option<&'static str> {
     }
 }
 
-fn dir() -> PathBuf {
-    super::models_dir().join("whistle")
-}
-
+/// Both files, pinned and checked by the library when they arrive.
 fn runner() -> PathBuf {
-    dir().join("cactus")
+    super::library::whistle_dir().join(super::library::WHISTLE_RUNNER.2)
 }
 
 fn weights() -> PathBuf {
-    dir().join("whistle.cact")
+    super::library::whistle_dir().join(super::library::WHISTLE_WEIGHTS.2)
 }
 
 pub fn available() -> Result<(), Missing> {
@@ -42,41 +35,7 @@ pub fn available() -> Result<(), Missing> {
     if runner().is_file() && weights().is_file() {
         Ok(())
     } else {
-        Err(Missing::new("The Whistle model is not downloaded yet. Pick it in the model list to download it (18 MB)."))
-    }
-}
-
-pub fn models() -> Vec<ModelInfo> {
-    let ready = runner().is_file() && weights().is_file();
-    vec![ModelInfo {
-        id: "whistle".into(),
-        label: "whistle".into(),
-        detail: "~18 MB · 7 languages · instant".into(),
-        status: if ready || platform().is_none() {
-            ModelStatus::Installed
-        } else {
-            ModelStatus::NeedsDownload { url: WEIGHTS_URL.into(), dest: weights() }
-        },
-    }]
-}
-
-/// What has to arrive besides the weights: the runner itself.
-pub fn companions() -> Vec<(String, PathBuf)> {
-    match platform() {
-        Some(p) if !runner().is_file() => vec![(
-            format!("https://huggingface.co/Cactus-Compute/cactus/resolve/main/releases/{RELEASE}/{p}/cactus"),
-            runner(),
-        )],
-        _ => Vec::new(),
-    }
-}
-
-/// The runner is a program: make it one.
-pub fn after_download() {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(runner(), std::fs::Permissions::from_mode(0o755));
+        Err(Missing::new("The Whistle model is not downloaded yet. Download it in the model list (18 MB)."))
     }
 }
 
