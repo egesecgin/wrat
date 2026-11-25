@@ -9,8 +9,8 @@
 //! "executable" is a shebang shell script (the kernel honors `#!` on exec
 //! regardless of whether LaunchServices or a shell invoked it), and the icon
 //! is rasterized by hand into a PNG (stored deflate blocks, so the encoder is
-//! a CRC and an Adler sum, no image crate) and handed to the `sips`/`iconutil`
-//! tools every Mac already has to produce a proper multi-resolution .icns.
+//! a CRC and an Adler sum, no image crate) and handed to `iconutil`, which
+//! every Mac already has, to produce a proper multi-resolution .icns.
 
 use std::path::{Path, PathBuf};
 
@@ -117,7 +117,7 @@ pub fn uninstall() -> Result<String, String> {
     Ok(format!("removed {}", bundle.display()))
 }
 
-// ── icon: rasterize the shared pixel logo, convert via macOS's own tools ───
+// ── icon: draw the four-bar mark, convert via macOS's own tools ──────────
 
 pub fn write_icon(out_icns: &Path) -> Result<(), String> {
     write_icns(out_icns, &|size| crate::icon::render(size))
