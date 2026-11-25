@@ -293,8 +293,9 @@ pub struct SettingsState {
 
 // source, language, quit-after-copy, keep, viz, theme, surprise, done-anim,
 // hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk,
-// hotkey (voice command), auto-paste, look, clean-up, mic + desktop graphs
-pub const OPTION_COUNT: usize = 17;
+// hands-free lock, hotkey (voice command), auto-paste, look, clean-up,
+// mic + desktop graphs
+pub const OPTION_COUNT: usize = 18;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -475,6 +476,15 @@ pub struct App {
     /// take started by hand picked up whatever app some earlier hotkey press
     /// had left on file, and pasted there.
     take_front: Option<String>,
+    /// Hands-free lock: a held hotkey let go and tapped again at once keeps
+    /// the take recording (with `double_tap_lock` on).
+    latch: wrat_core::hotkeys::Latch,
+    /// Edit selection: the text selected in the app in front, copied as the
+    /// take started.
+    selection: Option<String>,
+    /// The clipboard from before the selection was copied, put back once the
+    /// edited text has been pasted.
+    clipboard_before: Option<String>,
     /// Follow the config file while running, so a change made in the app or
     /// another window shows up here. Off when command-line flags overrode
     /// settings for this run: re-reading the file would silently undo them.
@@ -612,6 +622,9 @@ impl App {
             source_override,
             command_take,
             take_front: None,
+            latch: Default::default(),
+            selection: None,
+            clipboard_before: None,
             quick,
             follow_config: true,
         }
@@ -665,6 +678,12 @@ impl App {
         }
     }
 
+    /// The take is locked on hands-free: let-goes mean nothing, the next
+    /// press of the hotkey stops it.
+    pub fn locked(&self) -> bool {
+        self.latch.locked() && self.recording()
+    }
+
     /// Hotkey-launched instances tuck themselves away instead of quitting
     /// after a copy. The pidfile is registered for every window (see
     /// `App::new`), not just this one.
@@ -700,17 +719,43 @@ impl App {
     }
 
     /// Hand the text to the app the take started from, off the UI thread (it
-    /// waits for the focus switch).
+    /// waits for the focus switch). After an edit of the selection, the
+    /// clipboard gets back what it held before, once the paste has landed; a
+    /// paste that failed leaves the text there to paste by hand.
     fn paste_back(&mut self) {
+        let before = self.clipboard_before.take();
         let Some(app) = self.take_front.clone() else { return };
         let note = self.job_note.clone();
-        std::thread::spawn(move || {
-            if let Err(e) = crate::paste::paste_into(&app) {
+        std::thread::spawn(move || match crate::paste::paste_into(&app) {
+            Ok(()) => crate::paste::restore_clipboard(before, Duration::from_millis(400)),
+            Err(e) => {
                 if let Ok(mut n) = note.lock() {
                     n.warning = Some(e);
                 }
             }
         });
+    }
+
+    /// Edit selection, as the app does it: copy what is selected in the app
+    /// in front right now, while it still has the focus, and keep the
+    /// clipboard it replaced. When that can't be done (no Accessibility,
+    /// nothing selected, not a Mac) the take copies it afterwards instead.
+    fn begin_selection_grab(&mut self) {
+        self.put_clipboard_back();
+        self.selection = None;
+        #[cfg(target_os = "macos")]
+        if let Ok((selection, before)) = crate::paste::grab_selection() {
+            self.selection = Some(selection);
+            self.clipboard_before = before;
+        }
+    }
+
+    /// A take that copied the selection ended without pasting anything: the
+    /// clipboard goes back to what it held.
+    fn put_clipboard_back(&mut self) {
+        if let Some(before) = self.clipboard_before.take() {
+            crate::paste::restore_clipboard(Some(before), Duration::ZERO);
+        }
     }
 
     /// The recording kept for this take, if keep-recordings is on and one was
@@ -908,37 +953,7 @@ impl App {
             // used to ignore them, which left the queue uneaten and let the
             // daemon start a *second* window on the next tap.
             for signal in crate::daemon::take_signals() {
-                match signal {
-                    crate::daemon::Signal::Toggle(source) => {
-                        // A source-pinning hotkey wins over the setting for as
-                        // long as you keep using it; a plain tap clears it.
-                        self.command_take = source.as_deref() == Some("command");
-                        self.source_override =
-                            source.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
-                        // Every tap also pulls the window back to the front, it
-                        // may have been buried while you worked in another app.
-                        #[cfg(target_os = "macos")]
-                        self.raise_window();
-                        // The hotkey only ever starts and finishes a recording,
-                        // it never quits wrat. Quitting is `q` or the terminal.
-                        match self.screen {
-                            Screen::Record if self.capture.is_some() => self.stop_and_transcribe(),
-                            Screen::Transcribing => {} // let it finish
-                            // Already showed a result: a tap starts a fresh take.
-                            _ => {
-                                self.restart_recording();
-                                self.take_front = crate::paste::front_app();
-                            }
-                        }
-                    }
-                    // Push-to-talk released: only ever ends a take, never
-                    // starts one, so a stray release can't open the mic.
-                    crate::daemon::Signal::Stop => {
-                        if self.screen == Screen::Record && self.capture.is_some() {
-                            self.stop_and_transcribe();
-                        }
-                    }
-                }
+                self.on_signal(signal);
             }
             // Both timers belong to the result screen. Opening settings or
             // history during the "copied" beat used to get yanked away into
@@ -1072,6 +1087,10 @@ impl App {
         if live > 0 || self.previewing() {
             self.trace_levels();
         }
+        // Let go of a held hotkey and no tap followed: that was the stop.
+        if self.latch.due(Instant::now()) && self.screen == Screen::Record && self.recording() {
+            self.stop_and_transcribe();
+        }
         self.polish_default_model();
         // A paste that failed after the fact reports back through the job note.
         if let Ok(mut n) = self.job_note.lock() {
@@ -1086,6 +1105,60 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         self.keep_visible();
+    }
+
+    /// A hotkey reached us through the daemon: a press (toggle) or a held
+    /// one let go (stop).
+    fn on_signal(&mut self, signal: crate::daemon::Signal) {
+        match signal {
+            crate::daemon::Signal::Toggle(source) => {
+                let recording = self.screen == Screen::Record && self.recording();
+                // The tap right after letting go of a held hotkey locks
+                // the take on: it keeps recording, nothing else changes.
+                if recording && self.latch.press(Instant::now()) {
+                    return;
+                }
+                let command = source.as_deref() == Some("command");
+                // Edit selection copies the selection while the app it
+                // is in still has the focus: before this window is
+                // raised over it.
+                if command && !recording && self.screen != Screen::Transcribing {
+                    self.begin_selection_grab();
+                }
+                // A source-pinning hotkey wins over the setting for as
+                // long as you keep using it; a plain tap clears it.
+                self.command_take = command;
+                self.source_override =
+                    source.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
+                // Every tap also pulls the window back to the front, it
+                // may have been buried while you worked in another app.
+                #[cfg(target_os = "macos")]
+                self.raise_window();
+                // The hotkey only ever starts and finishes a recording,
+                // it never quits wrat. Quitting is `q` or the terminal.
+                match self.screen {
+                    Screen::Record if self.capture.is_some() => self.stop_and_transcribe(),
+                    Screen::Transcribing => {} // let it finish
+                    // Already showed a result: a tap starts a fresh take.
+                    _ => {
+                        self.restart_recording();
+                        self.take_front = crate::paste::front_app();
+                    }
+                }
+            }
+            // Push-to-talk released: only ever ends a take, never
+            // starts one, so a stray release can't open the mic.
+            // With the hands-free lock on, the stop waits a moment for
+            // the tap that locks the take (see `tick`).
+            crate::daemon::Signal::Stop => {
+                if self.screen == Screen::Record
+                    && self.recording()
+                    && self.latch.release(self.cfg.double_tap_lock, Instant::now())
+                {
+                    self.stop_and_transcribe();
+                }
+            }
+        }
     }
 
     fn ticks_since_take(&self) -> u32 {
@@ -1139,6 +1212,7 @@ impl App {
                     self.transcribe_took = self.transcribe_started.map(|t| t.elapsed());
                     match result {
                         Ok(text) if text.trim().is_empty() => {
+                            self.put_clipboard_back();
                             self.transcript = None;
                             // A silent desktop recording is nearly always the
                             // macOS system-audio permission rather than actual
@@ -1188,6 +1262,7 @@ impl App {
                             }
                         }
                         Err(e) => {
+                            self.put_clipboard_back();
                             self.transcript = None;
                             self.error = Some(e);
                         }
@@ -1513,6 +1588,13 @@ impl App {
             KeyCode::Char('s') => self.open_settings(Screen::Record),
             KeyCode::Char('h') => self.open_history(Screen::Record),
             KeyCode::Char('r') if self.capture.is_none() => self.restart_recording(),
+            // CLEAN MODE HOOK. Core is getting a three-way clean-up setting
+            // (always / on a key / off). Once it lands: in "on a key" mode the
+            // clean key pressed here, during the take, marks this take for
+            // clean-up (shown in the status bar like "locked"), and
+            // `stop_and_transcribe` hands that mark to the `TakeJob`; "always"
+            // and "off" need nothing here. Deliberately not wired yet; `u` on
+            // the result screen still swaps the cleaned and the raw text.
             _ => {}
         }
     }
@@ -2186,7 +2268,15 @@ impl App {
                         self.settings.status = format!("done animation: {}", self.cfg.finish_anim);
                     }
                     11 => self.cfg.push_to_talk = Some(!self.cfg.push_to_talk()),
-                    13 => {
+                    12 => {
+                        self.cfg.double_tap_lock = !self.cfg.double_tap_lock;
+                        self.settings.status = match (self.cfg.double_tap_lock, self.cfg.push_to_talk()) {
+                            (true, true) => "hands-free lock: holding the hotkey, let go and tap it again at once to keep recording".into(),
+                            (true, false) => "hands-free lock is on, and works once push to talk is on".into(),
+                            (false, _) => "hands-free lock off: letting go of the hotkey stops".into(),
+                        };
+                    }
+                    14 => {
                         self.cfg.auto_paste = !self.cfg.auto_paste;
                         self.settings.status = if self.cfg.auto_paste {
                             crate::paste::setup_hint().to_string()
@@ -2194,15 +2284,15 @@ impl App {
                             "transcripts wait in the clipboard".to_string()
                         };
                     }
-                    14 => {
+                    15 => {
                         self.open_look(Screen::Settings);
                         return;
                     }
-                    15 => {
+                    16 => {
                         self.open_polish();
                         return;
                     }
-                    16 => {
+                    17 => {
                         self.cfg.desk.split = !self.cfg.desk.split;
                         self.pane = 0;
                         self.settings.status = if self.cfg.desk.split {
@@ -2211,9 +2301,9 @@ impl App {
                             "mic + desktop: one graph of both".into()
                         };
                     }
-                    // 8 main, 9 system audio, 10 mic+system, 12 voice command
+                    // 8 main, 9 system audio, 10 mic+system, 13 voice command
                     slot => {
-                        self.hotkey_slot = if slot == 12 { 3 } else { slot.saturating_sub(8) };
+                        self.hotkey_slot = if slot == 13 { 3 } else { slot.saturating_sub(8) };
                         self.hotkey_capture = true;
                         self.settings.status = format!(
                             "press the new {} now (needs ctrl/alt) · t types one · x removes it · esc cancels",
@@ -2705,6 +2795,7 @@ impl App {
     }
 
     fn restart_recording(&mut self) {
+        self.latch.reset();
         // Coming back from a finished take: a new one, a new surprise.
         if self.capture.is_none() {
             self.reroll_surprise();
@@ -2744,6 +2835,7 @@ impl App {
     }
 
     fn stop_and_transcribe(&mut self) {
+        self.latch.reset();
         let Some(capture) = self.capture.take() else {
             return;
         };
@@ -2752,12 +2844,14 @@ impl App {
         let (wav, seconds) = match capture.finish() {
             Ok(pair) => pair,
             Err(e) => {
+                self.put_clipboard_back();
                 self.error = Some(e);
                 self.screen = Screen::Result;
                 return;
             }
         };
         if seconds < MIN_RECORDING_SECS {
+            self.put_clipboard_back();
             let _ = std::fs::remove_file(&wav);
             self.error = Some("recording too short, nothing to transcribe".into());
             self.screen = Screen::Result;
@@ -2768,7 +2862,10 @@ impl App {
         // The whole pipeline (archive, transcribe, clean up) lives in the core,
         // shared with the native app.
         let front = self.take_front.clone();
-        let job = wrat_core::take::TakeJob::from_cfg(&self.cfg, wav.clone(), front, self.command_take);
+        let mut job = wrat_core::take::TakeJob::from_cfg(&self.cfg, wav.clone(), front, self.command_take);
+        if self.command_take {
+            job.selection = self.selection.take();
+        }
         self.wav_path = Some(wav);
         self.archive_path = job.archive.clone();
         let note = self.job_note.clone();
@@ -2896,6 +2993,7 @@ mod tests {
             ("transcribing", Box::new(|| transcribing("ice")), &[" job ", "transcribing"]),
             ("result", Box::new(|| result("paper")), &[" transcript ", "copied"]),
             ("tucked", Box::new(|| tucked("terminal")), &[" last take "]),
+            ("locked", Box::new(|| recording_locked("spectrum")), &["locked", "REC", "next press of the hotkey stops"]),
             ("history", Box::new(|| history("aurora", "")), &[" search ", " transcripts ", "when", "Reply to Jonas"]),
             ("settings", Box::new(|| settings_screen("ember")), &[" engine ", " model ", " microphone ", " options ", "theme"]),
             ("models", Box::new(|| settings_models("citrus")), &[" model ", "on disk ", "small", "42%", "205 MB/488 MB", "not here"]),
@@ -3168,6 +3266,33 @@ mod tests {
         assert_eq!(crate::polish::style_for(&app.cfg, Some("com.tinyspeck.slackmacgap")), crate::polish::STYLES[1].0);
         let shown = render(&mut app, 80, 24).join("\n");
         assert!(shown.contains(" styles per app ") && shown.contains("Slack") && shown.contains("no greeting"), "{shown}");
+    }
+
+    /// The hands-free lock through the daemon's signals: a let-go waits for
+    /// a tap, the tap locks the take on and says so, a let-go then means
+    /// nothing. With the lock off a let-go stops at once.
+    #[test]
+    fn a_tap_after_letting_go_locks_the_take() {
+        use crate::daemon::Signal;
+        let mut app = demo::recording("terminal", VizMode::Waterfall);
+        app.cfg.double_tap_lock = true;
+        app.on_signal(Signal::Stop);
+        assert!(app.latch.waiting() && !app.locked() && app.screen == Screen::Record);
+        app.on_signal(Signal::Toggle(None));
+        assert!(app.locked() && app.screen == Screen::Record);
+        app.on_signal(Signal::Stop);
+        assert!(app.locked() && !app.latch.waiting(), "a let-go stopped a locked take");
+        let shown = render(&mut app, 80, 24);
+        assert!(shown[0].contains("locked"), "{}", shown[0]);
+        assert!(shown.join("\n").contains("next press of the hotkey stops"));
+
+        let mut app = demo::recording("terminal", VizMode::Waterfall);
+        app.on_signal(Signal::Stop);
+        assert!(!app.latch.waiting() && !app.locked(), "with the lock off a let-go stops");
+        // A tap too late is an ordinary press, never a lock.
+        app.cfg.double_tap_lock = true;
+        app.latch.release(true, Instant::now() - Duration::from_secs(2));
+        assert!(!app.latch.press(Instant::now()));
     }
 
     #[test]

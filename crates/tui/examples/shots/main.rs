@@ -66,6 +66,7 @@ fn main() {
     let shots: Vec<(String, Box<dyn Fn() -> App>)> = vec![
         ("record".into(), Box::new(|| demo::recording("terminal", VizMode::Waterfall))),
         ("record-both".into(), Box::new(|| demo::recording_both("terminal"))),
+        ("record-locked".into(), Box::new(|| demo::recording_locked("terminal"))),
         ("record-bars".into(), Box::new(|| demo::recording("terminal", VizMode::Bars))),
         ("record-scope".into(), Box::new(|| demo::recording("terminal", VizMode::Scope))),
         ("transcribing".into(), Box::new(|| demo::transcribing("terminal"))),
@@ -75,6 +76,7 @@ fn main() {
         ("history-search".into(), Box::new(|| demo::history("terminal", "slides"))),
         ("settings".into(), Box::new(|| demo::settings_screen("terminal"))),
         ("settings-models".into(), Box::new(|| demo::settings_models("terminal"))),
+        ("settings-lock".into(), Box::new(|| demo::settings_lock("terminal"))),
         ("look".into(), Box::new(|| demo::look("terminal"))),
         ("clean-up".into(), Box::new(|| demo::polish("terminal"))),
         ("clean-up-dictionary".into(), Box::new(|| demo::polish_dictionary("terminal"))),

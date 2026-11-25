@@ -298,6 +298,9 @@ fn record_status(app: &App) -> Line<'static> {
         if app.cfg.look.clock != "off" {
             spans.push(Span::styled(format!(" {}", mmss(app.rec_seconds)), t.text().add_modifier(Modifier::BOLD)));
         }
+        if app.locked() {
+            spans.push(Span::styled("  locked", Style::default().fg(t.accent).add_modifier(Modifier::BOLD)));
+        }
     } else {
         spans.push(Span::styled("○ stopped", t.muted()));
     }
@@ -319,6 +322,11 @@ fn record_message(app: &App) -> Option<Line<'static>> {
         (t.warn, e.to_string())
     } else if let Some(why) = app.engine_missing.as_deref() {
         (t.warn, format!("{} unavailable: {why} (s opens settings)", engine::label(&app.cfg.engine)))
+    } else if app.locked() {
+        return Some(Line::from(vec![
+            Span::styled("locked ", Style::default().fg(t.accent).add_modifier(Modifier::BOLD)),
+            Span::styled("hands-free, the next press of the hotkey stops", t.muted()),
+        ]));
     } else if app.accessibility_hint {
         (
             t.warn,
@@ -1124,6 +1132,7 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
         ("system hotkey", key(&app.cfg.hotkey_desktop)),
         ("mix hotkey", key(&app.cfg.hotkey_both)),
         ("push to talk", if app.cfg.push_to_talk() { "hold" } else { "off" }.into()),
+        ("hands-free lock", on(app.cfg.double_tap_lock)),
         ("command hotkey", key(&app.cfg.hotkey_command)),
         ("auto paste", on(app.cfg.auto_paste)),
         ("look", "open".into()),
@@ -1281,6 +1290,9 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
                 r.push(("g", "system audio permission"));
             }
             r.extend([("q, esc", "quit"), ("click graph", "next view"), ("scroll", "next theme")]);
+            if app.cfg.double_tap_lock {
+                r.push(("hotkey", "held: let go, tap again to lock hands-free"));
+            }
             r
         }
         Screen::Result | Screen::Tucked => vec![

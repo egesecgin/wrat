@@ -273,6 +273,27 @@ pub fn recording(theme: &str, view: VizMode) -> App {
     app
 }
 
+/// Recording hands-free: the hotkey was let go and tapped again, the take
+/// keeps going on its own.
+pub fn recording_locked(theme: &str) -> App {
+    let mut app = recording(theme, VizMode::Ridge);
+    app.cfg.double_tap_lock = true;
+    let now = Instant::now();
+    app.latch.release(true, now);
+    app.latch.press(now);
+    app.rec_seconds = 47.2;
+    app
+}
+
+/// Settings with the hands-free lock on and its row selected.
+pub fn settings_lock(theme: &str) -> App {
+    let mut app = settings_screen(theme);
+    app.cfg.double_tap_lock = true;
+    app.settings.option_idx = 12;
+    app.settings.status = "hands-free lock: holding the hotkey, let go and tap it again at once to keep recording".into();
+    app
+}
+
 /// Recording mic and system audio as two graphs.
 pub fn recording_both(theme: &str) -> App {
     let mut app = app(theme);
