@@ -273,6 +273,18 @@ pub fn recording(theme: &str, view: VizMode) -> App {
     app
 }
 
+/// The colours of an invented custom palette made in the app.
+pub const CUSTOM_COLORS: [&str; 4] = ["#7b5cff", "#ff5c8a", "#ffb35c", "#c8ff5c"];
+
+/// Recording in `theme`, with the app set to a custom palette of its own
+/// (which "custom" and "follow the app" draw with).
+pub fn recording_custom(theme: &str, view: VizMode) -> App {
+    let mut app = recording(theme, view);
+    app.cfg.theme = wrat_core::palette::CUSTOM.into();
+    app.cfg.desk.colors = CUSTOM_COLORS.iter().map(|c| c.to_string()).collect();
+    app
+}
+
 /// Recording hands-free: the hotkey was let go and tapped again, the take
 /// keeps going on its own.
 pub fn recording_locked(theme: &str) -> App {

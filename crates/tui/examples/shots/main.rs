@@ -6,8 +6,9 @@
 //! Writes `<screen>.svg` (bare cells) and `<screen>.framed.svg` (in a window
 //! frame), plus a 2x PNG of each through `rsvg-convert` when it is installed.
 //! Every screen is drawn in the default theme, the record screen in every
-//! theme. Nothing reads the real settings, history or devices: HOME points
-//! at a throwaway folder for the whole run.
+//! theme (the nine palettes, custom colours and "follow the app" included).
+//! Nothing reads the real settings, history or devices: HOME points at a
+//! throwaway folder for the whole run.
 #![allow(dead_code, unused_imports)]
 
 // The terminal app is a binary crate; its modules are compiled in here as
@@ -89,9 +90,10 @@ fn main() {
         ("help".into(), Box::new(|| demo::help("terminal"))),
     ];
     let mut shots = shots;
-    for t in ui::theme::THEMES.iter() {
-        let name = t.name;
-        shots.push((format!("theme-{name}"), Box::new(move || demo::recording(name, VizMode::Waterfall))));
+    // Every theme: the terminal's own colours, the nine palettes, custom
+    // colours made in the app, following the app, and the two of its own.
+    for name in ui::theme::CHOICES {
+        shots.push((format!("theme-{name}"), Box::new(move || demo::recording_custom(name, VizMode::Waterfall))));
     }
     // Two more views per theme family, for collages.
     for (name, view) in [
