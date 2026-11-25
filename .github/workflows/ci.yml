@@ -32,11 +32,8 @@ jobs:
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
-      # Reported, not enforced, until the code base has had one `cargo fmt`
-      # (see RELEASING.md); then remove continue-on-error.
       - name: fmt
         run: cargo fmt --all --check
-        continue-on-error: true
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: tests

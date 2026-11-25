@@ -194,10 +194,6 @@ cargo build && scripts/test-update-e2e.sh
 
 ## Loose ends
 
-- The code has never been through `cargo fmt`, so CI reports formatting
-  without failing on it. Once every open branch is merged, run `cargo fmt` in
-  both repositories, commit, and remove `continue-on-error` from the fmt step
-  in `.github/workflows/ci.yml`.
 - `wrat-app`'s `Cargo.lock` is kept out of commits, so its CI resolves
   dependencies afresh (Rune stays pinned by its rev). Commit the lock file to
   make app builds reproducible.
