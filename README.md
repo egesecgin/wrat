@@ -6,6 +6,10 @@
 </p>
 
 <p align="center">
+  <img src="docs/hero-views.gif" alt="wrat recording live in warp (synthwave) and matrix (citrus) side by side">
+</p>
+
+<p align="center">
   <img src="docs/hero.png" alt="wrat recording in the spectrum theme, with the history and model library beside it">
 </p>
 
