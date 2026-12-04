@@ -6,6 +6,10 @@ into that version's heading.
 
 ## Unreleased
 
+### Changed
+
+- Onboarding now proposes `Control+X` as the first default dictation shortcut preset.
+
 ## 0.3.0 - 2026-11-25
 
 ### New

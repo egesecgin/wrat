@@ -183,7 +183,8 @@ pub fn presets() -> Vec<Combo> {
     };
     if cfg!(target_os = "macos") {
         vec![
-            combo(false, true, false, true, ""), // ctrl+shift tap (modifier-only)
+            combo(false, true, false, false, "x"), // ctrl+x default
+            combo(false, true, false, true, ""),   // ctrl+shift tap (modifier-only)
             combo(true, false, false, true, "d"),
             combo(true, false, false, true, "space"),
             combo(false, true, true, false, "space"),
@@ -192,7 +193,8 @@ pub fn presets() -> Vec<Combo> {
         ]
     } else {
         vec![
-            combo(true, false, false, true, "d"), // super on linux
+            combo(false, true, false, false, "x"), // ctrl+x default
+            combo(true, false, false, true, "d"),  // super on linux
             combo(true, false, false, true, "space"),
             combo(false, true, true, false, "space"),
             combo(false, false, true, false, "space"),
