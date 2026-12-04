@@ -13,19 +13,21 @@ wrat (**w**hisper + **rat**atui) is one Rust binary that listens to you and writ
 
 ## Install
 
-macOS and Linux:
+**Homebrew** (macOS and Linux):
+
+```sh
+brew install egesecgin/wrat/wrat
+```
+
+Update later with `brew upgrade wrat`.
+
+**One-line installer** (macOS and Linux):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/egesecgin/wrat/main/install.sh | sh
 ```
 
-The installer downloads the release binary for your machine, checks it against the release's `SHA256SUMS` (a mismatch is never installed), puts it in `~/.local/bin` and starts the setup. Where there is no prebuilt binary it builds from source with cargo instead.
-
-Homebrew, from the first release on:
-
-```sh
-brew install egesecgin/wrat/wrat
-```
+The installer downloads the release binary for your machine, checks it against the release's `SHA256SUMS` (a mismatch is never installed), puts it in `~/.local/bin` and starts the setup. Update later with `wrat update`. Where there is no prebuilt binary it builds from source with cargo instead.
 
 From source, with [Rust](https://rustup.rs):
 
