@@ -6,6 +6,16 @@ into that version's heading.
 
 ## Unreleased
 
+### New
+
+- Bundled Cactus Whistle fallback (`Contents/Resources/whistle`) so Wrat.app works offline immediately with zero downloads.
+- Curated ultra-fast 4-bit Apple Silicon MLX cleanup model recommendations (`Qwen3-0.6B-4bit`, `LFM2.5-1.2B-Instruct-4bit`, `gemma-3-1b-it-4bit`, `Qwen3-1.7B-4bit`).
+- Smart per-app cleanup presets (17 macOS apps) and 7 curated 1-click prompt presets (`Email`, `Casual`, `Bullet notes`, `Dev & code`, `AI prompt`, `Concise`, `Light grammar`).
+
+### Changed
+
+- Sharpened built-in rewrite style prompts to remove fillers, resolve mid-sentence self-corrections, and return only clean text without preambles.
+
 ## 0.3.1 - 2026-12-04
 
 ### Changed

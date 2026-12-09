@@ -7,7 +7,7 @@
 
 use super::Job;
 use super::Missing;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The runner's folder name for this machine, where one is published.
@@ -19,13 +19,25 @@ fn platform() -> Option<&'static str> {
     }
 }
 
-/// Both files, pinned and checked by the library when they arrive.
-fn runner() -> PathBuf {
-    super::library::whistle_dir().join(super::library::WHISTLE_RUNNER.2)
+fn has_both_files(dir: &Path) -> bool {
+    dir.join(super::library::WHISTLE_RUNNER.2).is_file()
+        && dir.join(super::library::WHISTLE_WEIGHTS.2).is_file()
 }
 
-fn weights() -> PathBuf {
-    super::library::whistle_dir().join(super::library::WHISTLE_WEIGHTS.2)
+/// Prefer a user-downloaded copy in wrat's models folder; fall back to a
+/// bundled copy inside `Wrat.app/Contents/Resources/whistle`.
+fn resolve_dir_from(downloaded: &Path, bundled: Option<&Path>) -> Option<PathBuf> {
+    if has_both_files(downloaded) {
+        Some(downloaded.to_path_buf())
+    } else {
+        bundled.filter(|d| has_both_files(d)).map(Path::to_path_buf)
+    }
+}
+
+fn resolved_dir() -> Option<PathBuf> {
+    let downloaded = super::library::whistle_dir();
+    let bundled = super::library::bundled_whistle_dir();
+    resolve_dir_from(&downloaded, bundled.as_deref())
 }
 
 pub fn available() -> Result<(), Missing> {
@@ -34,7 +46,7 @@ pub fn available() -> Result<(), Missing> {
             "Whistle runs only on Macs with Apple Silicon for now.",
         ));
     }
-    if runner().is_file() && weights().is_file() {
+    if resolved_dir().is_some() {
         Ok(())
     } else {
         Err(Missing::new(
@@ -45,9 +57,15 @@ pub fn available() -> Result<(), Missing> {
 
 pub fn transcribe(job: &Job) -> Result<String, String> {
     available().map_err(|m| m.to_string())?;
-    let output = Command::new(runner())
+    let dir = resolved_dir().ok_or_else(|| {
+        "The Whistle model is not downloaded yet. Download it in the model list (18 MB)."
+            .to_string()
+    })?;
+    let runner = dir.join(super::library::WHISTLE_RUNNER.2);
+    let weights = dir.join(super::library::WHISTLE_WEIGHTS.2);
+    let output = Command::new(runner)
         .arg("--model")
-        .arg(weights())
+        .arg(weights)
         .arg("--audio")
         .arg(&job.wav)
         .output()
@@ -81,7 +99,8 @@ fn text_of(stdout: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::text_of;
+    use super::{resolve_dir_from, text_of};
+    use crate::engine::library::{WHISTLE_RUNNER, WHISTLE_WEIGHTS};
 
     #[test]
     fn the_transcript_is_found_in_whatever_the_runner_prints() {
@@ -99,5 +118,42 @@ mod tests {
         );
         assert_eq!(text_of("Just the words.\n"), "Just the words.");
         assert_eq!(text_of(r#"{"text":""}"#), "");
+    }
+
+    #[test]
+    fn prefers_downloaded_whistle_and_falls_back_to_bundled() {
+        let base = std::env::temp_dir().join(format!("wrat-whistle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let downloaded = base.join("downloaded");
+        let bundled = base.join("bundled");
+        std::fs::create_dir_all(&downloaded).unwrap();
+        std::fs::create_dir_all(&bundled).unwrap();
+
+        // Neither populated -> None.
+        assert_eq!(resolve_dir_from(&downloaded, Some(&bundled)), None);
+
+        // Bundled populated, downloaded empty -> falls back to bundled.
+        std::fs::write(bundled.join(WHISTLE_RUNNER.2), b"r").unwrap();
+        std::fs::write(bundled.join(WHISTLE_WEIGHTS.2), b"w").unwrap();
+        assert_eq!(
+            resolve_dir_from(&downloaded, Some(&bundled)),
+            Some(bundled.clone())
+        );
+
+        // Partial downloaded copy still falls back to bundled.
+        std::fs::write(downloaded.join(WHISTLE_RUNNER.2), b"r").unwrap();
+        assert_eq!(
+            resolve_dir_from(&downloaded, Some(&bundled)),
+            Some(bundled.clone())
+        );
+
+        // Complete downloaded copy wins over bundled.
+        std::fs::write(downloaded.join(WHISTLE_WEIGHTS.2), b"w").unwrap();
+        assert_eq!(
+            resolve_dir_from(&downloaded, Some(&bundled)),
+            Some(downloaded.clone())
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

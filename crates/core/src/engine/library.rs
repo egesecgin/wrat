@@ -444,6 +444,29 @@ pub fn whistle_dir() -> PathBuf {
     root().join("whistle")
 }
 
+/// The folder where a bundled copy of Whistle lives inside a macOS `.app`
+/// (`Wrat.app/Contents/Resources/whistle`), when both the runner and weights
+/// are present there.
+pub fn bundled_whistle_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    bundled_whistle_dir_from(&exe)
+}
+
+fn bundled_whistle_dir_from(exe: &Path) -> Option<PathBuf> {
+    let dir = exe.parent()?.parent()?.join("Resources").join("whistle");
+    let runner = dir.join(WHISTLE_RUNNER.2);
+    let weights = dir.join(WHISTLE_WEIGHTS.2);
+    (runner.is_file() && weights.is_file()).then_some(dir)
+}
+
+fn whistle_bundled_bytes(dir: &Path) -> u64 {
+    [WHISTLE_RUNNER.2, WHISTLE_WEIGHTS.2]
+        .iter()
+        .filter_map(|name| std::fs::metadata(dir.join(name)).ok())
+        .map(|m| m.len())
+        .sum()
+}
+
 /// The files `id` is made of, when it is a model wrat downloads itself.
 pub fn files(engine: &str, id: &str) -> Option<Vec<File>> {
     match engine {
@@ -505,11 +528,17 @@ pub fn files(engine: &str, id: &str) -> Option<Vec<File>> {
 }
 
 /// The folder a downloaded model sits in, once all of it is here (what the
-/// MLX tools are handed instead of a repo name).
+/// MLX tools are handed instead of a repo name). For Whistle, falls back to a
+/// bundled copy inside the app bundle when not downloaded.
 pub fn local_dir(engine: &str, id: &str) -> Option<PathBuf> {
     let files = files(engine, id)?;
-    on_disk(&files)?;
-    files.last()?.dest.parent().map(Path::to_path_buf)
+    if on_disk(&files).is_some() {
+        return files.last()?.dest.parent().map(Path::to_path_buf);
+    }
+    if engine == "whistle" && id == "whistle" {
+        return bundled_whistle_dir();
+    }
+    None
 }
 
 fn on_disk(files: &[File]) -> Option<u64> {
@@ -601,17 +630,28 @@ pub fn list(engine: &str) -> Vec<Model> {
             })
             .collect(),
         "whistle" => match files("whistle", "whistle") {
-            Some(f) => vec![Model {
-                engine: "whistle",
-                id: "whistle".into(),
-                label: "whistle".into(),
-                speed: Speed::Fastest,
-                languages: "7 languages",
-                bytes: f.iter().map(|f| f.bytes).sum(),
-                host: HOST,
-                featured: true,
-                state: state_of(&f),
-            }],
+            Some(f) => {
+                let mut state = state_of(&f);
+                if state == State::Missing {
+                    if let Some(dir) = bundled_whistle_dir() {
+                        state = State::Ready {
+                            on_disk: whistle_bundled_bytes(&dir),
+                            removable: false,
+                        };
+                    }
+                }
+                vec![Model {
+                    engine: "whistle",
+                    id: "whistle".into(),
+                    label: "whistle".into(),
+                    speed: Speed::Fastest,
+                    languages: "7 languages",
+                    bytes: f.iter().map(|f| f.bytes).sum(),
+                    host: HOST,
+                    featured: true,
+                    state,
+                }]
+            }
             None => Vec::new(),
         },
         _ => Vec::new(),
@@ -1055,5 +1095,28 @@ mod tests {
         assert!(list("whispercpp")
             .iter()
             .any(|m| m.id == recommended("whispercpp")));
+    }
+
+    #[test]
+    fn bundled_whistle_resolves_relative_to_app_bundle_exe() {
+        let root = scratch("whistle-bundle");
+        let exe = root.join("Wrat.app/Contents/MacOS/wrat-app");
+        let res = root.join("Wrat.app/Contents/Resources/whistle");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&res).unwrap();
+
+        // Missing both files -> None.
+        assert_eq!(bundled_whistle_dir_from(&exe), None);
+
+        // Only one file present -> still None.
+        std::fs::write(res.join(WHISTLE_RUNNER.2), b"runner").unwrap();
+        assert_eq!(bundled_whistle_dir_from(&exe), None);
+
+        // Both files present -> resolves to Resources/whistle and counts bytes.
+        std::fs::write(res.join(WHISTLE_WEIGHTS.2), b"weights-data").unwrap();
+        assert_eq!(bundled_whistle_dir_from(&exe), Some(res.clone()));
+        assert_eq!(whistle_bundled_bytes(&res), 6 + 12);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }
