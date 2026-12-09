@@ -6,6 +6,8 @@ into that version's heading.
 
 ## Unreleased
 
+## 0.4.0 - 2026-12-09
+
 ### New
 
 - Bundled Cactus Whistle fallback (`Contents/Resources/whistle`) so Wrat.app works offline immediately with zero downloads.
