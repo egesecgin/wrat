@@ -74,11 +74,11 @@ fn write(path: &Path, text: &str, at: &Local, heading: Option<&str>) -> std::io:
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .read(true)
-        .open(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true).read(true);
+    // The file is yours: one that others may read stays that way.
+    crate::private::owner_only(&mut options);
+    let mut file = options.open(path)?;
     let mut have = Vec::new();
     file.seek(SeekFrom::Start(0))?;
     file.read_to_end(&mut have)?;
@@ -193,6 +193,21 @@ mod tests {
             std::fs::read_to_string(&daily).unwrap(),
             "- 09:05 One\n- 09:05 Two\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_file_is_yours_alone_and_an_old_one_keeps_its_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wrat-note-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("Notes.md");
+        write(&path, "one", &AT, None).unwrap();
+        assert_eq!(crate::private::mode(&path), Some(0o600));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write(&path, "two", &AT, None).unwrap();
+        assert_eq!(crate::private::mode(&path), Some(0o644));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

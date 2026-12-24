@@ -481,7 +481,7 @@ fn write_up(
         "{:04}-{:02}-{:02} {:02}.{:02}.md",
         at.year, at.month, at.day, at.hour, at.minute
     );
-    let (path, mut file) = segments::new_file(&folder(cfg, audio.started()).join(name))?;
+    let (path, mut file) = segments::new_file(&folder(cfg, audio.started()).join(name), true)?;
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|e| format!("could not write {}: {e}", path.display()))?;

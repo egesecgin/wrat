@@ -83,7 +83,9 @@ pub fn redact(text: String, secret: Option<&str>) -> String {
     }
 }
 
-fn owner_only(o: &mut OpenOptions) {
+/// Whatever these options create is owner-only. A file that is there already
+/// keeps the mode it has.
+pub(crate) fn owner_only(o: &mut OpenOptions) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

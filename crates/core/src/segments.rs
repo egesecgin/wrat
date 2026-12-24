@@ -519,14 +519,15 @@ pub fn save(
     title: &str,
     to: &Path,
 ) -> Result<PathBuf, String> {
-    let (path, mut file) = new_file(to)?;
+    let (path, mut file) = new_file(to, false)?;
     file.write_all(write(segments, format, title).as_bytes())
         .map_err(|e| format!("could not write {}: {e}", path.display()))?;
     Ok(path)
 }
 
-/// Create `to`, or the first "name 2", "name 3" that is free.
-pub(crate) fn new_file(to: &Path) -> Result<(PathBuf, std::fs::File), String> {
+/// Create `to`, or the first "name 2", "name 3" that is free. `private`: only
+/// for you to read.
+pub(crate) fn new_file(to: &Path, private: bool) -> Result<(PathBuf, std::fs::File), String> {
     let failed = |e: std::io::Error| format!("could not write {}: {e}", to.display());
     if let Some(dir) = to.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir).map_err(failed)?;
@@ -539,10 +540,12 @@ pub(crate) fn new_file(to: &Path) -> Result<(PathBuf, std::fs::File), String> {
             1 => to.to_path_buf(),
             n => to.with_file_name(format!("{stem} {n}{ext}")),
         };
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        if private {
+            crate::private::owner_only(&mut options);
+        }
+        let made = options.open(&path);
         match made {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
