@@ -4,6 +4,8 @@
 //! to a server on some networks; and `WRAT_HOME` moves everything elsewhere,
 //! which `HOME` does on the other systems and Windows has no variable for.
 
+#[cfg(any(windows, test))]
+use std::path::Path;
 use std::path::PathBuf;
 
 #[cfg(windows)]
@@ -26,7 +28,67 @@ pub fn config_dir() -> Option<PathBuf> {
 /// Everything else that is kept: `~/Library/Application Support`,
 /// `~/.local/share`, `%LOCALAPPDATA%`.
 pub fn data_dir() -> Option<PathBuf> {
-    moved("data").or_else(dirs::data_local_dir)
+    if let Some(moved) = moved("data") {
+        return Some(moved);
+    }
+    let dir = dirs::data_local_dir()?;
+    #[cfg(windows)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            if let Some(old) = dirs::data_dir() {
+                carry_over(&old.join("wrat"), &dir.join("wrat"));
+            }
+        });
+    }
+    Some(dir)
+}
+
+/// Bring what an older wrat kept in the roaming AppData to where it is looked
+/// for now. The settings are in that folder too and stay, so it goes piece by
+/// piece; one that is in the new place already is left alone.
+#[cfg(any(windows, test))]
+fn carry_over(old: &Path, new: &Path) {
+    /// The rest is written anew at every start.
+    const KEPT: [&str; 3] = ["history.jsonl", "recordings", "models"];
+    for name in KEPT {
+        let (from, to) = (old.join(name), new.join(name));
+        if !from.exists() || to.exists() || crate::private::dir(new).is_err() {
+            continue;
+        }
+        if std::fs::rename(&from, &to).is_ok() {
+            continue;
+        }
+        // On another drive. Under a name of its own until all of it is there.
+        let part = new.join(format!("{name}.{}.part", std::process::id()));
+        if copy(&from, &part).is_ok() && std::fs::rename(&part, &to).is_ok() {
+            let _ = remove(&from);
+        } else {
+            let _ = remove(&part);
+        }
+    }
+}
+
+#[cfg(any(windows, test))]
+fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
+    if !from.is_dir() {
+        return std::fs::copy(from, to).map(|_| ());
+    }
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        copy(&entry.path(), &to.join(entry.file_name()))?;
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+fn remove(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
 }
 
 /// What can be fetched again: `~/Library/Caches`, `~/.cache`, `%LOCALAPPDATA%`.
@@ -69,7 +131,36 @@ fn unprefixed(path: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::unprefixed;
+    use super::{carry_over, copy, unprefixed};
+
+    #[test]
+    fn data_of_an_older_wrat_is_carried_over_once() {
+        let root = std::env::temp_dir().join(format!("wrat-carry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (old, new) = (root.join("roaming"), root.join("local"));
+        std::fs::create_dir_all(old.join("recordings/more")).unwrap();
+        for name in ["config.json", "history.jsonl", "recordings/more/a.m4a"] {
+            std::fs::write(old.join(name), name).unwrap();
+        }
+        // The folder is there already: the downloads cache is in it.
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("update-wrat.json"), "{}").unwrap();
+        carry_over(&old, &new);
+        let read = |path: std::path::PathBuf| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(new.join("history.jsonl")), "history.jsonl");
+        assert!(new.join("recordings/more/a.m4a").is_file());
+        assert!(!old.join("history.jsonl").exists() && !old.join("recordings").exists());
+        assert!(old.join("config.json").is_file(), "the settings stay");
+        // An old one that turns up later does not replace the new one.
+        std::fs::write(old.join("history.jsonl"), "older").unwrap();
+        carry_over(&old, &new);
+        assert_eq!(read(new.join("history.jsonl")), "history.jsonl");
+        assert_eq!(read(old.join("history.jsonl")), "older");
+        // What happens on another drive.
+        copy(&new.join("recordings"), &root.join("copied")).unwrap();
+        assert!(root.join("copied/more/a.m4a").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_verbatim_windows_path_reads_as_an_ordinary_one() {
