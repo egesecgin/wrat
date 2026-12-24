@@ -8,28 +8,40 @@ into that version's heading.
 
 ### New
 
-- Release builds for Windows x86_64 and Linux arm64, and a PowerShell
-  installer. `wrat update` replaces the Windows build while it runs.
-- Windows: the hotkey listener hears its hotkeys, runs without a window and
-  writes `daemon.log`. Pasting goes to the window you came from and nowhere
-  else. System audio keeps its pauses.
-- On Wayland, pressing a compositor binding for `wrat --hotkey` again stops
-  the take. It used to open a second window.
+- Words appear while you talk, from a small speech model on your machine.
+- `wrat meeting` records a call and writes down who said what, with a summary.
+- A meeting shows what is being said, and one cut short can be written up later.
+- Subtitles: `wrat film.mp4 --srt`, also `--vtt`, `--md` and `--txt`.
+- `wrat note` adds a take to a Markdown file, such as an Obsidian daily note.
+- Say "new line", "new paragraph" or "scratch that" to shape the text.
+- Ending with "send it" can press Return after the paste. Off until turned on.
+- `r` in the history rewrites an old take, `u` brings back what you said.
+- `wrat paste-last`, or a hotkey of your choice, pastes the last take again.
+- Builds for Windows x86_64 and Linux arm64, and a PowerShell installer.
+- `wrat update` works on Windows, also while wrat runs.
 
 ### Changed
 
-- Linux and Windows no longer propose `ctrl+x` as the hotkey: it took Cut away
-  from every other app. One you already chose is kept.
-- On Wayland, setup offers compositor bindings and not the listener, which
-  hears keys there only while an X11 window has the focus.
-- The Linux x86_64 build runs on any processor with AVX2. It was built for
-  whatever the build machine had.
+- Linux and Windows no longer propose `ctrl+x`, which took Cut away everywhere.
+- On Wayland, setup offers bindings for your compositor and not the listener.
+- The Linux x86_64 build runs on any processor with AVX2.
+- An update check without an answer says so. It used to say "up to date".
 
 ### Fixed
 
-- Linux: with no `wl-copy`, `xclip` or `xsel` installed, copied text was gone
-  at once. It now stays while wrat runs.
-- Linux on X11: tapping the hotkey again brings the wrat window to the front.
+- Takes saved while the history is being edited are no longer lost.
+- Deleting a take in the history removes that take and nothing else.
+- Files opened in the terminal go through the dictionary and the rewrite.
+- Long files opened in the terminal are cut up for cloud engines.
+- ElevenLabs and Whistle are told the language you chose.
+- A hotkey with a typo in it no longer stops the other hotkeys.
+- A key combination taken from another shortcut is no longer bound to both.
+- Windows: the listener hears its hotkeys and runs without a window.
+- Windows: pasting goes to the window you came from and nowhere else.
+- Windows: pauses in system audio are kept.
+- Wayland: a second press of a `wrat --hotkey` binding stops the take.
+- Linux: copied text stays while wrat runs when no clipboard tool is there.
+- X11: tapping the hotkey again brings the wrat window to the front.
 
 ## 0.4.0 - 2026-12-09
 
