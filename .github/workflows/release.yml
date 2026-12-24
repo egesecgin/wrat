@@ -77,7 +77,7 @@ jobs:
       - name: An older processor gets a sentence and no crash
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
-          sudo apt-get install -y qemu-user
+          sudo apt-get install -y qemu-user ffmpeg
           scripts/ci/old-processor.sh "target/${{ matrix.target }}/release/wrat"
       - name: Sign (macOS, when a Developer ID certificate is set up)
         if: runner.os == 'macOS'
