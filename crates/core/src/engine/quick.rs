@@ -112,30 +112,34 @@ impl Drop for Ear {
     }
 }
 
-/// `text` without the notes Whisper writes for sounds: "[BLANK_AUDIO]",
-/// "(music)", "*coughs*", "♪".
+/// `text`, or nothing when all of it is what Whisper writes for sounds:
+/// "[BLANK_AUDIO]", "(soft music)", "*coughs*", "♪". With a word outside of
+/// them it stays whole: people say things that are written in brackets too.
 pub(crate) fn spoken(text: &str) -> String {
-    let mut out = String::new();
-    let mut until: Option<char> = None;
-    for c in text.chars() {
-        match until {
-            Some(end) if c == end => until = None,
-            Some(_) => {}
-            None => match c {
-                '[' => until = Some(']'),
-                '(' => until = Some(')'),
-                '*' => until = Some('*'),
-                '♪' => {}
-                _ => out.push(c),
-            },
+    let mut rest = text.trim();
+    while let Some(c) = rest.chars().next() {
+        let end = match c {
+            '[' => ']',
+            '(' => ')',
+            '*' => '*',
+            _ if c.is_alphanumeric() => return super::one_line(text),
+            _ => {
+                rest = &rest[c.len_utf8()..];
+                continue;
+            }
+        };
+        let inside = &rest[c.len_utf8()..];
+        match inside.split_once(end) {
+            Some((note, after)) if sound(note) => rest = after,
+            _ => rest = inside,
         }
     }
-    let out = super::one_line(&out);
-    if out.chars().any(char::is_alphanumeric) {
-        out
-    } else {
-        String::new()
-    }
+    String::new()
+}
+
+/// A few words that are no sentence.
+fn sound(note: &str) -> bool {
+    note.split_whitespace().count() <= 6 && !note.contains(['.', ',', '?', '!'])
 }
 
 #[cfg(test)]
@@ -177,8 +181,19 @@ mod tests {
     #[test]
     fn notes_about_sounds_are_not_words() {
         assert_eq!(spoken("[BLANK_AUDIO]"), "");
-        assert_eq!(spoken(" (soft music) Hello there. [Music]"), "Hello there.");
+        assert_eq!(spoken("(soft music) [Music] *coughs*"), "");
+        assert_eq!(spoken("[ Silence ]."), "");
         assert_eq!(spoken("..."), "");
         assert_eq!(spoken("♪ ♪"), "");
+        // Anything with words of its own keeps all of them.
+        for said in [
+            "The price (including tax) is ninety.",
+            "Five * three is fifteen, and Jonas pays the rest.",
+            "Option (a is out. We signed with the other firm.",
+            "(Yes, that one.)",
+            "(soft music) Hello there. [Music]",
+        ] {
+            assert_eq!(spoken(said), said);
+        }
     }
 }

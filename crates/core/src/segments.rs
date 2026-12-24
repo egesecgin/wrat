@@ -878,4 +878,36 @@ mod tests {
         assert_eq!(names[2], dir.join("My talk 3.srt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Brackets and stars are words' too: none of them goes, whatever it is
+    /// next to. A piece that is only a sound is not a line.
+    #[test]
+    fn words_in_brackets_stay_in_the_text() {
+        let path = std::env::temp_dir().join(format!("wrat-brackets-{}.wav", std::process::id()));
+        crate::audio::write_private_wav(&path, &[voice(3000), hush(1500)].concat()).unwrap();
+        for (said, want) in [
+            ("The price (including tax) is ninety.", None),
+            ("Option (a is out. We signed with the other firm.", None),
+            ("[Music]", Some("")),
+        ] {
+            let job = Job {
+                wav: path.clone(),
+                model: String::new(),
+                language: None,
+                api_key: None,
+                hint: None,
+            };
+            let got = transcribe_with(
+                "groq",
+                &job,
+                &Percent::of(&AtomicU8::new(0)),
+                &AtomicBool::new(false),
+                &|_: &str, _: &Job| Ok(said.to_string()),
+            )
+            .unwrap();
+            let text: Vec<&str> = got.iter().map(|s| s.text.as_str()).collect();
+            assert_eq!(text.join(" "), want.unwrap_or(said));
+        }
+        let _ = std::fs::remove_file(&path);
+    }
 }
