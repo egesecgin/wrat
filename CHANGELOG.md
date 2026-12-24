@@ -6,6 +6,8 @@ into that version's heading.
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-24
+
 ### New
 
 - Words appear while you talk, from a small speech model on your machine.
