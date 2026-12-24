@@ -45,8 +45,11 @@ pub fn run(args: Vec<String>) -> i32 {
             return 0;
         }
         Ok(Found::Newer(r)) => r,
-        Err(why) => {
-            eprintln!("wrat update: {why}");
+        Err(missed) => {
+            eprintln!("{missed}");
+            if let Some(known) = missed.known {
+                eprintln!("wrat {known} was out at the last check");
+            }
             return 1;
         }
     };

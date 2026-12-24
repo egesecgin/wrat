@@ -18,9 +18,9 @@
 //! }
 //! ```
 //!
-//! No answer (offline), a 404 (nothing released yet) and a private repository
-//! (also a 404 without a token) all mean "no update": nobody is told about a
-//! failure they can do nothing about.
+//! A 404 (nothing released yet, or a private repository) means "no update".
+//! No answer or a bad one means "could not check": the day does not count as
+//! checked, and a newer version found earlier is still known.
 //!
 //! What is downloaded must match the feed's sha256 before anything else
 //! happens to it. The Mac app goes further: the new bundle must carry a valid
@@ -52,6 +52,8 @@ const DOWNLOAD_LIMIT: u64 = 1 << 30;
 const NOTES_LIMIT: usize = 8000;
 /// How often a check is due.
 pub const DAILY: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long after a check that failed the next one is due.
+pub const RETRY: Duration = Duration::from_secs(60 * 60);
 
 /// Which wrat: each has its own repository, releases and feed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,7 +333,7 @@ fn join(base: &str, location: &str) -> String {
 
 #[derive(Debug)]
 enum Fetch {
-    /// 404 and its kin: nothing there, or nothing we may see.
+    /// 404: nothing there, or nothing we may see.
     Missing,
     /// No answer, or one that isn't usable.
     Failed(String),
@@ -355,7 +357,7 @@ fn get(url: &str, rules: &Rules, read_timeout: Duration) -> Result<ureq::Respons
         }
         let resp = match agent.get(&url).call() {
             Ok(r) => r,
-            Err(ureq::Error::Status(401 | 403 | 404 | 410, _)) => return Err(Fetch::Missing),
+            Err(ureq::Error::Status(404 | 410, _)) => return Err(Fetch::Missing),
             Err(ureq::Error::Status(code, _)) => {
                 return Err(Fetch::Failed(format!("GitHub answered {code}")))
             }
@@ -539,52 +541,90 @@ pub enum Found {
     Newer(Release),
 }
 
-/// Ask GitHub whether there is a newer `product` than `current`. Offline,
-/// nothing released and a private repository are all `UpToDate`; `Err` is
-/// only for an answer that came back wrong (a broken feed, a refused
-/// address), worth one line to someone who pressed "Check now".
-pub fn check(product: Product, current: &str) -> Result<Found, String> {
-    let rules = Rules::current();
-    let found = match get(&product.feed_url(&rules), &rules, Duration::from_secs(20)) {
-        Ok(resp) => {
-            let mut body = Vec::new();
-            resp.into_reader()
-                .take(FEED_LIMIT as u64 + 1)
-                .read_to_end(&mut body)
-                .map_err(|e| e.to_string())?;
-            let release = parse_feed(&body, product, &platform(), os_version().as_deref(), &rules)?;
-            if is_newer(&release.version, current) {
-                Found::Newer(release)
-            } else {
-                Found::UpToDate
-            }
-        }
-        Err(Fetch::Missing) => Found::UpToDate,
-        Err(Fetch::Failed(why)) if why.starts_with("refused") => return Err(why),
-        // Offline, a timeout, a captive portal: not worth a word.
-        Err(Fetch::Failed(_)) => Found::UpToDate,
-    };
-    let latest = match &found {
-        Found::Newer(r) => Some(r.version.clone()),
-        Found::UpToDate => None,
-    };
-    write_stamp(
-        product,
-        &Stamp {
+/// A check that got no usable answer: offline, a server error, a broken feed.
+/// Whether there is a newer version is not known.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unchecked {
+    /// One short line, without "could not check" in it.
+    pub why: String,
+    /// A newer version that an earlier check found.
+    pub known: Option<String>,
+}
+
+impl std::fmt::Display for Unchecked {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Could not check: {}", self.why)
+    }
+}
+
+/// Ask GitHub whether there is a newer `product` than `current`. Nothing
+/// released and a private repository are both `UpToDate`. After an
+/// `Unchecked` the next check is due in an hour, and what the last good one
+/// found is kept.
+pub fn check(product: Product, current: &str) -> Result<Found, Unchecked> {
+    check_at(product, current, &Rules::current(), stamp_path(product))
+}
+
+fn check_at(
+    product: Product,
+    current: &str,
+    rules: &Rules,
+    stamp_at: Option<PathBuf>,
+) -> Result<Found, Unchecked> {
+    let found = look(product, current, rules);
+    let before = stamp_at.as_deref().and_then(stamp_in).unwrap_or_default();
+    let stamp = match &found {
+        Ok(found) => Stamp {
             checked: now(),
-            latest,
+            failed: 0,
+            latest: match found {
+                Found::Newer(r) => Some(r.version.clone()),
+                Found::UpToDate => None,
+            },
         },
-    );
-    Ok(found)
+        Err(_) => Stamp {
+            failed: now(),
+            ..before
+        },
+    };
+    if let Some(path) = &stamp_at {
+        write_stamp(path, &stamp);
+    }
+    found.map_err(|why| Unchecked {
+        why,
+        known: stamp.latest.filter(|v| is_newer(v, current)),
+    })
+}
+
+fn look(product: Product, current: &str, rules: &Rules) -> Result<Found, String> {
+    let resp = match get(&product.feed_url(rules), rules, Duration::from_secs(20)) {
+        Ok(resp) => resp,
+        Err(Fetch::Missing) => return Ok(Found::UpToDate),
+        Err(Fetch::Failed(why)) => return Err(why),
+    };
+    let mut body = Vec::new();
+    resp.into_reader()
+        .take(FEED_LIMIT as u64 + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| e.to_string())?;
+    let release = parse_feed(&body, product, &platform(), os_version().as_deref(), rules)?;
+    Ok(if is_newer(&release.version, current) {
+        Found::Newer(release)
+    } else {
+        Found::UpToDate
+    })
 }
 
 // ── the daily stamp ─────────────────────────────────────────────────────────
 
-/// When the last check ran and what it found newer, if anything.
+/// When the last good check ran and what it found newer, if anything.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     /// Seconds since the epoch.
     pub checked: u64,
+    /// When a check failed since then, 0 if none did.
+    #[serde(default)]
+    pub failed: u64,
     pub latest: Option<String>,
 }
 
@@ -604,28 +644,30 @@ fn stamp_path(product: Product) -> Option<PathBuf> {
 }
 
 pub fn read_stamp(product: Product) -> Option<Stamp> {
-    let body = std::fs::read(stamp_path(product)?).ok()?;
-    serde_json::from_slice(&body).ok()
+    stamp_in(&stamp_path(product)?)
 }
 
-fn write_stamp(product: Product, stamp: &Stamp) {
-    let Some(path) = stamp_path(product) else {
-        return;
-    };
+fn stamp_in(path: &Path) -> Option<Stamp> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+fn write_stamp(path: &Path, stamp: &Stamp) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Ok(body) = serde_json::to_vec(stamp) {
         let tmp = path.with_extension("json.part");
         if std::fs::write(&tmp, body).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+            let _ = std::fs::rename(&tmp, path);
         }
     }
 }
 
-/// A day or more since the last check (or never checked).
+/// A day or more since the last good check (or never checked), and an hour or
+/// more since one that failed.
 pub fn due(stamp: Option<&Stamp>, at: u64) -> bool {
-    stamp.is_none_or(|s| at.saturating_sub(s.checked) >= DAILY.as_secs() || s.checked > at)
+    let past = |then: u64, gap: Duration| then > at || at - then >= gap.as_secs();
+    stamp.is_none_or(|s| past(s.checked, DAILY) && (s.failed == 0 || past(s.failed, RETRY)))
 }
 
 /// The newer version the last check found, if it is still newer than
@@ -639,7 +681,7 @@ pub fn disabled_by_env() -> bool {
     std::env::var("WRAT_NO_UPDATE_CHECK").is_ok_and(|v| !v.is_empty() && v != "0")
 }
 
-/// Check in the background if a day has passed since the last check.
+/// Check in the background if one is `due`.
 /// Returns at once; the result lands in the stamp.
 pub fn refresh_if_due(product: Product, current: &str) {
     if !due(read_stamp(product).as_ref(), now()) {
@@ -1762,6 +1804,105 @@ mod tests {
         );
     }
 
+    /// Answer one request on a port of this machine; what the check makes of
+    /// it. No `answer`: nobody is listening.
+    fn checked(answer: Option<&str>, stamp: &Path) -> Result<Found, Unchecked> {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let answer = answer.map(|a| a.replace("ORIGIN", &origin));
+        let rules = Rules { origin, test: true };
+        let serving = match answer {
+            Some(answer) => Some(std::thread::spawn(move || {
+                let (mut to, _) = server.accept().unwrap();
+                let mut asked = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !asked.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let n = to.read(&mut buf).unwrap();
+                    assert!(n > 0, "the request was cut short");
+                    asked.extend_from_slice(&buf[..n]);
+                }
+                to.write_all(answer.as_bytes()).unwrap();
+            })),
+            None => {
+                drop(server);
+                None
+            }
+        };
+        let found = check_at(Product::Terminal, "0.4.0", &rules, Some(stamp.into()));
+        if let Some(serving) = serving {
+            serving.join().unwrap();
+        }
+        found
+    }
+
+    fn http(status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    /// The feed of a release. ORIGIN is the server's own address.
+    fn released(version: &str) -> String {
+        let body = format!(
+            r#"{{"version":"{version}","platforms":{{"{}":{{"url":"ORIGIN/{OWNER}/wrat/releases/download/v{version}/wrat.tar.gz","sha256":"{}"}}}}}}"#,
+            platform(),
+            "a".repeat(64)
+        );
+        // No length: the end of the connection is the end of the body.
+        format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}")
+    }
+
+    #[test]
+    fn a_check_without_an_answer_is_not_up_to_date() {
+        let dir = scratch("check");
+        let stamp = dir.join("stamp.json");
+        let garbage = http("200 OK", "<html>Log in to the airport</html>");
+        let broken = http("500 Oops", "");
+        for answer in [None, Some(&garbage), Some(&broken)] {
+            let _ = std::fs::remove_file(&stamp);
+            let missed = checked(answer.map(String::as_str), &stamp).unwrap_err();
+            assert_eq!(missed.known, None);
+            assert!(!missed.why.is_empty());
+            let left = stamp_in(&stamp).unwrap();
+            assert_eq!(left.checked, 0, "the day is not checked");
+            assert!(left.failed > 0);
+            assert!(!due(Some(&left), left.failed + 60), "not at every start");
+            assert!(due(Some(&left), left.failed + RETRY.as_secs()));
+        }
+        // Nothing released is an answer.
+        let none = checked(Some(&http("404 Not Found", "")), &stamp);
+        assert_eq!(none, Ok(Found::UpToDate));
+        let left = stamp_in(&stamp).unwrap();
+        assert!(left.checked > 0 && left.failed == 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_newer_version_stays_known_while_offline() {
+        let dir = scratch("known");
+        let stamp = dir.join("stamp.json");
+        let found = checked(Some(&released("0.5.0")), &stamp).unwrap();
+        assert!(matches!(found, Found::Newer(r) if r.version == "0.5.0"));
+        let good = stamp_in(&stamp).unwrap();
+        let garbage = http("200 OK", "{}");
+        for answer in [None, Some(garbage.as_str())] {
+            let missed = checked(answer, &stamp).unwrap_err();
+            assert_eq!(missed.known.as_deref(), Some("0.5.0"));
+            let left = stamp_in(&stamp).unwrap();
+            assert_eq!(left.latest.as_deref(), Some("0.5.0"));
+            assert_eq!(left.checked, good.checked);
+        }
+        // This version has caught up with it: nothing to know.
+        let found = checked(Some(&released("0.4.0")), &stamp);
+        assert_eq!(found, Ok(Found::UpToDate));
+        assert_eq!(stamp_in(&stamp).unwrap().latest, None);
+        // A stamp from before `failed` was there still reads.
+        std::fs::write(&stamp, r#"{"checked":5,"latest":"0.5.0"}"#).unwrap();
+        assert_eq!(stamp_in(&stamp).unwrap().failed, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_check_is_due_daily() {
         let day = DAILY.as_secs();
@@ -1769,14 +1910,16 @@ mod tests {
         assert!(!due(
             Some(&Stamp {
                 checked: 1000,
-                latest: None
+                latest: None,
+                ..Default::default()
             }),
             1000 + day - 1
         ));
         assert!(due(
             Some(&Stamp {
                 checked: 1000,
-                latest: None
+                latest: None,
+                ..Default::default()
             }),
             1000 + day
         ));
@@ -1784,10 +1927,19 @@ mod tests {
         assert!(due(
             Some(&Stamp {
                 checked: 5000,
-                latest: None
+                latest: None,
+                ..Default::default()
             }),
             1000
         ));
+        // After a failed one, in an hour, whenever the last good one was.
+        let offline = Stamp {
+            checked: 1000,
+            failed: 1000 + day,
+            latest: None,
+        };
+        assert!(!due(Some(&offline), 1000 + day + RETRY.as_secs() - 1));
+        assert!(due(Some(&offline), 1000 + day + RETRY.as_secs()));
         assert!(os_older("12.7", "13.0"));
         assert!(!os_older("13", "13.0"));
         assert!(!os_older("15.1", "12.0"));
