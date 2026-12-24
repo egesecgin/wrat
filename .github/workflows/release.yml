@@ -22,6 +22,11 @@ env:
   CARGO_TERM_COLOR: always
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
+defaults:
+  run:
+    # Git's bash on Windows, so one script serves every system.
+    shell: bash
+
 jobs:
   build:
     strategy:
@@ -34,6 +39,10 @@ jobs:
             target: x86_64-apple-darwin
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -48,10 +57,20 @@ jobs:
           fi
       - name: Linux build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libclang-dev cmake
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      # whisper.cpp builds for the processor it is built on unless told not
+      # to, and the runner's has instructions other people's do not. Off, it
+      # asks for AVX2 on x86_64 (2013 and later).
+      - name: Build for more than this machine's processor
+        if: runner.os != 'macOS'
+        run: echo "GGML_NATIVE=OFF" >> "$GITHUB_ENV"
+      # Without this wrat.exe needs the Visual C++ runtime installed.
+      - name: Link the C runtime in (Windows)
+        if: runner.os == 'Windows'
+        run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} -p wrat
       - name: Sign (macOS, when a Developer ID certificate is set up)
@@ -79,12 +98,24 @@ jobs:
             xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
           fi
       - name: Package
+        env:
+          # Licence texts are not all in the Windows code page.
+          PYTHONUTF8: "1"
         run: |
+          exe=wrat
+          if [ "$RUNNER_OS" = Windows ]; then exe=wrat.exe; fi
           mkdir -p dist stage
-          cp "target/${{ matrix.target }}/release/wrat" stage/wrat
+          cp "target/${{ matrix.target }}/release/$exe" "stage/$exe"
           cp LICENSE README.md stage/
-          python3 scripts/third-party-licenses.py --target ${{ matrix.target }} > stage/THIRD-PARTY-LICENSES.txt
-          tar -czf "dist/wrat-${{ matrix.target }}.tar.gz" -C stage wrat LICENSE README.md THIRD-PARTY-LICENSES.txt
+          python=$(command -v python3 || command -v python)
+          "$python" scripts/third-party-licenses.py --target ${{ matrix.target }} > stage/THIRD-PARTY-LICENSES.txt
+          # Starts at all: no missing library, no unknown instruction.
+          if [ "$RUNNER_OS" != macOS ]; then "stage/$exe" --version; fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            (cd stage && 7z a -tzip "../dist/wrat-${{ matrix.target }}.zip" "$exe" LICENSE README.md THIRD-PARTY-LICENSES.txt)
+          else
+            tar -czf "dist/wrat-${{ matrix.target }}.tar.gz" -C stage "$exe" LICENSE README.md THIRD-PARTY-LICENSES.txt
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: wrat-${{ matrix.target }}
@@ -115,12 +146,14 @@ jobs:
           ' CHANGELOG.md > notes.md
           [ -s notes.md ] || echo "wrat $version" > notes.md
           cd dist
-          sha256sum wrat-*.tar.gz > SHA256SUMS
+          sha256sum wrat-*.tar.gz wrat-*.zip > SHA256SUMS
           cd ..
           python3 scripts/make-feed.py --repo wrat --version "$version" --notes notes.md \
             --asset macos-aarch64=dist/wrat-aarch64-apple-darwin.tar.gz \
             --asset macos-x86_64=dist/wrat-x86_64-apple-darwin.tar.gz \
             --asset linux-x86_64=dist/wrat-x86_64-unknown-linux-gnu.tar.gz \
+            --asset linux-aarch64=dist/wrat-aarch64-unknown-linux-gnu.tar.gz \
+            --asset windows-x86_64=dist/wrat-x86_64-pc-windows-msvc.zip \
             --minimum-os macos=11.0 > dist/latest.json
           cat dist/latest.json
       - name: Draft release

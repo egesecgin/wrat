@@ -1,9 +1,10 @@
 name: ci
 
-# Pull requests and by hand only: pushes to a private repository would spend
-# Actions minutes on every commit.
+# Pull requests, every push to main, and any branch by hand.
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -16,31 +17,86 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+defaults:
+  run:
+    # Git's bash on Windows, so one script serves every system.
+    shell: bash
+
 jobs:
   check:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-22.04]
+        os: [macos-15, ubuntu-22.04, ubuntu-22.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      # libclang is for whisper-rs's bindings, ffmpeg for the tests that
+      # convert audio.
       - name: Linux build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libclang-dev cmake ffmpeg
+      - name: ffmpeg on Windows
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress -y
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+      # The checks do not depend on each other: one failing still runs the
+      # rest, so a run says everything that is wrong.
       - name: fmt
         run: cargo fmt --all --check
       - name: clippy
+        if: ${{ !cancelled() }}
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: tests
+        if: ${{ !cancelled() }}
         run: |
-          # Tests write settings: give them a home of their own.
-          HOME=$(mktemp -d)
-          export HOME
-          cargo test --workspace --locked
-      - name: installer script
-        run: sh -n install.sh && sh -n scripts/release.sh
+          # Tests write settings: give them a home of their own. Windows has no
+          # HOME to move, WRAT_HOME stands in for it there. Elsewhere rustup
+          # and cargo have to be told where they were.
+          home=$(mktemp -d)
+          if [ "$RUNNER_OS" = Windows ]; then
+            WRAT_HOME=$(cygpath -w "$home")
+            export WRAT_HOME
+          else
+            export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+            export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+            export HOME="$home"
+          fi
+          cargo test --workspace --locked --no-fail-fast
+      - name: builds without whisper.cpp
+        if: ${{ !cancelled() }}
+        run: cargo check --workspace --locked --no-default-features
+      - name: installer scripts
+        if: ${{ !cancelled() }}
+        run: |
+          sh -n install.sh
+          sh -n scripts/release.sh
+      - name: installer, listener, hotkey and paste on Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          cargo build --locked -p wrat
+          scripts/ci/windows-smoke.ps1 -Exe target/debug/wrat.exe
+      # By hand only: it downloads a 32 MB model.
+      - name: a real transcription on Windows
+        if: ${{ !cancelled() && runner.os == 'Windows' && github.event_name == 'workflow_dispatch' }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $env:WRAT_TEST_WAV = "$env:RUNNER_TEMP\words.wav"
+          $env:WRAT_TEST_MODEL = "$env:RUNNER_TEMP\tiny.bin"
+          Add-Type -AssemblyName System.Speech
+          $voice = New-Object System.Speech.Synthesis.SpeechSynthesizer
+          $mono = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, 'Sixteen', 'Mono')
+          $voice.SetOutputToWaveFile($env:WRAT_TEST_WAV, $mono)
+          $voice.Speak('The meeting is on Thursday at ten o clock.')
+          $voice.Dispose()
+          Invoke-WebRequest -UseBasicParsing -OutFile $env:WRAT_TEST_MODEL -Uri https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-tiny.en-q5_1.bin
+          # As in crates/core/src/engine/library.rs.
+          if ((Get-FileHash $env:WRAT_TEST_MODEL).Hash -ne 'c77c5766f1cef09b6b7d47f21b546cbddd4157886b3b5d6d4f709e91e66c7c2b') { throw 'not the model it should be' }
+          cargo test -p wrat-core --locked a_real_file_is_transcribed -- --ignored --nocapture
+          exit $LASTEXITCODE
