@@ -24,7 +24,7 @@ case $target in
   # rest. Every other Intel Mac that does has AVX2.
   x86_64-apple-darwin)
     flags="GGML_SSE42=ON GGML_AVX=ON GGML_F16C=ON GGML_FMA=OFF GGML_BMI2=OFF GGML_AVX2=OFF GGML_AVX512=OFF"
-    beyond='zmm|[xy]mm(1[6-9]|2[0-9]|3[01])|vpdp|\bvfn?m(add|sub)|\bvp(add|sub|mul|madd|sh|cmp|and|or|xor|unpck|ack|abs|min|max|sign|erm)[a-z0-9]*\b.*ymm|vbroadcasti128|v(extract|insert|perm2)i128|\b(shlx|shrx|sarx|mulx|rorx|pdep|pext|bzhi|andn)[lq]?\b'
+    beyond='zmm|[xy]mm(1[6-9]|2[0-9]|3[01])|vpdp|\bvfn?m(add|sub)|\bvp(add|sub|mul|madd|sh|cmp|and|or|xor|unpck|ack|abs|min|max|sign)[a-z0-9]*\b.*ymm|\bvperm(d|q|ps|pd)\b|vbroadcasti128|v(extract|insert|perm2)i128|\b(shlx|shrx|sarx|mulx|rorx|pdep|pext|bzhi|andn)[lq]?\b'
     ;;
   # The first M1.
   aarch64-apple-darwin)
