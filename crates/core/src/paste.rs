@@ -223,6 +223,37 @@ pub fn paste_into(app: &str) -> Result<(), String> {
     shortcut('v')
 }
 
+/// Paste the newest history entry into the app in front, which is where you
+/// are when you press a hotkey. With `keep_clipboard` what was on the
+/// clipboard comes back afterwards. Blocks for a moment.
+pub fn paste_last(keep_clipboard: bool) -> Result<(), String> {
+    let last = crate::history::last().ok_or("there is nothing to paste yet")?;
+    // The hotkey's own keys are still down: with ctrl or shift held, cmd+v
+    // is some other shortcut.
+    for _ in 0..100 {
+        if crate::hotkeys::held_modifiers().is_none_or(|m| m == 0) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let before = if keep_clipboard {
+        crate::clipboard::read()
+    } else {
+        None
+    };
+    if before.is_some() {
+        crate::clipboard::copy_transient(&last.text)?;
+    } else {
+        crate::clipboard::copy(&last.text)?;
+    }
+    shortcut('v')?;
+    if before.is_some() {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        restore_clipboard(before, std::time::Duration::ZERO);
+    }
+    Ok(())
+}
+
 /// Press Return in the app in front, for a take that ended in "send it"
 /// (`TakeDone::press_enter`). Only after `paste_into` worked: the text has to
 /// be there first.

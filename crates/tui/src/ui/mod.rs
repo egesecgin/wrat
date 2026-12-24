@@ -1627,6 +1627,7 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
             let name = path.rsplit('/').next().unwrap_or(path);
             name.to_string()
         }),
+        ("paste last", key(&app.cfg.hotkey_paste_last)),
     ];
     debug_assert_eq!(rows.len(), OPTION_COUNT);
     rows

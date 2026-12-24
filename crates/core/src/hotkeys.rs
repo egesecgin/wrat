@@ -109,14 +109,19 @@ pub const SHEET: &str = "shortcuts";
 /// the configured source, that goes to the notes file (`notes::append`).
 pub const NOTE: &str = "note";
 
+/// The source a "Paste last" hotkey fires with. It records nothing.
+pub const PASTE_LAST: &str = "paste-last";
+
 /// A hotkey with this source starts and stops takes; the others (`SEARCH`,
-/// `SHEET`) bring something up and are never a push-to-talk release.
+/// `SHEET`, `PASTE_LAST`) do one thing and are never a push-to-talk release.
 pub fn records(source: Option<&str>) -> bool {
-    !matches!(source, Some(SEARCH) | Some(SHEET))
+    !matches!(source, Some(SEARCH) | Some(SHEET) | Some(PASTE_LAST))
 }
 
 /// Every source a hotkey can fire with besides the plain one.
-pub(crate) const PINS: [&str; 6] = ["desktop", "both", "command", SEARCH, SHEET, NOTE];
+pub(crate) const PINS: [&str; 7] = [
+    "desktop", "both", "command", SEARCH, SHEET, NOTE, PASTE_LAST,
+];
 
 /// What a during-a-take shortcut does (see `config::TakeKeys`). The same
 /// actions the terminal app has keys for while it records.
@@ -201,7 +206,7 @@ pub fn take_keys_for(cfg: &Config) -> Vec<(Combo, TakeKey)> {
 pub enum Fired {
     /// Pressed (or tapped): start if idle, finish if recording. `Some(src)`
     /// pins the source for this take ("desktop", "both"), or says what else
-    /// the press is for ("command", `NOTE`, `SEARCH`, `SHEET`).
+    /// the press is for ("command", `NOTE`, `SEARCH`, `SHEET`, `PASTE_LAST`).
     Press(Option<&'static str>),
     /// A held hotkey was let go: finish now, never start.
     Release,
@@ -1020,6 +1025,7 @@ mod tests {
                 && records(Some("desktop"))
                 && !records(Some(SEARCH))
                 && !records(Some(SHEET))
+                && !records(Some(PASTE_LAST))
                 && records(Some(NOTE))
         );
         assert_eq!(

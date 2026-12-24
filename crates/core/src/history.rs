@@ -87,6 +87,36 @@ pub fn append_to(path: &std::path::Path, entry: &Entry) {
     }
 }
 
+/// The newest entry, read from the end of the log: a history of years is not
+/// parsed for it.
+pub fn last() -> Option<Entry> {
+    last_in(&file_path()?)
+}
+
+fn last_in(path: &std::path::Path) -> Option<Entry> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let mut span = 64 * 1024;
+    loop {
+        let from = len.saturating_sub(span);
+        f.seek(SeekFrom::Start(from)).ok()?;
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        // The first line is likely cut unless this is the whole file, and
+        // then it does not parse either.
+        let found = text
+            .lines()
+            .rev()
+            .find_map(|l| serde_json::from_str::<Entry>(l).ok());
+        if found.is_some() || from == 0 {
+            return found;
+        }
+        span *= 8;
+    }
+}
+
 /// Load all entries, newest first. Skips malformed lines rather than failing.
 /// A log or recordings folder left readable by others (an older wrat used the
 /// default permissions) is made owner-only here.
@@ -285,6 +315,17 @@ mod tests {
         save_all_to(&path, &[entry("two"), entry("one")]);
         assert_eq!(mode(&path), Some(0o600));
         assert_eq!(load_from(&path).len(), 2);
+        assert_eq!(last_in(&path).unwrap().text, "two");
+        // Longer than one read, and a line cut short after it.
+        append_to(&path, &entry(&"long ".repeat(40_000)));
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(b"{\"text\": \"hal")
+            .unwrap();
+        assert!(last_in(&path).unwrap().text.starts_with("long long"));
+        save_all_to(&path, &[entry("two"), entry("one")]);
 
         // One an older wrat left readable by others is tightened on load.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();

@@ -166,11 +166,12 @@ always appended (a hold's release can land a tick after its press):
 
 ```
 signal       → the terminal window holding instance.pid:  toggle [desktop|both] | stop
-app-signal   → the native app holding its own pidfile:    press [desktop|both|command|search|shortcuts|note] | release
+app-signal   → the native app holding its own pidfile:    press [desktop|both|command|search|shortcuts|note|paste-last] | release
 ```
 
 When the native app is alive every press goes to it; otherwise a terminal
-window gets a toggle, or a new one is launched. A reader renames the file
+window gets a toggle, or a new one is launched. "Paste last" needs no window,
+so without the app the daemon does it itself. A reader renames the file
 before reading it, so nothing appended meanwhile is lost.
 
 ## Platform notes worth knowing before you touch them

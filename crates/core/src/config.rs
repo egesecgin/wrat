@@ -55,6 +55,9 @@ pub struct Config {
     /// Records a take that is added to the notes file, not pasted.
     #[serde(deserialize_with = "or_default")]
     pub hotkey_note: Option<String>,
+    /// Pastes the last result once more. Records nothing.
+    #[serde(deserialize_with = "or_default")]
+    pub hotkey_paste_last: Option<String>,
     /// Shortcuts that act on the take being recorded, see `TakeKeys`.
     pub take_keys: TakeKeys,
     /// Hold a hotkey to record only while it is held (tap still toggles).
@@ -128,6 +131,7 @@ impl Default for Config {
             hotkey_search: None,
             hotkey_sheet: None,
             hotkey_note: None,
+            hotkey_paste_last: None,
             take_keys: TakeKeys::default(),
             push_to_talk: None,
             double_tap_lock: false,
@@ -816,6 +820,10 @@ impl Config {
             (self.hotkey_search.as_deref(), Some(crate::hotkeys::SEARCH)),
             (self.hotkey_sheet.as_deref(), Some(crate::hotkeys::SHEET)),
             (self.hotkey_note.as_deref(), Some(crate::hotkeys::NOTE)),
+            (
+                self.hotkey_paste_last.as_deref(),
+                Some(crate::hotkeys::PASTE_LAST),
+            ),
         ]
         .into_iter()
         .filter_map(|(combo, source)| Some((combo?.to_string(), source)))

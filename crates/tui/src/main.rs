@@ -37,6 +37,8 @@ COMMANDS:
                        `wrat history --help`
   note                 record one take into your notes file (a Markdown file,
                        set in settings) instead of the clipboard
+  paste-last           paste the last transcript into the app in front, for a
+                       shortcut of your own
   daemon               run the global-hotkey listener (setup installs it
                        as a login service; you rarely run this by hand)
   audio-check [SECS]   listen to system audio and say what came through
@@ -135,6 +137,14 @@ fn main() {
             }
             "setup" | "--setup" => setup = true,
             "note" => note = true,
+            "paste-last" => {
+                let keep = config::Config::load().keep_clipboard;
+                if let Err(e) = paste::paste_last(keep) {
+                    eprintln!("wrat: {e}");
+                    exit(1);
+                }
+                return;
+            }
             // Undocumented: print what the daemon would run on a hotkey press
             // (also regenerates the Terminal launch script). Debugging aid.
             "--print-launch-command" => {

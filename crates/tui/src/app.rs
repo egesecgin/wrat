@@ -328,8 +328,8 @@ pub struct SettingsState {
 // hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk,
 // hands-free lock, hotkey (voice command), auto-paste, look, clean-up,
 // mic + desktop graphs, live words, spoken commands, spoken send,
-// hotkey (note), notes file
-pub const OPTION_COUNT: usize = 23;
+// hotkey (note), notes file, hotkey (paste last)
+pub const OPTION_COUNT: usize = 24;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -2327,6 +2327,7 @@ impl App {
             2 => "mic+system hotkey",
             3 => "voice-command hotkey",
             4 => "note hotkey",
+            5 => "paste-last hotkey",
             _ => "hotkey",
         }
     }
@@ -2338,6 +2339,7 @@ impl App {
             2 => &mut self.cfg.hotkey_both,
             3 => &mut self.cfg.hotkey_command,
             4 => &mut self.cfg.hotkey_note,
+            5 => &mut self.cfg.hotkey_paste_last,
             _ => &mut self.cfg.hotkey,
         }
     }
@@ -2355,6 +2357,7 @@ impl App {
             &mut self.cfg.hotkey_both,
             &mut self.cfg.hotkey_command,
             &mut self.cfg.hotkey_note,
+            &mut self.cfg.hotkey_paste_last,
             // The app's own shortcuts, set over there.
             &mut self.cfg.hotkey_search,
             &mut self.cfg.hotkey_sheet,
@@ -2583,11 +2586,12 @@ impl App {
                         return; // saved when it is entered
                     }
                     // 8 main, 9 system audio, 10 mic+system, 13 voice command,
-                    // 21 note
+                    // 21 note, 23 paste last
                     slot => {
                         self.hotkey_slot = match slot {
                             13 => 3,
                             21 => 4,
+                            23 => 5,
                             slot => slot.saturating_sub(8),
                         };
                         self.hotkey_capture = true;

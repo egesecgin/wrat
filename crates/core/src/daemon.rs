@@ -218,6 +218,15 @@ fn request(source: Option<&str>) {
         });
         return;
     }
+    // No window needed: the app you are in is still in front.
+    if source == Some(crate::hotkeys::PASTE_LAST) {
+        std::thread::spawn(|| {
+            if let Err(e) = crate::paste::paste_last(Config::load().keep_clipboard) {
+                eprintln!("wrat daemon: {e}");
+            }
+        });
+        return;
+    }
     // Searching the history and the shortcut sheet are the native app's;
     // without it, nothing to do (and certainly no recording).
     if !crate::hotkeys::records(source) {
@@ -626,6 +635,7 @@ mod tests {
             &mut cfg.hotkey_search,
             &mut cfg.hotkey_sheet,
             &mut cfg.hotkey_note,
+            &mut cfg.hotkey_paste_last,
         ];
         assert_eq!(slots.len(), PINS.len());
         for (i, slot) in slots.into_iter().enumerate() {
