@@ -1479,6 +1479,16 @@ mod tests {
         if crate::engine::find_bin(&["ffmpeg"]).is_none() {
             return;
         }
+        // ffmpeg takes seconds to start on a busy machine. After that, enough
+        // time for something to be in the file.
+        let live = |cap: &Capture| {
+            let live = (0..1500).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                cap.system_state() == SystemState::Live
+            });
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            live
+        };
         std::env::set_var(
             "WRAT_SYSTEM_CMD",
             "ffmpeg -loglevel quiet -re -f lavfi -i sine=frequency=440:sample_rate=16000 -ac 1 -ar 16000 -f f32le -",
@@ -1486,8 +1496,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("wrat-pipe-test-{}.wav", std::process::id()));
         let cap = Capture::start_with(None, &path, Source::Desktop, None).unwrap();
         assert_eq!(cap.labels, vec!["system"]);
-        std::thread::sleep(std::time::Duration::from_millis(1500));
-        assert_eq!(cap.system_state(), SystemState::Live);
+        assert!(live(&cap), "{:?}", cap.system_state());
         assert!(cap.shared.tracks[0].level() > 0.01, "the graph got nothing");
         assert!(cap.error().is_none());
         let (out, seconds) = cap.finish().unwrap();
@@ -1514,8 +1523,7 @@ mod tests {
         {
             let cap = Capture::start_with(None, &path, Source::Both, None).unwrap();
             assert_eq!(cap.labels, vec!["mic", "system"]);
-            std::thread::sleep(std::time::Duration::from_millis(1200));
-            assert_eq!(cap.system_state(), SystemState::Live);
+            assert!(live(&cap), "{:?}", cap.system_state());
             assert!(
                 cap.shared.tracks[1].level() > 0.01,
                 "the system graph got nothing"
