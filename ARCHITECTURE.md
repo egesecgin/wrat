@@ -91,7 +91,7 @@ raw text ──► spoken commands ("new line", "scratch that")
 | `paste.rs` | putting text back into the app you came from |
 | `meeting.rs` | microphone and system audio recorded apart, then one Markdown file with a summary |
 | `segments.rs` | what was said and when: audio cut at its pauses, SRT, VTT, Markdown |
-| `history.rs` | append-only JSONL transcript log |
+| `history.rs` | append-only JSONL transcript log; `raw` keeps the words as said when an entry was cleaned up or rewritten |
 | `notes.rs` | takes added to a Markdown file of yours, under a heading a day |
 | `search.rs` | the in-memory history index: any word order, accents, prefixes, one typo |
 | `config.rs` | settings on disk, merged on save (see below) |

@@ -8,6 +8,8 @@ mod look;
 pub mod meeting;
 #[path = "app/polish_ui.rs"]
 mod polish_ui;
+#[path = "app/rewrite.rs"]
+pub mod rewrite;
 pub use polish_ui::{polish_trial_text, rule_language, rule_style, InputFor, ListKind, PolishUi};
 
 use crate::audio::{self, Capture};
@@ -531,6 +533,9 @@ pub struct App {
     /// This take is a spoken instruction for the selected text, not dictation.
     command_take: bool,
     pub meeting: meeting::MeetingUi,
+    pub rewrite: rewrite::RewriteUi,
+    /// The message line of the history screen.
+    pub history_note: Option<String>,
     /// This take goes to the notes file, not to the clipboard and an app.
     note_take: bool,
     /// The file the last take was added to, when it was a note.
@@ -746,6 +751,8 @@ impl App {
             source_override,
             command_take,
             meeting: Default::default(),
+            rewrite: Default::default(),
+            history_note: None,
             note_take: false,
             noted: None,
             take_front: None,
@@ -1184,6 +1191,7 @@ impl App {
         self.follow_config_file();
         self.poll_hotkey_capture();
         self.tick_meeting();
+        self.tick_rewrite();
         let mut live = 0;
         if let Some(cap) = &self.capture {
             live = cap.labels.len();
@@ -1374,6 +1382,7 @@ impl App {
                             Ok(()) => self.copied_at = Some(Instant::now()),
                             Err(e) => self.error = Some(e),
                         }
+                        self.raw_transcript = None; // that of a take before
                         self.record_history(&text, None);
                         self.transcript = Some(text);
                         if self.error.is_none() {
@@ -1567,6 +1576,7 @@ impl App {
             || self.hotkey_typing
             || self.polish_ui.typing.is_some()
             || self.polish_ui.input.is_some()
+            || self.rewrite.typing.is_some()
             || (self.screen == Screen::History && self.history_searching)
             || self.screen == Screen::Onboard
     }
@@ -1858,6 +1868,7 @@ impl App {
             engine: self.cfg.engine.clone(),
             model: self.cfg.model_for(&self.cfg.engine),
             audio,
+            raw: self.raw_transcript.clone().filter(|raw| raw != text),
         };
         history::append(&entry);
         self.history.insert(0, entry);
@@ -1902,6 +1913,10 @@ impl App {
     }
 
     fn key_history(&mut self, code: KeyCode) {
+        if self.key_rewrite(code) {
+            return;
+        }
+        self.history_note = None;
         // Typing into the search: every character narrows the list as you go.
         if self.history_searching {
             match code {
@@ -1927,6 +1942,8 @@ impl App {
         }
         match code {
             KeyCode::Char('/') => self.history_searching = true,
+            KeyCode::Char('r') => self.open_rewrite(),
+            KeyCode::Char('u') => self.undo_rewrite(),
             KeyCode::Esc if !self.history_query.is_empty() => {
                 self.history_query.clear();
                 self.run_history_search();
@@ -3411,6 +3428,11 @@ mod tests {
                 "meeting",
                 Box::new(|| meeting("terminal", super::meeting::Phase::Recording)),
                 &["42:09", "you ", "others ", "finish", "--finish"],
+            ),
+            (
+                "history rewrite",
+                Box::new(|| history_rewrite("terminal")),
+                &["rewrite as", "Email", "Type what to change"],
             ),
             (
                 "meeting done",

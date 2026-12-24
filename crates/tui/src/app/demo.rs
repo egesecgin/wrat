@@ -512,6 +512,7 @@ pub fn history_entries() -> Vec<history::Entry> {
             } else {
                 "mlx-community/parakeet-tdt-0.6b-v3".into()
             },
+            raw: None,
             audio: match i {
                 8 => Some("/Users/demo/Papers/decoding-talk.m4a".into()),
                 11 => Some("/Users/demo/Podcasts/episode-212.mp3".into()),
@@ -519,6 +520,13 @@ pub fn history_entries() -> Vec<history::Entry> {
             },
         })
         .collect()
+}
+
+/// Picking a style for an old take.
+pub fn history_rewrite(theme: &str) -> App {
+    let mut app = history(theme, "");
+    app.rewrite.pick = Some(3);
+    app
 }
 
 pub fn history(theme: &str, query: &str) -> App {

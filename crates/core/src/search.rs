@@ -802,6 +802,7 @@ mod tests {
     fn entry(text: &str, timestamp: u64) -> Entry {
         Entry {
             text: text.into(),
+            raw: None,
             timestamp,
             engine: "parakeet".into(),
             model: String::new(),

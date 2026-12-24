@@ -132,6 +132,10 @@ fn main() {
         ("tucked".into(), Box::new(|| demo::tucked("terminal"))),
         ("history".into(), Box::new(|| demo::history("terminal", ""))),
         (
+            "history-rewrite".into(),
+            Box::new(|| demo::history_rewrite("terminal")),
+        ),
+        (
             "history-search".into(),
             Box::new(|| demo::history("terminal", "slides")),
         ),

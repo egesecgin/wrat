@@ -1642,6 +1642,37 @@ pub fn run(raw: &str, setup: &Setup) -> (String, Option<String>) {
     (text, note)
 }
 
+/// What to do with an old take, see `again`.
+#[derive(Clone, Copy, Debug)]
+pub enum How<'a> {
+    /// A style's id, see `STYLES`. Starts from the words as they were said.
+    Style(&'a str),
+    /// "Make it shorter": changes the text the entry has now.
+    Instruction(&'a str),
+}
+
+/// Rewrite an entry of the history and return the new text. Nothing is
+/// stored: `Entry::rewritten` and `history::replace` do that. Blocking. It
+/// needs a rewrite backend, whatever the clean mode is.
+pub fn again(entry: &crate::history::Entry, how: How, cfg: &Config) -> Result<String, String> {
+    let mut setup = Setup::from_cfg(cfg, None);
+    if setup.backend.is_empty() {
+        return Err("rewriting needs an AI backend, pick one in clean-up settings".into());
+    }
+    match how {
+        How::Instruction(what) => command(what, &entry.text, &setup),
+        How::Style(style) => {
+            setup.style = style.to_string();
+            let said = entry.raw.as_deref().unwrap_or(&entry.text);
+            let said = crate::commands::apply(said, &cfg.commands).text;
+            match run(&said, &setup) {
+                (_, Some(why)) => Err(why.trim_start_matches("clean-up skipped: ").to_string()),
+                (text, None) => Ok(text),
+            }
+        }
+    }
+}
+
 /// One question to the rewrite backend, for the meeting summary.
 pub(crate) fn ask(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
     chat(setup, system, user)
@@ -2148,6 +2179,40 @@ pub(crate) mod tests {
         let (url, seen) = stand_in_server(echo);
         assert_eq!(run("milk\neggs", &custom_setup(&url)).0, "milk\neggs");
         assert_eq!(seen.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_old_take_is_rewritten_from_what_was_said() {
+        fn loud(system: &str, user: &str) -> String {
+            match user.split_once("<text>") {
+                Some((what, text)) => format!("{what}{}", text.trim_end_matches("</text>")),
+                None if system.contains(style_text("email")) => echo(system, user).to_uppercase(),
+                None => echo(system, user),
+            }
+        }
+        let (url, _) = stand_in_server(loud);
+        let mut cfg = Config::default();
+        let mut entry = crate::history::Entry {
+            text: "Hello.".into(),
+            timestamp: 1,
+            engine: String::new(),
+            model: String::new(),
+            audio: None,
+            raw: Some("Hello there. New line. Bye.".into()),
+        };
+        let none = again(&entry, How::Style("email"), &cfg);
+        assert!(none.unwrap_err().contains("AI backend"));
+        cfg.polish.backend = "custom".into();
+        cfg.polish.base_url = url;
+        let got = again(&entry, How::Style("email"), &cfg).unwrap();
+        assert_eq!(got, "HELLO THERE.\nBYE.");
+        let got = again(&entry, How::Instruction("shorter"), &cfg).unwrap();
+        assert_eq!(got, "Instruction: shorter\nHello.");
+        entry.raw = None;
+        assert_eq!(again(&entry, How::Style("email"), &cfg).unwrap(), "HELLO.");
+        // A backend that does not answer is an error, not the old text.
+        cfg.polish.base_url = "http://127.0.0.1:1/v1".into();
+        assert!(again(&entry, How::Style("email"), &cfg).is_err());
     }
 
     /// The text inside the transcript tags, as a rewrite that changes nothing.

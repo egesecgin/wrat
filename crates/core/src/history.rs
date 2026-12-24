@@ -19,9 +19,33 @@ pub struct Entry {
     pub model: String,
     #[serde(default)]
     pub audio: Option<String>,
+    /// The words as the engine heard them, when `text` is a cleaned up or
+    /// rewritten version of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw: Option<String>,
 }
 
 impl Entry {
+    /// This entry with a new text, from `polish::again`. What was said stays
+    /// in `raw`.
+    pub fn rewritten(&self, text: String) -> Entry {
+        let said = self.raw.clone().unwrap_or_else(|| self.text.clone());
+        Entry {
+            raw: (said != text).then_some(said),
+            text,
+            ..self.clone()
+        }
+    }
+
+    /// This entry with the words as they were said, when it has them.
+    pub fn as_said(&self) -> Option<Entry> {
+        Some(Entry {
+            text: self.raw.clone()?,
+            raw: None,
+            ..self.clone()
+        })
+    }
+
     /// One-line title for the list: first line, whitespace-collapsed, capped.
     pub fn title(&self) -> String {
         let first = self.text.lines().next().unwrap_or("").trim();
@@ -85,6 +109,23 @@ pub fn append_to(path: &std::path::Path, entry: &Entry) {
     if let Ok(mut f) = crate::private::append(path) {
         let _ = writeln!(f, "{line}");
     }
+}
+
+/// Put `new` in the place of `old` in the log. False when `old` is no longer
+/// there. The log is read again first, so takes added meanwhile are kept.
+pub fn replace(old: &Entry, new: &Entry) -> bool {
+    file_path().is_some_and(|path| replace_in(&path, old, new))
+}
+
+fn replace_in(path: &std::path::Path, old: &Entry, new: &Entry) -> bool {
+    let mut entries = load_from(path);
+    let same = |e: &Entry| e.timestamp == old.timestamp && e.text == old.text;
+    let Some(at) = entries.iter().position(same) else {
+        return false;
+    };
+    entries[at] = new.clone();
+    save_all_to(path, &entries);
+    true
 }
 
 /// The newest entry, read from the end of the log: a history of years is not
@@ -301,7 +342,35 @@ mod tests {
             engine: String::new(),
             model: String::new(),
             audio: None,
+            raw: None,
         }
+    }
+
+    #[test]
+    fn a_rewrite_keeps_what_was_said() {
+        let dir = std::env::temp_dir().join(format!("wrat-history-raw-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("history.jsonl");
+        for text in ["um hello", "two"] {
+            append_to(&path, &entry(text));
+        }
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(!before.contains("raw"), "nothing new in an ordinary line");
+        let old = entry("um hello");
+        let once = old.rewritten("Hello.".into());
+        assert!(replace_in(&path, &old, &once));
+        let twice = once.rewritten("Good day.".into());
+        assert!(replace_in(&path, &once, &twice));
+        assert!(!replace_in(&path, &once, &twice), "it is gone");
+        let log = load_from(&path);
+        assert_eq!(
+            (log[0].text.as_str(), log[1].text.as_str()),
+            ("two", "Good day.")
+        );
+        assert_eq!(log[1].raw.as_deref(), Some("um hello"));
+        assert!(replace_in(&path, &log[1], &log[1].as_said().unwrap()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

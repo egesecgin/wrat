@@ -1100,12 +1100,24 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
         .copied_at
         .map(|c| c.elapsed().as_secs_f32() < 2.0)
         .unwrap_or(false);
-    let message = copied.then(|| {
-        Line::from(Span::styled(
-            "copied to clipboard",
-            Style::default().fg(t.ok),
-        ))
-    });
+    let message = if app.rewriting() {
+        Some(Line::from(vec![
+            Span::styled(
+                theme::SPINNER[(anim_t() * 12.0) as usize % theme::SPINNER.len()],
+                Style::default().fg(t.accent),
+            ),
+            Span::styled(" rewriting", t.text()),
+        ]))
+    } else if let Some(note) = &app.history_note {
+        Some(Line::from(Span::styled(note.clone(), t.text())))
+    } else {
+        copied.then(|| {
+            Line::from(Span::styled(
+                "copied to clipboard",
+                Style::default().fg(t.ok),
+            ))
+        })
+    };
     let keys: Keys = if app.history_searching {
         &[
             ("enter", "done", KeyHit::None),
@@ -1116,6 +1128,7 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
             ("/", "search", KeyHit::Code('/')),
             ("↑↓", "browse", KeyHit::None),
             ("enter", "copy", KeyHit::Code('\r')),
+            ("r", "rewrite", KeyHit::Code('r')),
             ("o", "open audio", KeyHit::Code('o')),
             ("d", "delete", KeyHit::Code('d')),
             ("esc", "back", KeyHit::Esc),
@@ -1278,6 +1291,36 @@ fn draw_history(f: &mut Frame, app: &App, hits: &mut Hits) {
         );
     } else {
         f.render_widget(detail, parts[1]);
+    }
+    if let Some(text) = &app.rewrite.typing {
+        let skip = text.chars().count().saturating_sub(56);
+        let shown: String = text.chars().skip(skip).collect();
+        draw_input(f, centered(body, 60, 3), t, "what to change", &shown);
+    }
+    if let Some(at) = app.rewrite.pick {
+        let styles = wrat_core::polish::STYLE_LABELS;
+        let area = centered(body, 62, styles.len() as u16 + 3);
+        f.render_widget(Clear, area);
+        let rows = styles
+            .iter()
+            .map(|s| (s.name, s.blurb))
+            .chain([("Other", "Type what to change")])
+            .map(|(name, blurb)| {
+                Row::new(vec![
+                    Cell::from(Span::styled(name, t.text())),
+                    Cell::from(Span::styled(blurb, t.muted())),
+                ])
+            });
+        let table = Table::new(rows, [Constraint::Length(8), Constraint::Fill(1)])
+            .column_spacing(2)
+            .row_highlight_style(t.selected().add_modifier(Modifier::BOLD))
+            .block(
+                t.block("rewrite as", true)
+                    .style(Style::default().bg(t.bg))
+                    .padding(ratatui::widgets::Padding::horizontal(1)),
+            );
+        let mut state = TableState::default().with_selected(Some(at));
+        f.render_stateful_widget(table, area, &mut state);
     }
 }
 
@@ -1965,6 +2008,8 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
             ("/", "search: any order, \"phrase\", typos forgiven"),
             ("↑↓, j k", "browse"),
             ("enter, c", "copy the transcript"),
+            ("r", "rewrite it in a style, or with an instruction"),
+            ("u", "back to the words as they were said"),
             ("o", "open its audio, or the recordings folder"),
             ("d", "delete the entry"),
             ("esc", "clear the search, then back"),
