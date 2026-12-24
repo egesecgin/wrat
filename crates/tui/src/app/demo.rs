@@ -429,10 +429,17 @@ pub fn meeting(theme: &str, phase: super::meeting::Phase) -> App {
     let mut app = app(theme);
     app.screen = Screen::Meeting;
     app.meeting.phase = phase;
-    app.meeting.elapsed = Duration::from_secs(2529);
+    app.meeting.elapsed = Duration::from_secs(2479);
     app.meeting.levels = (0.04, 0.31);
     app.meeting.percent = 64;
-    app.meeting.waiting = 1;
+    app.meeting.live = true;
+    app.meeting.lines = meeting_lines();
+    app.meeting.past = (0..200)
+        .map(|i| {
+            let wave = |a: f32, b: f32| ((i as f32 * a).sin() * (i as f32 * b).sin()).abs();
+            (wave(0.05, 0.7) * 0.12, wave(0.031, 0.9) * 0.4)
+        })
+        .collect();
     match phase {
         super::meeting::Phase::Done => {
             app.meeting.done = Some(wrat_core::meeting::MeetingDone {
@@ -446,6 +453,44 @@ pub fn meeting(theme: &str, phase: super::meeting::Phase) -> App {
         _ => {}
     }
     app
+}
+
+/// A meeting where no live words can run.
+pub fn meeting_levels(theme: &str) -> App {
+    let mut app = meeting(theme, super::meeting::Phase::Recording);
+    app.meeting.live = false;
+    app.meeting.lines.clear();
+    app.meeting.waiting = 1;
+    app
+}
+
+fn meeting_lines() -> Vec<wrat_core::meeting::LiveLine> {
+    use wrat_core::segments::Speaker::{Others, You};
+    let said = [
+        (2398.0, Others, "So the release is out and nobody has complained yet."),
+        (2403.0, You, "Give it a day. I'll look at the reports in the morning."),
+        (2412.0, Others, "Then the last thing on the list is the move to the new office."),
+        (2418.0, You, "The lease starts on the first of March, so we have nine weeks."),
+        (2424.0, Others, "Is the network in by then? Last time we sat there for two days without it."),
+        (2431.0, You, "The line is ordered. They come on the twelfth of February to test it."),
+        (2437.0, You, "I'll ask them for a date in writing."),
+        (2443.0, Others, "Good. And who looks after the furniture?"),
+        (2447.0, Others, "I can do it if somebody sends me the floor plan."),
+        (2453.0, You, "I have it here, you get it after this."),
+        (2459.0, Others, "Thanks. Then let us go over the packing list on Thursday."),
+        (2466.0, You, "Thursday is fine, after lunch. I'll bring the boxes we kept from last time, there should be about forty of them."),
+        (2475.0, Others, "Forty is not enough for the archive alone, we counted sixty shelves in the"),
+    ];
+    let last = said.len() - 1;
+    said.into_iter()
+        .enumerate()
+        .map(|(i, (at, speaker, text))| wrat_core::meeting::LiveLine {
+            speaker,
+            text: text.into(),
+            at,
+            settled: i != last,
+        })
+        .collect()
 }
 
 pub fn result(theme: &str) -> App {

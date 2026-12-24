@@ -3499,7 +3499,12 @@ mod tests {
             (
                 "meeting",
                 Box::new(|| meeting("terminal", super::meeting::Phase::Recording)),
-                &["42:09", "you ", "others ", "finish", "--finish"],
+                &["41:19", "you ", "others ", "finish", "sixty shelves in the"],
+            ),
+            (
+                "meeting levels",
+                Box::new(|| meeting_levels("terminal")),
+                &["41:19", "you ", "others ", "▁", "--finish"],
             ),
             (
                 "history rewrite",

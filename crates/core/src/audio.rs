@@ -82,8 +82,9 @@ pub struct Shared {
     /// 0 waiting, 1 delivering. See `SystemState`.
     system_started: AtomicU8,
     system_heard: AtomicBool,
-    /// Whoever listens along while the file is written, see `Tap`.
-    tap: Mutex<Option<Tap>>,
+    /// Whoever listens along while a track is written, see `Tap`. A take that
+    /// mixes both has the mix on the first.
+    taps: [Mutex<Option<Tap>>; 2],
 }
 
 type WavFile = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
@@ -102,6 +103,20 @@ impl Shared {
         clock.map_or(Default::default(), |c| c.elapsed())
     }
 
+    /// Listen along with a track from here on, see `Tap`. One at a time: a
+    /// second call takes over from the first.
+    pub(crate) fn listen(&self, track: usize) -> Tap {
+        let tap = Tap::default();
+        if let Ok(mut slot) = self.taps[track].lock() {
+            *slot = Some(tap.clone());
+        }
+        tap
+    }
+
+    fn tap(&self, track: usize) -> Option<Tap> {
+        self.taps[track].lock().ok()?.clone()
+    }
+
     fn new(writer: Option<WavFile>, system_track: Option<usize>, apart: Option<Apart>) -> Shared {
         Shared {
             tracks: [Track::new(), Track::new()],
@@ -115,7 +130,7 @@ impl Shared {
             system_track,
             system_started: AtomicU8::new(0),
             system_heard: AtomicBool::new(false),
-            tap: Mutex::new(None),
+            taps: Default::default(),
         }
     }
 }
@@ -166,7 +181,7 @@ impl Apart {
     }
 
     /// Add to a track, after the silence it missed. False: the disk said no.
-    fn write(&self, track: usize, samples: &[f32]) -> bool {
+    fn write(&self, track: usize, samples: &[f32], tap: Option<Tap>) -> bool {
         /// Buffers come late by less than this all the time.
         const SLACK: u64 = RECORD_RATE as u64 * 3 / 10;
         let (Some(due), Ok(mut file)) = (self.due(), self.files[track].lock()) else {
@@ -184,6 +199,12 @@ impl Apart {
                 return false;
             }
             *written += 1;
+        }
+        if let Some(mut tap) = tap.as_ref().and_then(|t| t.lock().ok()) {
+            // Enough of the silence for a phrase to end in it.
+            tap.extend((0..missed.min(RECORD_RATE as u64)).map(|_| 0.0));
+            tap.extend(samples.iter().copied());
+            tap.end = *written;
         }
         true
     }
@@ -226,7 +247,34 @@ pub(crate) fn mend(path: &Path) -> std::io::Result<()> {
 /// The samples of a take as they are written to its file (16 kHz mono, the
 /// mix when it records both), for something that wants them live. Whoever
 /// holds it takes what is there; what nobody takes is dropped, oldest first.
-pub(crate) type Tap = Arc<Mutex<VecDeque<f32>>>;
+pub(crate) type Tap = Arc<Mutex<Tapped>>;
+
+#[derive(Default)]
+pub(crate) struct Tapped {
+    samples: VecDeque<f32>,
+    /// Samples in the file up to the last one here.
+    end: u64,
+}
+
+impl Tapped {
+    fn push(&mut self, sample: f32) {
+        if self.samples.len() >= RECORD_RATE as usize * TAP_SECS {
+            self.samples.pop_front();
+        }
+        self.samples.push_back(sample);
+        self.end += 1;
+    }
+
+    pub fn extend(&mut self, samples: impl IntoIterator<Item = f32>) {
+        samples.into_iter().for_each(|s| self.push(s));
+    }
+
+    /// What is there, and where in the file it starts.
+    pub fn take(&mut self) -> (u64, Vec<f32>) {
+        let start = self.end.saturating_sub(self.samples.len() as u64);
+        (start, self.samples.drain(..).collect())
+    }
+}
 
 /// How much a `Tap` keeps for a reader that has fallen behind.
 const TAP_SECS: usize = 30;
@@ -600,7 +648,7 @@ impl Feeder {
                 viz.push_back(mono);
                 self.resampler.push(mono, |out| self.chunk.push(out));
             }
-            if !apart.write(self.track, &self.chunk) {
+            if !apart.write(self.track, &self.chunk, shared.tap(self.track)) {
                 fail(
                     &shared,
                     None,
@@ -612,7 +660,7 @@ impl Feeder {
                 return;
             };
             let mixing = shared.mixing.load(Ordering::Relaxed);
-            let tap = shared.tap.lock().ok().and_then(|t| t.clone());
+            let tap = shared.tap(0);
             let mut tap = tap.as_ref().and_then(|t| t.lock().ok());
             let mut written = 0u64;
             for mono in samples {
@@ -638,10 +686,7 @@ impl Feeder {
                         written += 1;
                     }
                     if let Some(tap) = tap.as_mut() {
-                        if tap.len() >= RECORD_RATE as usize * TAP_SECS {
-                            tap.pop_front();
-                        }
-                        tap.push_back(out);
+                        tap.push(out);
                     }
                 });
             }
@@ -1080,16 +1125,6 @@ impl Capture {
         if track == 0 {
             self.device_name = running.label;
         }
-    }
-
-    /// Listen along from here on, see `Tap`. One at a time: a second call
-    /// takes over from the first.
-    pub(crate) fn listen(&self) -> Tap {
-        let tap = Tap::default();
-        if let Ok(mut slot) = self.shared.tap.lock() {
-            *slot = Some(tap.clone());
-        }
-        tap
     }
 
     /// Start a meeting's track again after its input stopped, on whatever

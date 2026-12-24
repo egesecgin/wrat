@@ -122,6 +122,10 @@ fn main() {
             Box::new(|| demo::meeting("terminal", Phase::Recording)),
         ),
         (
+            "meeting-levels".into(),
+            Box::new(|| demo::meeting_levels("terminal")),
+        ),
+        (
             "meeting-writing".into(),
             Box::new(|| demo::meeting("terminal", Phase::Writing)),
         ),

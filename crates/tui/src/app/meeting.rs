@@ -1,7 +1,10 @@
 //! The meeting screen: one recording for as long as it takes, then its file.
 
 use super::*;
-use wrat_core::meeting::{self, Meeting, MeetingDone};
+use wrat_core::meeting::{self, LiveLine, Meeting, MeetingDone};
+
+/// More columns than a terminal has.
+const PAST: usize = 400;
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Phase {
@@ -21,6 +24,12 @@ pub struct MeetingUi {
     pub paused: bool,
     /// Yours and everyone else's.
     pub levels: (f32, f32),
+    /// The levels up to now, newest last, for the graphs drawn without words.
+    pub past: std::collections::VecDeque<(f32, f32)>,
+    /// The words come in while it runs.
+    pub live: bool,
+    pub lines: Vec<LiveLine>,
+    revision: u64,
     pub problem: Option<String>,
     pub percent: u8,
     /// The transcript is done, the summary is being made.
@@ -126,6 +135,18 @@ impl App {
             ui.paused = m.paused();
             ui.levels = m.levels();
             ui.problem = m.problem();
+            if !ui.paused {
+                ui.past.push_back(ui.levels);
+                if ui.past.len() > PAST {
+                    ui.past.pop_front();
+                }
+            }
+            ui.live = m.has_lines();
+            let revision = m.lines_revision();
+            if revision != ui.revision {
+                ui.revision = revision;
+                ui.lines = m.lines();
+            }
         }
         if let Some(w) = &ui.writing {
             ui.percent = w.percent.load(Relaxed);

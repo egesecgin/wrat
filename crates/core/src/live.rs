@@ -8,10 +8,12 @@
 //! again every 0.7 s as tentative. There is one thread and no queue, so a slow
 //! machine gets fewer passes instead of a backlog.
 
-use crate::audio::{Capture, Tap};
+use crate::audio::{Capture, Tap, RECORD_RATE};
 use crate::config::Config;
 use crate::engine::quick::{self, Ear, Quick};
+use crate::meeting::without_echo;
 use crate::pauses::{self, Vad, FRAME};
+use crate::segments::{Segment, Speaker};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -56,6 +58,22 @@ struct Shared {
 }
 
 impl Shared {
+    fn add(&self, heard: &Heard) {
+        self.set(|t| {
+            if !heard.settled {
+                t.tentative = heard.text.to_string();
+                return;
+            }
+            if !heard.text.is_empty() {
+                if !t.settled.is_empty() {
+                    t.settled.push(' ');
+                }
+                t.settled.push_str(heard.text);
+            }
+            t.tentative.clear();
+        });
+    }
+
     fn set(&self, change: impl FnOnce(&mut LiveText)) {
         if self.stop.load(Ordering::Relaxed) {
             return;
@@ -84,7 +102,11 @@ impl Live {
             return None;
         }
         let quick = quick::choose(cfg)?;
-        Some(Live::over(quick, cfg.language.clone(), capture.listen()))
+        Some(Live::over(
+            quick,
+            cfg.language.clone(),
+            capture.shared.listen(0),
+        ))
     }
 
     fn over(quick: Quick, language: Option<String>, tap: Tap) -> Live {
@@ -98,7 +120,13 @@ impl Live {
             .name("wrat-live".into())
             .spawn(move || {
                 let mut ear = Ear::new(quick, language);
-                listen(&worker, &tap, |samples| ear.hear(samples, &worker.stop));
+                listen(
+                    &worker.stop,
+                    &[tap],
+                    EVERY,
+                    |samples| ear.hear(samples, &worker.stop),
+                    |heard| worker.add(&heard),
+                );
             });
         Live { shared }
     }
@@ -130,67 +158,278 @@ impl Drop for Live {
     }
 }
 
+/// A line of a meeting while it runs, see `Meeting::lines`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveLine {
+    pub speaker: Speaker,
+    pub text: String,
+    /// Seconds into the recording.
+    pub at: f64,
+    /// False while it is being said and may still change. Draw it dimmer.
+    pub settled: bool,
+}
+
+/// What was said on each track so far, the microphone first.
+#[derive(Default)]
+struct Said {
+    settled: [Vec<Segment>; 2],
+    tentative: [Option<Segment>; 2],
+}
+
+impl Said {
+    fn add(&mut self, heard: &Heard) {
+        let segment = (!heard.text.is_empty()).then(|| Segment {
+            start: heard.start,
+            end: heard.end,
+            text: heard.text.to_string(),
+            speaker: None,
+        });
+        if !heard.settled {
+            self.tentative[heard.track] = segment;
+            return;
+        }
+        self.tentative[heard.track] = None;
+        self.settled[heard.track].extend(segment);
+        // The same words can settle on either track first.
+        let [mine, others] = &mut self.settled;
+        let near = mine.partition_point(|m| m.end < heard.start - NEAR);
+        let last = mine.split_off(near);
+        mine.extend(without_echo(last, others));
+    }
+
+    fn lines(&self) -> Vec<LiveLine> {
+        let [mine, others] = &self.settled;
+        let [saying, theirs] = &self.tentative;
+        let line = |s: &Segment, speaker, settled| LiveLine {
+            speaker,
+            text: s.text.clone(),
+            at: s.start,
+            settled,
+        };
+        let from = others.len().saturating_sub(20);
+        let recent: Vec<Segment> = others[from..].iter().chain(theirs).cloned().collect();
+        let near = mine.partition_point(|m| {
+            let first = theirs.as_ref().map_or(f64::MAX, |t| t.start);
+            m.end < first - NEAR
+        });
+        let last = without_echo(mine[near..].to_vec(), &recent);
+        // Started along with a phrase of theirs, it is most likely that phrase
+        // heard twice, and the two passes are not at the same word yet: wait.
+        let along = |mine: &&Segment| {
+            let after = |t: &Segment| (-0.3..1.5).contains(&(mine.start - t.start));
+            theirs.as_ref().is_some_and(after)
+        };
+        let saying = saying.iter().filter(|s| !along(s)).cloned().collect();
+        let saying = without_echo(saying, &recent);
+        let mut lines: Vec<LiveLine> = mine[..near]
+            .iter()
+            .chain(&last)
+            .map(|s| line(s, Speaker::You, true))
+            .chain(others.iter().map(|s| line(s, Speaker::Others, true)))
+            .chain(saying.iter().map(|s| line(s, Speaker::You, false)))
+            .chain(theirs.iter().map(|s| line(s, Speaker::Others, false)))
+            .collect();
+        lines.sort_by(|a, b| a.at.total_cmp(&b.at));
+        lines
+    }
+}
+
+/// How far back, in seconds, one track can still echo the other.
+const NEAR: f64 = 15.0;
+
+/// The live words of a meeting, both tracks. Dropping it stops it.
+pub(crate) struct LiveLines {
+    said: Arc<Mutex<Said>>,
+    revision: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl LiveLines {
+    /// As `Live::start`, for a meeting.
+    pub fn start(cfg: &Config, capture: &crate::audio::Shared) -> Option<LiveLines> {
+        if !cfg.live_words {
+            return None;
+        }
+        let mut ear = Ear::new(quick::choose(cfg)?, cfg.language.clone());
+        let taps = [capture.listen(0), capture.listen(1)];
+        let (said, revision, stop) =
+            <(Arc<Mutex<Said>>, Arc<AtomicU64>, Arc<AtomicBool>)>::default();
+        let (to, changed, ended) = (said.clone(), revision.clone(), stop.clone());
+        let worker = std::thread::Builder::new()
+            .name("wrat-live".into())
+            .spawn(move || {
+                listen(
+                    &ended,
+                    &taps,
+                    EVERY_MEETING,
+                    |samples| ear.hear(samples, &ended),
+                    |heard| {
+                        if ended.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        if let Ok(mut said) = to.lock() {
+                            said.add(&heard);
+                            changed.fetch_add(1, Ordering::Release);
+                        }
+                    },
+                )
+            })
+            .ok();
+        Some(LiveLines {
+            said,
+            revision,
+            stop,
+            worker,
+        })
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision.load(Ordering::Acquire)
+    }
+
+    pub fn lines(&self) -> Vec<LiveLine> {
+        self.said.lock().map(|s| s.lines()).unwrap_or_default()
+    }
+
+    /// False once it has given up, because the model does not run.
+    pub fn running(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| !w.is_finished())
+    }
+}
+
+impl Drop for LiveLines {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 /// How often the phrase in progress is transcribed again, at most.
 const EVERY: Duration = Duration::from_millis(700);
+/// The same in a meeting, which goes on for an hour on a battery.
+const EVERY_MEETING: Duration = Duration::from_millis(1200);
 /// Speech in a phrase before it is worth a pass.
 const LEAST_VOICED: usize = pauses::frames(500);
 
-fn listen(shared: &Shared, tap: &Tap, mut hear: impl FnMut(&[f32]) -> Result<String, String>) {
-    let mut phrases = Phrases::new();
-    let mut words = Words::default();
+/// What one pass made of a phrase.
+struct Heard<'a> {
+    /// Which of the taps.
+    track: usize,
+    /// Seconds into the recording.
+    start: f64,
+    end: f64,
+    /// Can be empty for a phrase that has ended: it was a noise.
+    text: &'a str,
+    /// The phrase has ended.
+    settled: bool,
+}
+
+/// One input being listened to.
+struct Ongoing<'a> {
+    tap: &'a Tap,
+    phrases: Phrases,
+    words: Words,
+    /// Frames of speech there were at the last pass.
+    heard_at: usize,
+}
+
+/// Turn what comes in on `taps` into words until `stop`. With two of them the
+/// passes take turns, so two people talking cost no more than one. A pass
+/// runs every `every` at most.
+fn listen(
+    stop: &AtomicBool,
+    taps: &[Tap],
+    every: Duration,
+    mut hear: impl FnMut(&[f32]) -> Result<String, String>,
+    mut say: impl FnMut(Heard),
+) {
+    let mut inputs: Vec<Ongoing> = taps
+        .iter()
+        .map(|tap| Ongoing {
+            tap,
+            phrases: Phrases::new(),
+            words: Words::default(),
+            heard_at: 0,
+        })
+        .collect();
+    // System audio first: the microphone may only be hearing it again.
+    let mut turn = taps.len() - 1;
     let mut next = Instant::now();
-    let mut heard_at = 0usize;
     let mut failures = 0;
-    while !shared.stop.load(Ordering::Relaxed) {
-        let fresh: Vec<f32> = match tap.lock() {
-            Ok(mut t) => t.drain(..).collect(),
-            Err(_) => return,
-        };
-        let mut done = Vec::new();
-        phrases.feed(&fresh, &mut done);
-        for phrase in done {
-            if shared.stop.load(Ordering::Relaxed) {
-                return;
-            }
-            match hear(&lifted(&phrase.samples)) {
-                Ok(text) => {
-                    let text = if phrase.cut { unfinished(&text) } else { &text };
-                    shared.set(|t| {
-                        if !text.is_empty() {
-                            if !t.settled.is_empty() {
-                                t.settled.push(' ');
-                            }
-                            t.settled.push_str(text);
-                        }
-                        t.tentative.clear();
-                    });
-                    failures = 0;
+    let mut worked = false;
+    while !stop.load(Ordering::Relaxed) {
+        for (track, input) in inputs.iter_mut().enumerate().rev() {
+            let (start, fresh) = match input.tap.lock() {
+                Ok(mut t) => t.take(),
+                Err(_) => return,
+            };
+            let mut done = Vec::new();
+            input.phrases.feed(start, &fresh, &mut done);
+            for phrase in done {
+                if stop.load(Ordering::Relaxed) {
+                    return;
                 }
-                Err(_) => failures += 1,
+                let heard = hear(&lifted(&phrase.samples));
+                failures = if heard.is_ok() { 0 } else { failures + 1 };
+                worked |= heard.is_ok();
+                // After an error the words of the last pass are what there is.
+                let text = heard.unwrap_or_else(|_| input.words.shown.clone());
+                say(Heard {
+                    track,
+                    start: phrase.start,
+                    end: phrase.end,
+                    text: if phrase.cut { unfinished(&text) } else { &text },
+                    settled: true,
+                });
+                input.words = Words::default();
+                input.heard_at = 0;
             }
-            words = Words::default();
-            heard_at = 0;
         }
         // Only when there is more speech than last time: a pause does not
         // change what was said before it.
-        if phrases.voiced >= LEAST_VOICED && phrases.voiced > heard_at && Instant::now() >= next {
-            heard_at = phrases.voiced;
+        let ready = |i: &Ongoing| {
+            let voiced = i.phrases.voiced;
+            voiced >= LEAST_VOICED && voiced > i.heard_at
+        };
+        let due = (0..inputs.len())
+            .map(|i| (turn + i) % inputs.len())
+            .find(|i| ready(&inputs[*i]))
+            .filter(|_| Instant::now() >= next);
+        if let Some(track) = due {
+            turn = track + 1;
+            let input = &mut inputs[track];
+            input.heard_at = input.phrases.voiced;
             let started = Instant::now();
-            match hear(&lifted(&phrases.phrase)) {
+            match hear(&lifted(&input.phrases.phrase)) {
                 Ok(text) => {
-                    let shown = words.next(unfinished(&text));
-                    shared.set(|t| t.tentative = shown);
+                    let (start, end) = input.phrases.span();
+                    say(Heard {
+                        track,
+                        start,
+                        end,
+                        text: &input.words.next(unfinished(&text)),
+                        settled: false,
+                    });
                     failures = 0;
+                    worked = true;
                 }
                 Err(_) => failures += 1,
             }
             // At most half the time is spent on this: a machine that
             // takes a second for a pass gets one every two.
-            next = started + EVERY.max(started.elapsed() * 2);
+            next = started + every.max(started.elapsed() * 2);
         }
-        // A model that cannot run now will not run in a second either.
         if failures >= 3 {
-            return;
+            // A model that never ran will not run in a second either. One
+            // that did gets another try: a meeting is long.
+            if !worked {
+                return;
+            }
+            let again = Instant::now() + Duration::from_secs(20);
+            while Instant::now() < again && !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            failures = 0;
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -220,6 +459,9 @@ pub(crate) fn unfinished(text: &str) -> &str {
 
 struct Phrase {
     samples: Vec<f32>,
+    /// First to last word, in seconds into the recording.
+    start: f64,
+    end: f64,
     /// It was still going when it reached the longest a phrase gets.
     cut: bool,
 }
@@ -242,6 +484,8 @@ struct Phrases {
     /// Frames of speech in `phrase`.
     voiced: usize,
     quiet: usize,
+    /// Where `phrase` ends in the recording, in samples.
+    at: u64,
 }
 
 impl Phrases {
@@ -253,18 +497,31 @@ impl Phrases {
             loud: Vec::new(),
             voiced: 0,
             quiet: 0,
+            at: 0,
         }
     }
 
-    /// Take in some samples; phrases that ended in them go to `done`.
-    fn feed(&mut self, samples: &[f32], done: &mut Vec<Phrase>) {
+    /// First to last word of the phrase in progress, in seconds.
+    fn span(&self) -> (f64, f64) {
+        let first = self.at - (self.loud.len() * FRAME) as u64;
+        let secs = |frames: usize| (first + (frames * FRAME) as u64) as f64 / RECORD_RATE as f64;
+        let from = self.loud.iter().position(|(_, s)| *s).unwrap_or(0);
+        (secs(from), secs(self.loud.len() - self.quiet))
+    }
+
+    /// Take in some samples, the first of them `start` samples into the
+    /// recording; phrases that ended in them go to `done`.
+    fn feed(&mut self, start: u64, samples: &[f32], done: &mut Vec<Phrase>) {
+        // Some may have been missed since last time.
+        self.at = (start.saturating_sub(self.held.len() as u64)).max(self.at);
         self.held.extend_from_slice(samples);
         let whole = self.held.len() / FRAME * FRAME;
         let held = std::mem::take(&mut self.held);
         self.held = held[whole..].to_vec();
-        for frame in held[..whole].chunks_exact(FRAME) {
+        for frame in held.as_chunks::<FRAME>().0 {
             let (loud, speech) = self.vad.hear(frame);
             self.phrase.extend_from_slice(frame);
+            self.at += FRAME as u64;
             self.loud.push((loud, speech));
             if speech {
                 self.voiced += 1;
@@ -292,8 +549,13 @@ impl Phrases {
 
     /// End the phrase after `frames`; what follows starts the next one.
     fn cut_at(&mut self, frames: usize, cut: bool, done: &mut Vec<Phrase>) {
+        let end = self.at;
         let rest = self.phrase.split_off(frames * FRAME);
         let loud = self.loud.split_off(frames);
+        self.at -= rest.len() as u64;
+        self.quiet = self.loud.iter().rev().take_while(|(_, s)| !s).count();
+        let (start, until) = self.span();
+        self.at = end;
         let samples = std::mem::replace(&mut self.phrase, rest);
         let voiced = std::mem::replace(&mut self.loud, loud)
             .iter()
@@ -303,7 +565,12 @@ impl Phrases {
         self.quiet = self.loud.iter().rev().take_while(|(_, s)| !s).count();
         // A cough or a chair is not a phrase; a model would hear words in it.
         if voiced >= pauses::frames(120) {
-            done.push(Phrase { samples, cut });
+            done.push(Phrase {
+                samples,
+                start,
+                end: until,
+                cut,
+            });
         }
     }
 }
@@ -383,15 +650,16 @@ fn same(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::RECORD_RATE;
     use crate::pauses::tests::{hush, voice};
 
     fn run(parts: &[Vec<f32>]) -> (Vec<Phrase>, Phrases) {
         let mut phrases = Phrases::new();
         let mut done = Vec::new();
+        let mut at = 0;
         // In pieces of an odd size, as a device delivers them.
         for piece in parts.concat().chunks(701) {
-            phrases.feed(piece, &mut done);
+            phrases.feed(at, piece, &mut done);
+            at += piece.len() as u64;
         }
         (done, phrases)
     }
@@ -410,6 +678,9 @@ mod tests {
         let secs = done[0].samples.len() as f32 / RECORD_RATE as f32;
         assert!((3.0..3.7).contains(&secs), "{secs}");
         assert!(!done[0].cut);
+        assert!((done[0].start - 3.0).abs() < 0.1, "{}", done[0].start);
+        assert!((done[0].end - 5.8).abs() < 0.1, "{}", done[0].end);
+        assert!((left.span().0 - 7.8).abs() < 0.1, "{:?}", left.span());
         assert!(left.voiced > 30, "the next one is under way");
         // Silence alone, or a click in it, is nothing.
         let (done, left) = run(&[hush(5000), voice(30), hush(5000)]);
@@ -478,10 +749,11 @@ mod tests {
         let worker = {
             let (shared, tap, passes) = (shared.clone(), tap.clone(), passes.clone());
             std::thread::spawn(move || {
-                listen(&shared, &tap, |s| {
+                let hear = |s: &[f32]| {
                     passes.fetch_add(1, Ordering::Relaxed);
                     Ok(format!("{} s.", s.len() / RECORD_RATE as usize))
-                })
+                };
+                listen(&shared.stop, &[tap], EVERY, hear, |h| shared.add(&h))
             })
         };
         let wait = |what: &dyn Fn(&LiveText) -> bool| {
@@ -507,6 +779,115 @@ mod tests {
         shared.stop.store(true, Ordering::Relaxed);
         worker.join().unwrap();
         assert!(t.elapsed() < Duration::from_millis(100));
+    }
+
+    /// Two tracks, one after the other and at once: each keeps its own words
+    /// and its place in time, and nobody waits for the other to stop.
+    #[test]
+    fn two_tracks_take_turns() {
+        let taps = [Tap::default(), Tap::default()];
+        let stop = AtomicBool::new(false);
+        let said = Mutex::new(Said::default());
+        let order = Mutex::new(Vec::new());
+        let feed = |track: usize, parts: &[Vec<f32>]| {
+            let mut tap = taps[track].lock().unwrap();
+            tap.extend(parts.concat());
+        };
+        feed(0, &[hush(5000), voice(2000), hush(3000), voice(1000)]);
+        feed(1, &[hush(1000), voice(3000), hush(4000), voice(4000)]);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                listen(
+                    &stop,
+                    &taps,
+                    Duration::from_millis(20),
+                    |s| Ok(format!("{} s.", s.len() / RECORD_RATE as usize)),
+                    |h| {
+                        if !h.settled {
+                            order.lock().unwrap().push(h.track);
+                        }
+                        said.lock().unwrap().add(&h);
+                    },
+                )
+            });
+            let settled = |n: usize| {
+                (0..400).any(|_| {
+                    std::thread::sleep(Duration::from_millis(10));
+                    said.lock().unwrap().lines().len() == n
+                })
+            };
+            assert!(settled(4));
+            feed(0, &[voice(500)]);
+            feed(1, &[voice(500)]);
+            std::thread::sleep(Duration::from_millis(200));
+            stop.store(true, Ordering::Relaxed);
+        });
+        let lines = said.lock().unwrap().lines();
+        let at: Vec<(Speaker, i64, bool)> = lines
+            .iter()
+            .map(|l| (l.speaker, l.at.round() as i64, l.settled))
+            .collect();
+        assert_eq!(
+            at,
+            [
+                (Speaker::Others, 1, true),
+                (Speaker::You, 5, true),
+                (Speaker::Others, 8, false),
+                (Speaker::You, 10, false),
+            ]
+        );
+        assert_eq!(order.lock().unwrap()[..2], [1, 0], "in turns");
+    }
+
+    /// The microphone hears the loudspeaker too: those words are shown once,
+    /// whichever track gets to them first.
+    #[test]
+    fn an_echo_is_not_a_line_of_yours() {
+        let heard = |track, start, text, settled| Heard {
+            track,
+            start,
+            end: start + 3.0,
+            text,
+            settled,
+        };
+        let mut said = Said::default();
+        let texts = |said: &Said| -> Vec<(Speaker, String)> {
+            let lines = said.lines();
+            lines.into_iter().map(|l| (l.speaker, l.text)).collect()
+        };
+        said.add(&heard(0, 1.0, "Hello from my side of the table.", true));
+        said.add(&heard(0, 10.2, "the build is green again since", false));
+        assert_eq!(texts(&said).len(), 2);
+        said.add(&heard(1, 10.0, "The build is green again", false));
+        assert_eq!(texts(&said).len(), 2, "one of them is the echo");
+        said.add(&heard(
+            0,
+            10.2,
+            "The build is green again since noon.",
+            true,
+        ));
+        assert_eq!(
+            texts(&said)[1],
+            (Speaker::Others, "The build is green again".into())
+        );
+        said.add(&heard(
+            1,
+            10.0,
+            "The build is green again since noon.",
+            true,
+        ));
+        said.add(&heard(1, 90.0, "Next.", true));
+        assert_eq!(
+            texts(&said),
+            [
+                (Speaker::You, "Hello from my side of the table.".into()),
+                (
+                    Speaker::Others,
+                    "The build is green again since noon.".into()
+                ),
+                (Speaker::Others, "Next.".into()),
+            ]
+        );
     }
 
     #[cfg(unix)]

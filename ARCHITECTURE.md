@@ -73,7 +73,7 @@ raw text ──► spoken commands ("new line", "scratch that")
 | `take.rs` | one finished take: archive, transcribe, clean up. Both apps run exactly this |
 | `audio.rs` | capture, tracks, streaming resampler, choosing where system audio comes from |
 | `systap.rs` | macOS: the global audio tap and the helper app that runs it |
-| `live.rs` | the words while you talk: phrases cut at pauses, a small local model, words kept in place |
+| `live.rs` | the words while you talk: phrases cut at pauses, a small local model, words kept in place. In a meeting both tracks take turns on it |
 | `pauses.rs` | speech or silence, 20 ms at a time: what live words cut at |
 | `dsp.rs` | FFT, spectrogram columns, log-frequency bands, oscilloscope trigger |
 | `scene.rs` | everything one signal needs to be drawn: spectrum, particles, phases |

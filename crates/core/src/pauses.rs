@@ -81,10 +81,8 @@ pub(crate) mod tests {
     }
 
     fn talking(vad: &mut Vad, samples: &[f32]) -> usize {
-        samples
-            .chunks_exact(FRAME)
-            .filter(|f| vad.hear(f).1)
-            .count()
+        let (frames, _) = samples.as_chunks::<FRAME>();
+        frames.iter().filter(|f| vad.hear(*f).1).count()
     }
 
     #[test]

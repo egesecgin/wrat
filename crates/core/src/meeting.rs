@@ -9,6 +9,7 @@
 use crate::audio::{Capture, Shared, SystemState};
 use crate::config::Config;
 use crate::engine::{self, Job};
+use crate::live::LiveLines;
 use crate::polish::Setup;
 use crate::search::{local, now};
 use crate::segments::{self, Format, Hear, Segment, Speaker};
@@ -18,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
+
+pub use crate::live::LiveLine;
 
 const MIC: &str = "you.wav";
 const SYSTEM: &str = "others.wav";
@@ -31,6 +34,7 @@ pub struct Meeting {
     /// Taken when the audio is deleted.
     audio: Option<Audio>,
     shared: Arc<Shared>,
+    live: Option<LiveLines>,
     paused: bool,
     problem: Arc<Mutex<Option<String>>>,
     /// Closed when the recording should end.
@@ -127,6 +131,7 @@ impl Meeting {
                 percent: Arc::default(),
                 cfg: cfg.clone(),
                 audio: Some(audio),
+                live: LiveLines::start(cfg, &shared),
                 shared,
                 paused: false,
                 problem,
@@ -151,6 +156,26 @@ impl Meeting {
             return (0.0, 0.0);
         }
         (self.shared.tracks[0].level(), self.shared.tracks[1].level())
+    }
+
+    /// Whether `lines` has anything to come: `Config::live_words` is on and
+    /// `live::available` says yes.
+    pub fn has_lines(&self) -> bool {
+        self.live.as_ref().is_some_and(LiveLines::running)
+    }
+
+    /// Goes up whenever `lines` changes: compare it every frame and call
+    /// `lines` only when it moved.
+    pub fn lines_revision(&self) -> u64 {
+        self.live.as_ref().map_or(0, LiveLines::revision)
+    }
+
+    /// What has been said so far, in the order it was said, from a small
+    /// model on this machine. Only for looking at: the file is made from the
+    /// audio by the take's own engine. Lines can still go or move while they
+    /// are recent, so draw the list anew.
+    pub fn lines(&self) -> Vec<LiveLine> {
+        self.live.as_ref().map(LiveLines::lines).unwrap_or_default()
     }
 
     /// Nothing is recorded until `resume`.
@@ -197,6 +222,7 @@ impl Meeting {
 
     fn stop_recording(&mut self) -> Result<(), String> {
         self.stop = None;
+        self.live = None;
         match self.recorder.take().map(|r| r.join()) {
             Some(Ok(done)) => done,
             Some(Err(_)) => Err("the recording stopped unexpectedly".into()),
@@ -494,7 +520,7 @@ fn transcript(
 /// Without headphones the microphone hears the others too, and everything
 /// they say would be there twice. What you seem to say at the moment they say
 /// it goes; your own words around it stay.
-fn without_echo(mut mine: Vec<Segment>, others: &[Segment]) -> Vec<Segment> {
+pub(crate) fn without_echo(mut mine: Vec<Segment>, others: &[Segment]) -> Vec<Segment> {
     /// The two tracks are cut at different places, and sound takes a moment.
     const LATE: f64 = 1.5;
     /// A run shorter than this can be the same by chance.
