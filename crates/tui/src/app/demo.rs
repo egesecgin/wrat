@@ -559,6 +559,7 @@ pub fn history_entries() -> Vec<history::Entry> {
                 "mlx-community/parakeet-tdt-0.6b-v3".into()
             },
             raw: None,
+            before: None,
             audio: match i {
                 8 => Some("/Users/demo/Papers/decoding-talk.m4a".into()),
                 11 => Some("/Users/demo/Podcasts/episode-212.mp3".into()),

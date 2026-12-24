@@ -2199,6 +2199,7 @@ pub(crate) mod tests {
             model: String::new(),
             audio: None,
             raw: Some("Hello there. New line. Bye.".into()),
+            before: None,
         };
         let none = again(&entry, How::Style("email"), &cfg);
         assert!(none.unwrap_err().contains("AI backend"));

@@ -803,6 +803,7 @@ mod tests {
         Entry {
             text: text.into(),
             raw: None,
+            before: None,
             timestamp,
             engine: "parakeet".into(),
             model: String::new(),

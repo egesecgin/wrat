@@ -2009,7 +2009,7 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
             ("↑↓, j k", "browse"),
             ("enter, c", "copy the transcript"),
             ("r", "rewrite it in a style, or with an instruction"),
-            ("u", "back to the words as they were said"),
+            ("u", "undo the rewrite, or show the words as they were said"),
             ("o", "open its audio, or the recordings folder"),
             ("d", "delete the entry"),
             ("esc", "clear the search, then back"),

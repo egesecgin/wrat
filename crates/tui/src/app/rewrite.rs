@@ -109,22 +109,26 @@ impl App {
         self.history_note = Some(match result {
             Ok(text) => {
                 self.change_entry(&entry, entry.rewritten(text));
-                "rewritten, u puts the words back".into()
+                "rewritten, u puts the text back".into()
             }
             Err(e) => format!("not rewritten: {e}"),
         });
     }
 
-    /// `u`: the words as they were said, in place of the rewrite.
+    /// `u`: the text from before the rewrite. On one that was not rewritten,
+    /// the words as they were said.
     pub(super) fn undo_rewrite(&mut self) {
         let Some((_, entry)) = self.history_selected() else {
             return;
         };
         let entry = entry.clone();
-        if let Some(before) = entry.as_said() {
-            self.change_entry(&entry, before);
-            self.history_note = Some("the words as they were said".into());
-        }
+        let (new, note) = match (entry.undone(), entry.as_said()) {
+            (Some(before), _) => (before, "back to the text before"),
+            (None, Some(said)) => (said, "the words as they were said"),
+            _ => return,
+        };
+        self.change_entry(&entry, new);
+        self.history_note = Some(note.into());
     }
 
     fn change_entry(&mut self, old: &history::Entry, new: history::Entry) {

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 /// One transcription. `audio` is the kept recording path when the user has
 /// "keep recordings" on, else None.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entry {
     pub text: String,
     pub timestamp: u64,
@@ -23,26 +23,43 @@ pub struct Entry {
     /// rewritten version of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub raw: Option<String>,
+    /// The text before the last rewrite, for `undone`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<String>,
 }
 
 impl Entry {
-    /// This entry with a new text, from `polish::again`. What was said stays
-    /// in `raw`.
+    /// This entry with a new text, from `polish::again`. The text it had is
+    /// kept for `undone`, what was said in `raw`.
     pub fn rewritten(&self, text: String) -> Entry {
         let said = self.raw.clone().unwrap_or_else(|| self.text.clone());
         Entry {
             raw: (said != text).then_some(said),
+            before: (self.text != text).then(|| self.text.clone()),
             text,
             ..self.clone()
         }
     }
 
-    /// This entry with the words as they were said, when it has them.
-    pub fn as_said(&self) -> Option<Entry> {
+    /// This entry with the text from before the last rewrite, line breaks and
+    /// clean-up included.
+    pub fn undone(&self) -> Option<Entry> {
+        let text = self.before.clone()?;
         Some(Entry {
-            text: self.raw.clone()?,
-            raw: None,
+            raw: self.raw.clone().filter(|raw| *raw != text),
+            before: None,
+            text,
             ..self.clone()
+        })
+    }
+
+    /// This entry with the words as they were said, when it has them. The
+    /// text it had is kept for `undone`.
+    pub fn as_said(&self) -> Option<Entry> {
+        let said = self.raw.clone().filter(|raw| *raw != self.text)?;
+        Some(self.rewritten(said.clone())).map(|e| Entry {
+            raw: Some(said),
+            ..e
         })
     }
 
@@ -377,9 +394,31 @@ mod tests {
             timestamp: 1,
             engine: String::new(),
             model: String::new(),
-            audio: None,
-            raw: None,
+            ..Entry::default()
         }
+    }
+
+    /// Undoing a rewrite gives back the text it was made from, not the words
+    /// the engine heard.
+    #[test]
+    fn a_rewrite_is_undone_to_the_text_before_it() {
+        let said = "um hi mira new paragraph see you at five";
+        let clean = Entry {
+            raw: Some(said.into()),
+            ..entry("Hi Mira,\n\nSee you at five.")
+        };
+        let once = clean.rewritten("Shorter.".into());
+        assert_eq!(once.undone().unwrap(), clean);
+        let twice = once.rewritten("Shortest.".into());
+        assert_eq!(twice.raw.as_deref(), Some(said));
+        assert_eq!(twice.undone().unwrap().text, "Shorter.");
+        // The words as they were said, and back.
+        let raw = clean.as_said().unwrap();
+        assert_eq!(raw.text, said);
+        assert!(raw.as_said().is_none());
+        assert_eq!(raw.undone().unwrap(), clean);
+        // A take nobody changed has neither.
+        assert!(entry("one").undone().is_none() && entry("one").as_said().is_none());
     }
 
     #[test]
@@ -404,8 +443,9 @@ mod tests {
             ("two", "Good day.")
         );
         assert_eq!(log[1].raw.as_deref(), Some("um hello"));
-        assert!(change_in(&path, &log[1], log[1].as_said().as_ref()));
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert!(change_in(&path, &log[1], log[1].undone().as_ref()));
+        let good = load_from(&path).remove(1);
+        assert_eq!((good.text.as_str(), good.before), ("Hello.", None));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
