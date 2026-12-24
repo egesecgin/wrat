@@ -26,8 +26,8 @@ mod ui;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use wrat_core::desktop_entry;
 pub(crate) use wrat_core::{
-    audio, clipboard, config, daemon, dsp, engine, history, media, onboard, paste, polish, scene,
-    service,
+    audio, clipboard, config, daemon, dsp, engine, history, hotkeys, media, onboard, paste, polish,
+    scene, service,
 };
 #[cfg(target_os = "macos")]
 pub(crate) use wrat_core::{macapp, systap};

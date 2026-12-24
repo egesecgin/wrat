@@ -61,8 +61,11 @@ pub fn run() -> Result<(), String> {
     }
     let mut bindings: Vec<Binding> = Vec::new();
     for (text, source) in bound {
-        let combo =
-            Combo::parse(&text).ok_or_else(|| format!("could not parse hotkey '{text}'"))?;
+        // One slot with a typo in it is skipped (`listen` says so below); it
+        // used to take every other hotkey down with it.
+        let Some(combo) = Combo::parse(&text) else {
+            continue;
+        };
         bindings.push(Binding {
             combo,
             source,
@@ -391,12 +394,11 @@ pub fn parse_app_signals(text: &str) -> Vec<crate::hotkeys::Fired> {
         .filter_map(|line| match line.trim() {
             "release" => Some(Fired::Release),
             "press" => Some(Fired::Press(None)),
-            "press desktop" => Some(Fired::Press(Some("desktop"))),
-            "press both" => Some(Fired::Press(Some("both"))),
-            "press command" => Some(Fired::Press(Some("command"))),
-            "press search" => Some(Fired::Press(Some(crate::hotkeys::SEARCH))),
-            "press shortcuts" => Some(Fired::Press(Some(crate::hotkeys::SHEET))),
-            _ => None,
+            other => {
+                let pin = other.strip_prefix("press ")?.trim();
+                let pin = crate::hotkeys::PINS.iter().find(|p| **p == pin)?;
+                Some(Fired::Press(Some(*pin)))
+            }
         })
         .collect()
 }
@@ -612,6 +614,33 @@ extern "C" {
 
 #[cfg(test)]
 mod tests {
+    /// Every hotkey the settings can hold reaches the native app as itself.
+    #[test]
+    fn every_pin_survives_the_signal_file() {
+        use crate::hotkeys::{Fired, PINS};
+        let mut cfg = crate::config::Config::default();
+        let slots = [
+            &mut cfg.hotkey_desktop,
+            &mut cfg.hotkey_both,
+            &mut cfg.hotkey_command,
+            &mut cfg.hotkey_search,
+            &mut cfg.hotkey_sheet,
+            &mut cfg.hotkey_note,
+        ];
+        assert_eq!(slots.len(), PINS.len());
+        for (i, slot) in slots.into_iter().enumerate() {
+            *slot = Some(format!("f{}", i + 1));
+        }
+        for (_, pin) in cfg.hotkeys() {
+            let pin = pin.unwrap();
+            assert_eq!(
+                super::parse_app_signals(&format!("press {pin}\n")),
+                vec![Fired::Press(Some(pin))]
+            );
+        }
+        assert!(super::parse_app_signals("pres\npress nonsense\nx\n").is_empty());
+    }
+
     #[test]
     fn taking_a_signal_file_consumes_it_whole() {
         let dir = std::env::temp_dir().join(format!("wrat-signal-test-{}", std::process::id()));

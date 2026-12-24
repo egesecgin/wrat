@@ -8,8 +8,8 @@ mod update_cmd;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use wrat_core::desktop_entry;
 pub(crate) use wrat_core::{
-    audio, clipboard, config, daemon, dsp, engine, history, media, onboard, paste, polish, scene,
-    service,
+    audio, clipboard, config, daemon, dsp, engine, history, hotkeys, media, onboard, paste, polish,
+    scene, service,
 };
 #[cfg(target_os = "macos")]
 pub(crate) use wrat_core::{macapp, systap};
@@ -35,6 +35,8 @@ COMMANDS:
   history [QUERY]      search what you have said (also: search); without a
                        query, the newest 20. --copy N, --json, more with
                        `wrat history --help`
+  note                 record one take into your notes file (a Markdown file,
+                       set in settings) instead of the clipboard
   daemon               run the global-hotkey listener (setup installs it
                        as a login service; you rarely run this by hand)
   audio-check [SECS]   listen to system audio and say what came through
@@ -71,6 +73,7 @@ fn main() {
     let mut quick = false;
     let mut hotkey = false;
     let mut setup = false;
+    let mut note = false;
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     let mut engine_o: Option<String> = None;
     let mut model_o: Option<String> = None;
@@ -131,6 +134,7 @@ fn main() {
                 return;
             }
             "setup" | "--setup" => setup = true,
+            "note" => note = true,
             // Undocumented: print what the daemon would run on a hotkey press
             // (also regenerates the Terminal launch script). Debugging aid.
             "--print-launch-command" => {
@@ -225,7 +229,7 @@ fn main() {
     // First run (no config yet) gets the guided setup, unless launched via
     // the hotkey or --quick where a wizard would be unexpected.
     let first_run = config::Config::path().map(|p| !p.exists()).unwrap_or(false);
-    let run_setup = setup || (first_run && !quick && !hotkey);
+    let run_setup = setup || (first_run && !quick && !hotkey && !note);
 
     let update_notice = update_cmd::start(&cfg);
 
@@ -235,7 +239,11 @@ fn main() {
         crossterm::event::EnableMouseCapture,
         crossterm::event::EnableBracketedPaste
     );
-    let mut application = app::App::new(cfg, quick, run_setup);
+    // One note and out: there is nothing left to do in the window.
+    let mut application = app::App::new(cfg, quick || note, run_setup);
+    if note {
+        application.take_note();
+    }
     if hotkey {
         application.enable_hotkey_mode();
     }

@@ -105,11 +105,18 @@ pub const SEARCH: &str = "search";
 /// of every shortcut. Like `SEARCH`, it records nothing.
 pub const SHEET: &str = "shortcuts";
 
+/// The source a "Take a note" hotkey fires with: a take like any other, from
+/// the configured source, that goes to the notes file (`notes::append`).
+pub const NOTE: &str = "note";
+
 /// A hotkey with this source starts and stops takes; the others (`SEARCH`,
 /// `SHEET`) bring something up and are never a push-to-talk release.
 pub fn records(source: Option<&str>) -> bool {
     !matches!(source, Some(SEARCH) | Some(SHEET))
 }
+
+/// Every source a hotkey can fire with besides the plain one.
+pub(crate) const PINS: [&str; 6] = ["desktop", "both", "command", SEARCH, SHEET, NOTE];
 
 /// What a during-a-take shortcut does (see `config::TakeKeys`). The same
 /// actions the terminal app has keys for while it records.
@@ -193,7 +200,8 @@ pub fn take_keys_for(cfg: &Config) -> Vec<(Combo, TakeKey)> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fired {
     /// Pressed (or tapped): start if idle, finish if recording. `Some(src)`
-    /// pins the source for this take ("desktop", "both", "command").
+    /// pins the source for this take ("desktop", "both"), or says what else
+    /// the press is for ("command", `NOTE`, `SEARCH`, `SHEET`).
     Press(Option<&'static str>),
     /// A held hotkey was let go: finish now, never start.
     Release,
@@ -1012,6 +1020,7 @@ mod tests {
                 && records(Some("desktop"))
                 && !records(Some(SEARCH))
                 && !records(Some(SHEET))
+                && records(Some(NOTE))
         );
         assert_eq!(
             crate::daemon::parse_app_signals("press shortcuts\n"),

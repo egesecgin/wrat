@@ -366,6 +366,12 @@ fn record_status(app: &App) -> Line<'static> {
                 t.text().add_modifier(Modifier::BOLD),
             ));
         }
+        if app.noting() {
+            spans.push(Span::styled(
+                "  note",
+                Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+            ));
+        }
         if app.locked() {
             spans.push(Span::styled(
                 "  locked",
@@ -937,7 +943,11 @@ fn draw_result(f: &mut Frame, app: &App, hits: &mut Hits) {
         ))
     } else {
         Line::from(Span::styled(
-            "✓ copied ",
+            if app.noted.is_some() {
+                "✓ noted "
+            } else {
+                "✓ copied "
+            },
             Style::default().fg(t.ok).add_modifier(Modifier::BOLD),
         ))
     };
@@ -974,6 +984,10 @@ fn draw_transcript(f: &mut Frame, area: Rect, app: &App, resting: bool) {
     } else {
         (area, None)
     };
+    let noted = app
+        .noted
+        .as_deref()
+        .map(|p| format!(" in {} ", crate::media::file_name(p)));
     let (title, tag, edge) = match &app.error {
         Some(_) => (
             "error",
@@ -982,12 +996,18 @@ fn draw_transcript(f: &mut Frame, area: Rect, app: &App, resting: bool) {
         ),
         None if resting => (
             "last take",
-            Span::styled(" in the clipboard ", t.muted()),
+            Span::styled(
+                noted.unwrap_or_else(|| " in the clipboard ".into()),
+                t.muted(),
+            ),
             None,
         ),
         None => (
             "transcript",
-            Span::styled(" copied to clipboard ", Style::default().fg(t.ok)),
+            Span::styled(
+                noted.unwrap_or_else(|| " copied to clipboard ".into()),
+                Style::default().fg(t.ok),
+            ),
             None,
         ),
     };
@@ -1041,7 +1061,14 @@ fn draw_tucked(f: &mut Frame, app: &App, hits: &mut Hits) {
     // keys, registered later, still win where they are).
     hits.push((f.area(), Hit::Key(crossterm::event::KeyCode::Enter)));
     let status = Line::from(vec![
-        Span::styled("✓ copied", Style::default().fg(t.ok)),
+        Span::styled(
+            if app.noted.is_some() {
+                "✓ noted"
+            } else {
+                "✓ copied"
+            },
+            Style::default().fg(t.ok),
+        ),
         Span::styled("  idle ", t.muted()),
     ]);
     let message = Line::from(Span::styled(
@@ -1594,6 +1621,12 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
         ("live words", on(app.cfg.live_words)),
         ("voice edits", on(app.cfg.commands.on)),
         ("say \"send it\"", on(app.cfg.commands.send)),
+        ("note hotkey", key(&app.cfg.hotkey_note)),
+        ("notes file", {
+            let path = &app.cfg.notes.path;
+            let name = path.rsplit('/').next().unwrap_or(path);
+            name.to_string()
+        }),
     ];
     debug_assert_eq!(rows.len(), OPTION_COUNT);
     rows
@@ -1771,6 +1804,13 @@ fn draw_settings(f: &mut Frame, app: &App, hits: &mut Hits) {
             &"•".repeat(app.key_input.len()),
         );
     }
+    if let Some(what) = app.text_input {
+        // The end of a long path is what is being typed.
+        let room = 56;
+        let skip = app.key_input.chars().count().saturating_sub(room);
+        let shown: String = app.key_input.chars().skip(skip).collect();
+        draw_input(f, centered(area, 60, 3), t, what.title(), &shown);
+    }
     if app.hotkey_typing {
         draw_input(
             f,
@@ -1890,6 +1930,9 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
             ]);
             if app.cfg.double_tap_lock {
                 r.push(("hotkey", "held: let go, tap again to lock hands-free"));
+            }
+            if app.cfg.commands.on {
+                r.push(("say", "new line, new paragraph, scratch that"));
             }
             r
         }

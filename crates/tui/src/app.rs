@@ -13,7 +13,7 @@ use crate::config::Config;
 use crate::engine::{self, library, Job, ModelStatus};
 use crate::onboard::{self, Combo, HotkeyPhase, InputKind, Onboard, Step};
 use crate::scene::Scene;
-use crate::{clipboard, history, service, ui};
+use crate::{clipboard, history, hotkeys, service, ui};
 
 use wrat_core::live::{Live, LiveText};
 use wrat_core::search::{Filter, Index, Query};
@@ -283,6 +283,20 @@ pub struct Dropdown {
 
 pub use wrat_core::engine::Download;
 
+/// A setting whose value is typed, in a popup over the settings.
+#[derive(Clone, Copy, PartialEq)]
+pub enum TextFor {
+    NotesFile,
+}
+
+impl TextFor {
+    pub fn title(self) -> &'static str {
+        match self {
+            TextFor::NotesFile => "notes file, %Y %m %d are the date",
+        }
+    }
+}
+
 pub struct EngineRow {
     pub id: String,
     pub label: String,
@@ -313,8 +327,9 @@ pub struct SettingsState {
 // source, language, quit-after-copy, keep, viz, theme, surprise, done-anim,
 // hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk,
 // hands-free lock, hotkey (voice command), auto-paste, look, clean-up,
-// mic + desktop graphs, live words, spoken commands, spoken send
-pub const OPTION_COUNT: usize = 21;
+// mic + desktop graphs, live words, spoken commands, spoken send,
+// hotkey (note), notes file
+pub const OPTION_COUNT: usize = 23;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -398,7 +413,9 @@ pub struct App {
     pub key_input: String,
     /// Settings: next modifier combo pressed becomes the global hotkey.
     pub hotkey_capture: bool,
-    /// Which hotkey is being (re)bound: 0 main, 1 system audio, 2 mic+system.
+    /// A path being typed in `key_input`.
+    pub text_input: Option<TextFor>,
+    /// Which hotkey is being (re)bound, see `hotkey_field`.
     pub hotkey_slot: usize,
     /// Settings: typing a combo as text instead (needed for modifier-only
     /// combos like ctrl+shift, which terminals can't deliver as key events).
@@ -507,6 +524,10 @@ pub struct App {
     source_override: Option<String>,
     /// This take is a spoken instruction for the selected text, not dictation.
     command_take: bool,
+    /// This take goes to the notes file, not to the clipboard and an app.
+    note_take: bool,
+    /// The file the last take was added to, when it was a note.
+    pub noted: Option<PathBuf>,
     /// The app this take should be pasted back into, noted when the take
     /// *starts*. It used to be read when the take stopped, by which point the
     /// stopping tap had already overwritten it with wrat's own terminal; and a
@@ -541,6 +562,7 @@ impl App {
         // and it has to be read before the mic opens.
         let pending = crate::daemon::take_pending_source();
         let command_take = pending.as_deref() == Some("command");
+        let note_take = pending.as_deref() == Some(hotkeys::NOTE);
         let source_override = pending.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
 
         // Claim the instance pidfile for *any* window, however it was started.
@@ -582,8 +604,19 @@ impl App {
             quick,
             setup,
         );
+        app.note_take = note_take;
         app.start_live();
         app
+    }
+
+    /// `wrat note`: the take that has just started is a note.
+    pub fn take_note(&mut self) {
+        self.note_take = true;
+    }
+
+    /// The take being recorded is a note.
+    pub fn noting(&self) -> bool {
+        self.note_take && self.recording()
     }
 
     /// Show the words of the take that has just started, if that is on.
@@ -634,6 +667,7 @@ impl App {
             key_input_engine: None,
             key_input: String::new(),
             hotkey_capture: false,
+            text_input: None,
             hotkey_slot: 0,
             hotkey_typing: false,
             screen: if setup {
@@ -699,6 +733,8 @@ impl App {
             history_return: Screen::Record,
             source_override,
             command_take,
+            note_take: false,
+            noted: None,
             take_front: None,
             latch: Default::default(),
             selection: None,
@@ -721,6 +757,7 @@ impl App {
         if !self.follow_config
             || !self.ticks.is_multiple_of(30)
             || self.key_input_engine.is_some()
+            || self.text_input.is_some()
             || self.hotkey_capture
             || self.hotkey_typing
             || self.polish_ui.typing.is_some()
@@ -1259,6 +1296,9 @@ impl App {
                 // A source-pinning hotkey wins over the setting for as
                 // long as you keep using it; a plain tap clears it.
                 self.command_take = command;
+                if !recording && self.screen != Screen::Transcribing {
+                    self.note_take = source.as_deref() == Some(hotkeys::NOTE);
+                }
                 self.source_override =
                     source.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
                 // Every tap also pulls the window back to the front, it
@@ -1367,7 +1407,20 @@ impl App {
                                 self.soft_warning = n.warning.take();
                                 self.press_enter = n.press_enter;
                             }
-                            match clipboard::copy(&text) {
+                            let note = std::mem::take(&mut self.note_take);
+                            match note.then(|| wrat_core::notes::append(&self.cfg, &text)) {
+                                Some(Ok(path)) => self.noted = Some(path),
+                                // The words still have to end up somewhere.
+                                Some(Err(e)) => {
+                                    self.error = Some(match clipboard::copy(&text) {
+                                        Ok(()) => format!("{e}. The note is on the clipboard."),
+                                        Err(_) => format!("{e}. The note is in the history."),
+                                    });
+                                }
+                                None => {}
+                            }
+                            match if note { Ok(()) } else { clipboard::copy(&text) } {
+                                Ok(()) if note => {}
                                 Ok(()) => {
                                     self.copied_at = Some(Instant::now());
                                     if self.cfg.auto_paste || self.command_take {
@@ -1504,6 +1557,7 @@ impl App {
     /// Some field is taking text, so plain keys are characters, not commands.
     pub fn typing(&self) -> bool {
         self.key_input_engine.is_some()
+            || self.text_input.is_some()
             || self.hotkey_capture
             || self.hotkey_typing
             || self.polish_ui.typing.is_some()
@@ -2057,6 +2111,38 @@ impl App {
             return;
         }
 
+        // A path being typed.
+        if let Some(what) = self.text_input {
+            match code {
+                KeyCode::Esc => {
+                    self.key_input.clear();
+                    self.text_input = None;
+                }
+                KeyCode::Backspace => {
+                    self.key_input.pop();
+                }
+                KeyCode::Enter => {
+                    let text = std::mem::take(&mut self.key_input).trim().to_string();
+                    self.text_input = None;
+                    match what {
+                        // Emptied: back to where it was from the start.
+                        TextFor::NotesFile if text.is_empty() => {
+                            self.cfg.notes = Default::default()
+                        }
+                        TextFor::NotesFile => self.cfg.notes.path = text,
+                    }
+                    self.cfg.save();
+                    self.settings.status = format!(
+                        "notes go to {}",
+                        wrat_core::notes::path(&self.cfg).display()
+                    );
+                }
+                KeyCode::Char(c) => self.key_input.push(c),
+                _ => {}
+            }
+            return;
+        }
+
         // Typed-combo mode (reached from capture mode with 't').
         if self.hotkey_typing {
             match code {
@@ -2240,7 +2326,19 @@ impl App {
             1 => "system-audio hotkey",
             2 => "mic+system hotkey",
             3 => "voice-command hotkey",
+            4 => "note hotkey",
             _ => "hotkey",
+        }
+    }
+
+    /// The setting the selected slot edits.
+    fn hotkey_field(&mut self) -> &mut Option<String> {
+        match self.hotkey_slot {
+            1 => &mut self.cfg.hotkey_desktop,
+            2 => &mut self.cfg.hotkey_both,
+            3 => &mut self.cfg.hotkey_command,
+            4 => &mut self.cfg.hotkey_note,
+            _ => &mut self.cfg.hotkey,
         }
     }
 
@@ -2256,19 +2354,16 @@ impl App {
             &mut self.cfg.hotkey_desktop,
             &mut self.cfg.hotkey_both,
             &mut self.cfg.hotkey_command,
-            // The app's "Search history" shortcut, set over there.
+            &mut self.cfg.hotkey_note,
+            // The app's own shortcuts, set over there.
             &mut self.cfg.hotkey_search,
+            &mut self.cfg.hotkey_sheet,
         ] {
             if slot.as_deref() == Some(text.as_str()) {
                 *slot = None;
             }
         }
-        match self.hotkey_slot {
-            1 => self.cfg.hotkey_desktop = Some(text),
-            2 => self.cfg.hotkey_both = Some(text),
-            3 => self.cfg.hotkey_command = Some(text),
-            _ => self.cfg.hotkey = Some(text),
-        }
+        *self.hotkey_field() = Some(text);
         let what = self.hotkey_slot_label();
         self.cfg.save();
         self.settings.status = if service::is_installed() {
@@ -2288,15 +2383,11 @@ impl App {
     /// hotkey at all the daemon has nothing to listen for and exits.
     fn clear_hotkey(&mut self) {
         let what = self.hotkey_slot_label();
-        match self.hotkey_slot {
-            1 => self.cfg.hotkey_desktop = None,
-            2 => self.cfg.hotkey_both = None,
-            3 => self.cfg.hotkey_command = None,
-            _ => {
-                self.settings.status = "the main hotkey can be changed but not removed".into();
-                return;
-            }
+        if self.hotkey_slot == 0 {
+            self.settings.status = "the main hotkey can be changed but not removed".into();
+            return;
         }
+        *self.hotkey_field() = None;
         self.cfg.save();
         self.settings.status = match service::is_installed() {
             true => match service::restart() {
@@ -2486,12 +2577,18 @@ impl App {
                         }
                         .into();
                     }
-                    // 8 main, 9 system audio, 10 mic+system, 13 voice command
+                    22 => {
+                        self.key_input = self.cfg.notes.path.clone();
+                        self.text_input = Some(TextFor::NotesFile);
+                        return; // saved when it is entered
+                    }
+                    // 8 main, 9 system audio, 10 mic+system, 13 voice command,
+                    // 21 note
                     slot => {
-                        self.hotkey_slot = if slot == 13 {
-                            3
-                        } else {
-                            slot.saturating_sub(8)
+                        self.hotkey_slot = match slot {
+                            13 => 3,
+                            21 => 4,
+                            slot => slot.saturating_sub(8),
                         };
                         self.hotkey_capture = true;
                         self.settings.status = format!(
@@ -3023,6 +3120,7 @@ impl App {
         self.error = None;
         self.current_file = None;
         self.archive_path = None;
+        self.noted = None;
         self.file_queue.clear();
         self.batch.clear();
         self.copied_at = None;

@@ -90,6 +90,7 @@ raw text ──► spoken commands ("new line", "scratch that")
 | `polish.rs` | clean-up: fillers, dictionary, replacements, snippets, styles, AI rewrite |
 | `paste.rs` | putting text back into the app you came from |
 | `history.rs` | append-only JSONL transcript log |
+| `notes.rs` | takes added to a Markdown file of yours, under a heading a day |
 | `search.rs` | the in-memory history index: any word order, accents, prefixes, one typo |
 | `config.rs` | settings on disk, merged on save (see below) |
 | `private.rs` | owner-only files and folders: settings, history, recordings |
@@ -165,7 +166,7 @@ always appended (a hold's release can land a tick after its press):
 
 ```
 signal       → the terminal window holding instance.pid:  toggle [desktop|both] | stop
-app-signal   → the native app holding its own pidfile:    press [desktop|both|command|search|shortcuts] | release
+app-signal   → the native app holding its own pidfile:    press [desktop|both|command|search|shortcuts|note] | release
 ```
 
 When the native app is alive every press goes to it; otherwise a terminal

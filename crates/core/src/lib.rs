@@ -21,6 +21,7 @@ pub mod live;
 pub mod macapp;
 pub mod media;
 pub mod noise;
+pub mod notes;
 pub mod onboard;
 pub mod palette;
 pub mod paste;

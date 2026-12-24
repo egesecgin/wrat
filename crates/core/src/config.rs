@@ -52,6 +52,9 @@ pub struct Config {
     pub hotkey_search: Option<String>,
     /// Shows the native app's sheet of every shortcut. Records nothing.
     pub hotkey_sheet: Option<String>,
+    /// Records a take that is added to the notes file, not pasted.
+    #[serde(deserialize_with = "or_default")]
+    pub hotkey_note: Option<String>,
     /// Shortcuts that act on the take being recorded, see `TakeKeys`.
     pub take_keys: TakeKeys,
     /// Hold a hotkey to record only while it is held (tap still toggles).
@@ -79,6 +82,9 @@ pub struct Config {
     /// "New line", "scratch that" and the like, see `commands`.
     #[serde(deserialize_with = "or_default")]
     pub commands: Commands,
+    /// Where notes go, see `notes`.
+    #[serde(deserialize_with = "or_default")]
+    pub notes: Notes,
     /// The native app's own look, see `Desk`.
     pub desk: Desk,
     /// Looking for and installing new versions, see `Updates`.
@@ -121,6 +127,7 @@ impl Default for Config {
             hotkey_command: None,
             hotkey_search: None,
             hotkey_sheet: None,
+            hotkey_note: None,
             take_keys: TakeKeys::default(),
             push_to_talk: None,
             double_tap_lock: false,
@@ -131,6 +138,7 @@ impl Default for Config {
             keep_days: 0,
             live_words: true,
             commands: Commands::default(),
+            notes: Notes::default(),
             desk: Desk::default(),
             updates: Updates::default(),
             setup_done: false,
@@ -174,6 +182,23 @@ impl Default for Commands {
         Commands {
             on: true,
             send: false,
+        }
+    }
+}
+
+/// Takes that become notes, see `notes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Notes {
+    /// The Markdown file they are added to. `~` is the home folder; `%Y`,
+    /// `%m` and `%d` are the date, so "~/Vault/%Y-%m-%d.md" is a daily note.
+    pub path: String,
+}
+
+impl Default for Notes {
+    fn default() -> Self {
+        Notes {
+            path: "~/Documents/Wrat notes.md".into(),
         }
     }
 }
@@ -790,6 +815,7 @@ impl Config {
             (self.hotkey_command.as_deref(), Some("command")),
             (self.hotkey_search.as_deref(), Some(crate::hotkeys::SEARCH)),
             (self.hotkey_sheet.as_deref(), Some(crate::hotkeys::SHEET)),
+            (self.hotkey_note.as_deref(), Some(crate::hotkeys::NOTE)),
         ]
         .into_iter()
         .filter_map(|(combo, source)| Some((combo?.to_string(), source)))
@@ -979,6 +1005,9 @@ mod tests {
             }
         );
         assert!(read(json!({"commands": {"send": true}})).commands.on);
+        let odd = read(json!({"viz": "bars", "notes": [], "hotkey_note": 7}));
+        assert_eq!(odd.notes, Notes::default());
+        assert!(odd.hotkey_note.is_none() && odd.viz == "bars");
     }
 
     /// A fresh folder for one test's config file, never the real one.
