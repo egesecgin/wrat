@@ -151,6 +151,53 @@ fn command_at(text: &str, all: &[Word], at: usize) -> Option<(Do, usize, Gap, Ga
     Some((*what, n, before, after))
 }
 
+/// Whether the command at `all[at]` is talked about instead of given: in a
+/// quote, or after "he said" and the like.
+fn told(text: &str, all: &[Word], at: usize) -> bool {
+    const SAYING: [&str; 14] = [
+        "said", "says", "say", "saying", "called", "told", "asked", "shouted", "typed", "wrote",
+        "writes", "reads", "heard", "goes",
+    ];
+    let quote = |c: char| matches!(c, '"' | '“' | '”' | '„' | '«' | '»');
+    let start = all[at].start;
+    let quoted = text[..start].matches(quote).count() % 2 == 1 && text[start..].contains(quote);
+    let said = at.checked_sub(1).is_some_and(|p| {
+        SAYING.contains(&all[p].low.as_str())
+            && matches!(gap(&text[all[p].end..start], false), Gap::Pause)
+    });
+    quoted || said
+}
+
+/// Whether "scratch that" at `all[at]` is part of what is being told to
+/// someone, going by the words around it.
+fn scratch_goes_on(text: &str, all: &[Word], at: usize, before: Gap, after: Gap) -> bool {
+    /// Nobody goes on like this after taking a sentence back.
+    const NEXT: [&str; 6] = ["and", "then", "or", "too", "also", "again"];
+    /// The same, when there is only a comma: a new sentence can start so.
+    const NEXT_CLAUSE: [&str; 9] = [
+        "but", "because", "if", "unless", "until", "while", "though", "so", "first",
+    ];
+    /// "If the label is wrong, scratch that."
+    const WHEN: [&str; 9] = [
+        "if", "when", "whenever", "once", "unless", "before", "after", "while", "should",
+    ];
+    let next = all.get(at + 2).map_or("", |w| w.low.as_str());
+    if NEXT.contains(&next) || (after == Gap::Pause && NEXT_CLAUSE.contains(&next)) {
+        return true;
+    }
+    if before != Gap::Pause {
+        return false;
+    }
+    // "The sign says: scratch that."
+    if at > 0 && text[all[at - 1].end..all[at].start].contains(':') {
+        return true;
+    }
+    let sentence = last_break(&text[..all[at].start]);
+    all.iter()
+        .find(|w| w.start >= sentence)
+        .is_some_and(|w| WHEN.contains(&w.low.as_str()))
+}
+
 /// The text without the "press enter" or "send it" it ends in. Alone in a
 /// take they are the message itself.
 fn without_send(text: &str) -> Option<String> {
@@ -159,13 +206,13 @@ fn without_send(text: &str) -> Option<String> {
     let (what, _, before, after) = command_at(text, &all, at)?;
     let before = if at == 0 { Gap::None } else { before };
     let counts = match what {
-        Do::Enter => before != Gap::None,
-        // "Write the letter, send it." is an instruction to someone else:
-        // only a sentence of its own is one to wrat.
-        Do::Send => matches!(before, Gap::Edge | Gap::Stop | Gap::Question),
+        // "When you are done, press enter." and "Write the letter, send it."
+        // are instructions to someone else: only a sentence of its own is one
+        // to wrat.
+        Do::Enter | Do::Send => matches!(before, Gap::Edge | Gap::Stop | Gap::Question),
         _ => false,
     };
-    if !counts || after != Gap::Edge {
+    if !counts || after != Gap::Edge || told(text, &all, at) {
         return None;
     }
     let left = text[..all[at].start].trim_end();
@@ -185,9 +232,13 @@ fn shaped(text: &str) -> Option<String> {
     let mut any = false;
     while at < all.len() {
         let found = command_at(text, &all, at).filter(|(what, _, before, after)| {
-            !matches!(what, Do::Enter | Do::Send)
-                && *before != Gap::None
-                && !matches!(after, Gap::None | Gap::Question)
+            let shapes = !matches!(what, Do::Enter | Do::Send);
+            let alone = *before != Gap::None && !matches!(after, Gap::None | Gap::Question);
+            let meant = || match what {
+                Do::Scratch => !scratch_goes_on(text, &all, at, *before, *after),
+                _ => true,
+            };
+            shapes && alone && !told(text, &all, at) && meant()
         });
         let Some((what, n, ..)) = found else {
             at += 1;
@@ -304,8 +355,17 @@ fn scratch(out: &mut String) {
 }
 
 /// Where the last sentence of `text` starts: after the line break or full
-/// stop before it. "3.5" and "wrat.app" have a full stop in them, not after.
+/// stop before it. "3.5" and "wrat.app" have a full stop in them, not after,
+/// and the one of "Dr. Smith" ends nothing.
 fn last_break(text: &str) -> usize {
+    const SHORT: [&str; 13] = [
+        "dr", "mr", "mrs", "ms", "prof", "st", "vs", "nr", "ca", "bzw", "e.g", "i.e", "z.b",
+    ];
+    let short = |upto: usize| {
+        let word = text[..upto].rsplit([' ', '\n', '(']).next().unwrap_or("");
+        word.strip_suffix('.')
+            .is_some_and(|w| SHORT.contains(&w.to_lowercase().as_str()))
+    };
     let body = text.trim_end_matches(|c: char| c == ' ' || (!c.is_alphanumeric() && c != '\n'));
     let mut from = 0;
     let mut stop = false;
@@ -316,7 +376,9 @@ fn last_break(text: &str) -> usize {
         } else if matches!(c, '。' | '！' | '？') {
             from = i + c.len_utf8();
         } else if stop && c == ' ' {
-            from = i + 1;
+            if !short(i) {
+                from = i + 1;
+            }
             stop = false;
         } else {
             // A closing quote after the full stop is still the end of it.
@@ -435,6 +497,18 @@ mod tests {
             "Hello. \"Go away.\" Scratch that. Come in.",
             "Hello. Come in.",
         );
+        // Nor does the one of a title.
+        becomes("I met Dr. Smith. Scratch that. I met Jo.", "I met Jo.");
+        // These can start what is said instead.
+        becomes("Come at four, scratch that, after five.", "After five.");
+        becomes(
+            "Come at four. Scratch that. If you can, at five.",
+            "If you can, at five.",
+        );
+        becomes(
+            "Come at four. Scratch that. But bring milk.",
+            "But bring milk.",
+        );
     }
 
     #[test]
@@ -453,11 +527,29 @@ mod tests {
             "You can scratch that, I think.",
             "Can you scratch that?",
             "I had to scratch that off the list.",
+            "If the label is wrong, scratch that, and start over.",
+            "When the label is wrong, scratch that.",
+            "It is late. If it rains, scratch that, please.",
+            "Take the old one, scratch that, then paint it.",
+            "Sand it, scratch that, or leave it.",
+            "Read the notes, scratch that, but keep the title.",
+            "Wipe it, scratch that, until it shines.",
+            "Buy the lamp. Scratch that, too.",
+            "He said, \"Scratch that,\" and left the room.",
+            "He said, “Scratch that.” I did not.",
+            "Er sagte: „Scratch that.“ Und ging.",
+            "She said, scratch that, we are late.",
+            "The sign says: scratch that.",
+            "She wrote \"Hello. New line. Bye.\" on the board.",
+            "The key says, \"Press enter.\"",
             "Something new, line by line.",
             "The newline character.",
             "Press enter to continue.",
             "Then press enter, and wait for it.",
             "You have to press enter.",
+            "When you are done, press enter.",
+            "Type your password and, when it asks, press enter.",
+            "Last step: press return.",
             "Can you send it?",
             "Please send it.",
             "I will send it.",
