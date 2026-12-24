@@ -1455,6 +1455,7 @@ impl App {
                             // granted, with no error anywhere.
                             let said = self.job_note.lock().ok().and_then(|mut n| n.raw.take());
                             self.error = Some(if let Some(said) = said {
+                                self.keep_scratched(&said);
                                 format!("nothing left of: {said}")
                             } else if self.source_name() != "mic" && cfg!(target_os = "macos") {
                                 "nothing was captured. Allow Wrat Audio under System Settings > \
@@ -1906,6 +1907,14 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// A take that took all of itself back still goes to the history, as it
+    /// was said and with its recording: "scratch that" can be misheard.
+    fn keep_scratched(&mut self, said: &str) {
+        self.raw_transcript = None; // that of a take before
+        let audio = self.kept_recording();
+        self.record_history(said, audio.map(|p| p.to_string_lossy().to_string()));
     }
 
     /// Persist a transcript to the on-disk history and prepend it in memory.
@@ -3644,6 +3653,35 @@ mod tests {
                 render(app, w, h);
             }
         }
+    }
+
+    /// "Come at four. Scratch that." pastes nothing and is not lost.
+    #[test]
+    fn a_take_scratched_to_nothing_is_in_the_history() {
+        let mut app = super::demo::app("terminal");
+        let recording = std::env::temp_dir().join(format!("wrat-kept-{}.m4a", std::process::id()));
+        std::fs::write(&recording, "audio").unwrap();
+        app.archive_path = Some(recording.clone());
+        app.raw_transcript = Some("of the take before".into());
+        let said = "Come at four. Scratch that.";
+        app.job_note.lock().unwrap().raw = Some(said.into());
+        let (tx, rx) = mpsc::channel();
+        tx.send(Ok(String::new())).unwrap();
+        app.job_rx = Some(rx);
+        app.screen = Screen::Transcribing;
+        app.poll_background();
+        assert!(app.transcript.is_none());
+        assert_eq!(
+            app.error.as_deref(),
+            Some(&*format!("nothing left of: {said}"))
+        );
+        let kept = history::load()
+            .into_iter()
+            .find(|e| e.text == said)
+            .expect("it is in the log");
+        assert_eq!(kept.audio.as_deref(), recording.to_str());
+        assert_eq!(kept.raw, None);
+        let _ = std::fs::remove_file(&recording);
     }
 
     /// `d` with a take in the log that this window has not read: the app

@@ -55,7 +55,9 @@ pub struct TakeJob {
 #[derive(Clone, Debug, Default)]
 pub struct TakeDone {
     pub text: String,
-    /// What was actually said, when clean-up changed it.
+    /// What was actually said, when clean-up changed it. With an empty `text`
+    /// the take took all of itself back: put these words in the history, with
+    /// the recording, and paste nothing.
     pub raw: Option<String>,
     /// Something went wrong that didn't cost the transcript.
     pub warning: Option<String>,
