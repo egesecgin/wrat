@@ -63,7 +63,7 @@ pub enum SystemState {
 /// way in, so the file on disk is already what every engine wants.
 pub struct Shared {
     pub tracks: [Track; 2],
-    writer: Mutex<Option<hound::WavWriter<std::io::BufWriter<std::fs::File>>>>,
+    writer: Mutex<Option<WavFile>>,
     /// Frames written so far (at RECORD_RATE), drives the elapsed clock.
     frames: AtomicU64,
     /// Track-1 samples waiting to be mixed in (at RECORD_RATE, mono).
@@ -73,6 +73,10 @@ pub struct Shared {
     /// callbacks simply stop when that happens, so without this the clock just
     /// freezes and nobody says why.
     error: Mutex<Option<String>>,
+    /// Which tracks that happened to.
+    failed: [AtomicBool; 2],
+    /// A meeting's two files, instead of `writer`.
+    apart: Option<Apart>,
     /// Which track carries system audio, if any.
     system_track: Option<usize>,
     /// 0 waiting, 1 delivering. See `SystemState`.
@@ -80,6 +84,143 @@ pub struct Shared {
     system_heard: AtomicBool,
     /// Whoever listens along while the file is written, see `Tap`.
     tap: Mutex<Option<Tap>>,
+}
+
+type WavFile = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
+
+impl Shared {
+    /// Hold a meeting, or go on with it. Nothing is written while it is held.
+    pub(crate) fn pause(&self, on: bool) {
+        if let Some(apart) = &self.apart {
+            apart.pause(on);
+        }
+    }
+
+    /// How long a meeting has been recorded, pauses left out.
+    pub(crate) fn recorded(&self) -> std::time::Duration {
+        let clock = self.apart.as_ref().and_then(|a| a.clock.lock().ok());
+        clock.map_or(Default::default(), |c| c.elapsed())
+    }
+
+    fn new(writer: Option<WavFile>, system_track: Option<usize>, apart: Option<Apart>) -> Shared {
+        Shared {
+            tracks: [Track::new(), Track::new()],
+            writer: Mutex::new(writer),
+            frames: AtomicU64::new(0),
+            mix: Mutex::new(VecDeque::new()),
+            mixing: AtomicBool::new(false),
+            error: Mutex::new(None),
+            failed: [AtomicBool::new(false), AtomicBool::new(false)],
+            apart,
+            system_track,
+            system_started: AtomicU8::new(0),
+            system_heard: AtomicBool::new(false),
+            tap: Mutex::new(None),
+        }
+    }
+}
+
+/// Two tracks in two files on one timeline. Neither input's own count of
+/// samples is trusted for that: a microphone can be unplugged and system
+/// audio can start late, so each file is held to the clock.
+struct Apart {
+    files: [Mutex<(Option<WavFile>, u64)>; 2],
+    clock: Mutex<Clock>,
+}
+
+/// Runs while the meeting is recorded and stands still while it is paused.
+struct Clock {
+    since: Option<std::time::Instant>,
+    before: std::time::Duration,
+}
+
+impl Clock {
+    fn elapsed(&self) -> std::time::Duration {
+        self.before + self.since.map_or(Default::default(), |s| s.elapsed())
+    }
+}
+
+impl Apart {
+    fn new(paths: [&Path; 2]) -> Result<Apart, String> {
+        let open = |path: &Path| {
+            crate::private::create(path)
+                .map_err(hound::Error::IoError)
+                .and_then(|f| hound::WavWriter::new(std::io::BufWriter::new(f), WAV))
+                .map(|w| Mutex::new((Some(w), 0)))
+                .map_err(|e| format!("could not create the recording file: {e}"))
+        };
+        Ok(Apart {
+            files: [open(paths[0])?, open(paths[1])?],
+            clock: Mutex::new(Clock {
+                since: Some(std::time::Instant::now()),
+                before: Default::default(),
+            }),
+        })
+    }
+
+    /// Samples since the start, by the clock. None while paused.
+    fn due(&self) -> Option<u64> {
+        let clock = self.clock.lock().ok()?;
+        clock.since?;
+        Some((clock.elapsed().as_secs_f64() * RECORD_RATE as f64) as u64)
+    }
+
+    /// Add to a track, after the silence it missed. False: the disk said no.
+    fn write(&self, track: usize, samples: &[f32]) -> bool {
+        /// Buffers come late by less than this all the time.
+        const SLACK: u64 = RECORD_RATE as u64 * 3 / 10;
+        let (Some(due), Ok(mut file)) = (self.due(), self.files[track].lock()) else {
+            return true;
+        };
+        let (Some(w), written) = &mut *file else {
+            return true;
+        };
+        let behind = due.saturating_sub(*written + samples.len() as u64);
+        let missed = if behind > SLACK { behind } else { 0 };
+        let all = (0..missed).map(|_| 0.0).chain(samples.iter().copied());
+        for s in all {
+            let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            if w.write_sample(v).is_err() {
+                return false;
+            }
+            *written += 1;
+        }
+        true
+    }
+
+    fn pause(&self, on: bool) {
+        if let Ok(mut clock) = self.clock.lock() {
+            if on {
+                clock.before = clock.elapsed();
+                clock.since = None;
+            } else if clock.since.is_none() {
+                clock.since = Some(std::time::Instant::now());
+            }
+        }
+    }
+}
+
+/// Make a wav whose process was killed readable to its last whole sample:
+/// the length in its header is only as new as the last checkpoint.
+pub(crate) fn mend(path: &Path) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    const HEADER: u64 = 44;
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let len = f.metadata()?.len();
+    let mut head = [0u8; HEADER as usize];
+    f.read_exact(&mut head)?;
+    if &head[..4] != b"RIFF" || &head[36..40] != b"data" {
+        return Ok(()); // not one of ours, leave it
+    }
+    let data = (len - HEADER) & !1;
+    f.set_len(HEADER + data)?;
+    f.seek(SeekFrom::Start(4))?;
+    f.write_all(&((HEADER - 8 + data) as u32).to_le_bytes())?;
+    f.seek(SeekFrom::Start(40))?;
+    f.write_all(&(data as u32).to_le_bytes())
 }
 
 /// The samples of a take as they are written to its file (16 kHz mono, the
@@ -322,9 +463,10 @@ pub fn system_label(explicit: Option<&str>) -> Result<String, String> {
 // ── capture ─────────────────────────────────────────────────────────────────
 
 pub struct Capture {
-    streams: Vec<cpal::Stream>,
+    /// With the track each one feeds.
+    streams: Vec<(usize, cpal::Stream)>,
     /// Pipe-fed audio: the producers and their reader threads' stop flag.
-    children: Vec<std::process::Child>,
+    children: Vec<(usize, std::process::Child)>,
     stop: Arc<AtomicBool>,
     #[cfg(unix)]
     fifo: Option<PathBuf>,
@@ -423,6 +565,8 @@ struct Feeder {
     shared: Arc<Shared>,
     track: usize,
     resampler: Resampler,
+    /// Resampled, on the way to a meeting's file.
+    chunk: Vec<f32>,
 }
 
 impl Feeder {
@@ -431,6 +575,7 @@ impl Feeder {
             shared,
             track,
             resampler: Resampler::new(rate),
+            chunk: Vec::new(),
         }
     }
 
@@ -443,7 +588,25 @@ impl Feeder {
         };
         let mut peak = 0.0f32;
         let mut heard = false;
-        if self.track == 0 {
+        if let Some(apart) = &shared.apart {
+            self.chunk.clear();
+            for mono in samples {
+                peak = peak.max(mono.abs());
+                heard |= mono != 0.0;
+                if viz.len() >= VIZ_SAMPLES {
+                    viz.pop_front();
+                }
+                viz.push_back(mono);
+                self.resampler.push(mono, |out| self.chunk.push(out));
+            }
+            if !apart.write(self.track, &self.chunk) {
+                fail(
+                    &shared,
+                    None,
+                    "could not write the recording, is the disk full?",
+                );
+            }
+        } else if self.track == 0 {
             let Ok(mut writer) = shared.writer.lock() else {
                 return;
             };
@@ -512,7 +675,11 @@ impl Feeder {
     }
 }
 
-fn fail(shared: &Shared, what: &str) {
+/// `track` is the one that stopped, when that is what happened.
+fn fail(shared: &Shared, track: Option<usize>, what: &str) {
+    if let Some(track) = track {
+        shared.failed[track].store(true, Ordering::Relaxed);
+    }
     if let Ok(mut slot) = shared.error.lock() {
         slot.get_or_insert_with(|| what.to_string());
     }
@@ -570,7 +737,7 @@ where
                     frame.iter().map(|s| f32::from_sample(*s)).sum::<f32>() / frame.len() as f32
                 }));
             },
-            move |err| fail(&errors, &format!("the input stopped: {err}")),
+            move |err| fail(&errors, Some(track), &format!("the input stopped: {err}")),
             None,
         )
         .map_err(|e| friendly("could not open the audio stream", &e.to_string()))
@@ -599,7 +766,7 @@ fn pump(
             match pipe.read(&mut buf[held..]) {
                 Ok(0) if any => {
                     if !stop.load(Ordering::Relaxed) {
-                        fail(&shared, &format!("{what} stopped"));
+                        fail(&shared, Some(track), &format!("{what} stopped"));
                     }
                     return;
                 }
@@ -620,7 +787,7 @@ fn pump(
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 Err(e) => {
-                    fail(&shared, &format!("{what} stopped: {e}"));
+                    fail(&shared, Some(track), &format!("{what} stopped: {e}"));
                     return;
                 }
             }
@@ -700,22 +867,40 @@ impl Capture {
             .map_err(hound::Error::IoError)
             .and_then(|f| hound::WavWriter::new(std::io::BufWriter::new(f), WAV))
             .map_err(|e| format!("could not create the recording file: {e}"))?;
-        let shared = Arc::new(Shared {
-            tracks: [Track::new(), Track::new()],
-            writer: Mutex::new(Some(writer)),
-            frames: AtomicU64::new(0),
-            mix: Mutex::new(VecDeque::new()),
-            mixing: AtomicBool::new(false),
-            error: Mutex::new(None),
-            system_track: match source {
+        let shared = Arc::new(Shared::new(
+            Some(writer),
+            match source {
                 Source::Mic => None,
                 Source::Desktop => Some(0),
                 Source::Both => Some(1),
             },
-            system_started: AtomicU8::new(0),
-            system_heard: AtomicBool::new(false),
-            tap: Mutex::new(None),
-        });
+            None,
+        ));
+        Capture::open(shared, path, preferred, source, desktop_name)
+    }
+
+    /// Record the microphone and the system audio to a file each, on one
+    /// timeline, until `close_apart`. Unlike a take it is never deleted here.
+    pub(crate) fn start_apart(
+        preferred: Option<&str>,
+        paths: [&Path; 2],
+        desktop_name: Option<&str>,
+    ) -> Result<Capture, String> {
+        let apart = Apart::new(paths)?;
+        let shared = Arc::new(Shared::new(None, Some(1), Some(apart)));
+        let mut capture = Capture::open(shared, paths[0], preferred, Source::Both, desktop_name)?;
+        capture.finished = true;
+        Ok(capture)
+    }
+
+    /// Start the inputs of `source` on `shared`.
+    fn open(
+        shared: Arc<Shared>,
+        path: &Path,
+        preferred: Option<&str>,
+        source: Source,
+        desktop_name: Option<&str>,
+    ) -> Result<Capture, String> {
         let stop = Arc::new(AtomicBool::new(false));
 
         let mut capture = Capture {
@@ -784,7 +969,7 @@ impl Capture {
             .or_else(|| host.default_input_device())
             .ok_or("no input device available")?;
         let (stream, rate) = open_stream(&device, self.shared.clone(), 0)?;
-        self.streams.push(stream);
+        self.streams.push((0, stream));
         self.rates[0] = rate;
         self.device_name = device_name(&device).unwrap_or_else(|| "unknown".into());
         self.labels = vec!["mic"];
@@ -809,18 +994,7 @@ impl Capture {
         }
         let writer = hound::WavWriter::create(path, WAV)
             .map_err(|e| format!("could not create the recording file: {e}"))?;
-        let shared = Arc::new(Shared {
-            tracks: [Track::new(), Track::new()],
-            writer: Mutex::new(Some(writer)),
-            frames: AtomicU64::new(0),
-            mix: Mutex::new(VecDeque::new()),
-            mixing: AtomicBool::new(false),
-            error: Mutex::new(None),
-            system_track: None,
-            system_started: AtomicU8::new(0),
-            system_heard: AtomicBool::new(false),
-            tap: Mutex::new(None),
-        });
+        let shared = Arc::new(Shared::new(Some(writer), None, None));
         let stop = Arc::new(AtomicBool::new(false));
         {
             let (shared, stop) = (shared.clone(), stop.clone());
@@ -859,12 +1033,10 @@ impl Capture {
     }
 
     fn adopt(&mut self, running: SystemRunning, track: usize) {
-        if let Some(stream) = running.stream {
-            self.streams.push(stream);
-        }
-        self.children.extend(running.child);
+        self.streams.extend(running.stream.map(|s| (track, s)));
+        self.children.extend(running.child.map(|c| (track, c)));
         #[cfg(unix)]
-        {
+        if running.fifo.is_some() {
             self.fifo = running.fifo;
         }
         self.rates[track] = running.rate;
@@ -881,6 +1053,67 @@ impl Capture {
             *slot = Some(tap.clone());
         }
         tap
+    }
+
+    /// Start a meeting's track again after its input stopped, on whatever
+    /// device is there now.
+    pub(crate) fn revive(
+        &mut self,
+        track: usize,
+        preferred: Option<&str>,
+        desktop_name: Option<&str>,
+    ) -> Result<(), String> {
+        self.streams.retain(|(t, _)| *t != track);
+        self.children.retain_mut(|(t, child)| {
+            if *t == track {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            *t != track
+        });
+        let command = if track == 0 { mic_command() } else { None };
+        if let (0, None) = (track, &command) {
+            self.open_mic(preferred)?;
+        } else {
+            let input = match command {
+                Some(cmd) => SystemInput::Command(cmd),
+                None => resolve_system(desktop_name)?,
+            };
+            let running = start_system(input, self.shared.clone(), track, self.stop.clone())?;
+            self.adopt(running, track);
+        }
+        self.shared.failed[track].store(false, Ordering::Relaxed);
+        if let Ok(mut error) = self.shared.error.lock() {
+            *error = None;
+        }
+        Ok(())
+    }
+
+    /// The first of a meeting's tracks that needs `revive`: its input said it
+    /// stopped, or the microphone has been quiet about it for five seconds.
+    /// Even a silent room is samples.
+    pub(crate) fn stopped_track(&self) -> Option<usize> {
+        let failed = |t: &usize| self.shared.failed[*t].load(Ordering::Relaxed);
+        (0..2).find(failed).or_else(|| {
+            let apart = self.shared.apart.as_ref()?;
+            let due = apart.due()?;
+            let written = apart.files[0].lock().ok()?.1;
+            (due > written + RECORD_RATE as u64 * 5).then_some(0)
+        })
+    }
+
+    /// Close a meeting's two files.
+    pub(crate) fn close_apart(self) -> Result<(), String> {
+        let shared = self.shared.clone();
+        drop(self); // the inputs stop first
+        let mut done = Ok(());
+        for file in shared.apart.iter().flat_map(|a| &a.files) {
+            let writer = file.lock().ok().and_then(|mut f| f.0.take());
+            if let Some(Err(e)) = writer.map(|w| w.finalize()) {
+                done = Err(format!("could not finalize the recording: {e}"));
+            }
+        }
+        done
     }
 
     /// Level of the primary track, 0.0..1.0.
@@ -915,6 +1148,13 @@ impl Capture {
                 let _ = w.flush();
             }
         }
+        for file in self.shared.apart.iter().flat_map(|a| &a.files) {
+            if let Ok(mut file) = file.lock() {
+                if let Some(w) = file.0.as_mut() {
+                    let _ = w.flush();
+                }
+            }
+        }
     }
 
     /// Why a stream stopped, if one did.
@@ -945,7 +1185,7 @@ impl Drop for Capture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.streams.clear();
-        for child in &mut self.children {
+        for (_, child) in &mut self.children {
             let _ = child.kill();
             let _ = child.wait();
         }

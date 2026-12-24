@@ -423,6 +423,30 @@ pub fn transcribing(theme: &str) -> App {
     app
 }
 
+/// A meeting in each of its phases.
+pub fn meeting(theme: &str, phase: super::meeting::Phase) -> App {
+    let mut app = app(theme);
+    app.screen = Screen::Meeting;
+    app.meeting.phase = phase;
+    app.meeting.elapsed = Duration::from_secs(2529);
+    app.meeting.levels = (0.04, 0.31);
+    app.meeting.percent = 64;
+    app.meeting.waiting = 1;
+    match phase {
+        super::meeting::Phase::Done => {
+            app.meeting.done = Some(wrat_core::meeting::MeetingDone {
+                path: "/home/sam/Documents/Wrat meetings/2026-12-24 14.05.md".into(),
+                words: 6210,
+                title: "Meeting, 24 December 2026, 14:05".into(),
+                warning: None,
+            })
+        }
+        super::meeting::Phase::Failed => app.meeting.error = Some("no speech detected".into()),
+        _ => {}
+    }
+    app
+}
+
 pub fn result(theme: &str) -> App {
     let mut app = recording(theme, VizMode::Waterfall);
     app.staged = None;

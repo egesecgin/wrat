@@ -1,4 +1,5 @@
 mod look;
+mod meeting;
 mod onboard;
 pub(crate) mod pixel;
 mod spectrogram;
@@ -67,6 +68,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         Screen::Onboard => onboard::draw_onboard(f, app, &mut hits),
         Screen::Look => look::draw_look(f, app, &mut hits),
         Screen::Polish => look::draw_polish(f, app, &mut hits),
+        Screen::Meeting => meeting::draw_meeting(f, app, &mut hits),
     }
     if app.help {
         draw_help(f, app);
@@ -1628,6 +1630,12 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
             name.to_string()
         }),
         ("paste last", key(&app.cfg.hotkey_paste_last)),
+        ("meeting hotkey", key(&app.cfg.hotkey_meeting)),
+        ("meetings folder", {
+            let dir = app.cfg.meetings.dir.trim_end_matches('/');
+            dir.rsplit('/').next().unwrap_or(dir).to_string()
+        }),
+        ("meeting summary", on(app.cfg.meetings.summary)),
     ];
     debug_assert_eq!(rows.len(), OPTION_COUNT);
     rows
@@ -2009,6 +2017,13 @@ fn help_rows(app: &App) -> Vec<(&'static str, &'static str)> {
         ],
         Screen::Transcribing => vec![("q, esc", "cancel and quit")],
         Screen::Onboard => vec![],
+        Screen::Meeting => vec![
+            ("enter", "finish and write it up"),
+            ("p, space", "pause, go on"),
+            ("q, esc", "quit, the audio is kept"),
+            ("m", "new meeting (when written)"),
+            ("o", "open the file (when written)"),
+        ],
     };
     rows.extend([("ctrl+c", "quit at once"), ("?", "this list")]);
     rows

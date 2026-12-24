@@ -89,6 +89,7 @@ raw text ──► spoken commands ("new line", "scratch that")
 | `commands.rs` | spoken commands in the raw transcript: line breaks, "scratch that", a final "send it" |
 | `polish.rs` | clean-up: fillers, dictionary, replacements, snippets, styles, AI rewrite |
 | `paste.rs` | putting text back into the app you came from |
+| `meeting.rs` | microphone and system audio recorded apart, then one Markdown file with a summary |
 | `segments.rs` | what was said and when: audio cut at its pauses, SRT, VTT, Markdown |
 | `history.rs` | append-only JSONL transcript log |
 | `notes.rs` | takes added to a Markdown file of yours, under a heading a day |
@@ -166,14 +167,23 @@ The daemon talks through two files in the data folder, one line per event,
 always appended (a hold's release can land a tick after its press):
 
 ```
-signal       → the terminal window holding instance.pid:  toggle [desktop|both] | stop
-app-signal   → the native app holding its own pidfile:    press [desktop|both|command|search|shortcuts|note|paste-last] | release
+signal       → the terminal window holding instance.pid:  toggle [desktop|both|command|note|meeting] | stop
+app-signal   → the native app holding its own pidfile:    press [desktop|both|command|search|shortcuts|note|paste-last|meeting] | release
 ```
 
 When the native app is alive every press goes to it; otherwise a terminal
 window gets a toggle, or a new one is launched. "Paste last" needs no window,
 so without the app the daemon does it itself. A reader renames the file
 before reading it, so nothing appended meanwhile is lost.
+
+## A meeting on disk
+
+While a meeting runs its audio is in `meetings/<unix time>/` in the data
+folder: `you.wav`, `others.wav` and a `lock` that the recording wrat holds.
+Both files follow one clock, so an input that starts late or drops out leaves
+silence and the two stay in step. The headers are brought up to date every two
+seconds. The folder goes once the Markdown file is written; one that nobody
+holds the lock of was cut short, and `meeting::unfinished` finds it.
 
 ## Platform notes worth knowing before you touch them
 

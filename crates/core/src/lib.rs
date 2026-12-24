@@ -20,6 +20,7 @@ pub mod live;
 #[cfg(target_os = "macos")]
 pub mod macapp;
 pub mod media;
+pub mod meeting;
 pub mod noise;
 pub mod notes;
 pub mod onboard;

@@ -49,7 +49,7 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
     let text = run(&model, job)?;
     let text = super::one_line(&text);
     if text.is_empty() {
-        return Err("No speech was recognised.".into());
+        return Err(super::NOTHING_HEARD.into());
     }
     Ok(text)
 }

@@ -58,6 +58,9 @@ pub struct Config {
     /// Pastes the last result once more. Records nothing.
     #[serde(deserialize_with = "or_default")]
     pub hotkey_paste_last: Option<String>,
+    /// Starts a meeting, and finishes the one that runs.
+    #[serde(deserialize_with = "or_default")]
+    pub hotkey_meeting: Option<String>,
     /// Shortcuts that act on the take being recorded, see `TakeKeys`.
     pub take_keys: TakeKeys,
     /// Hold a hotkey to record only while it is held (tap still toggles).
@@ -88,6 +91,9 @@ pub struct Config {
     /// Where notes go, see `notes`.
     #[serde(deserialize_with = "or_default")]
     pub notes: Notes,
+    /// Where meetings are written and whether they are summarised.
+    #[serde(deserialize_with = "or_default")]
+    pub meetings: Meetings,
     /// The native app's own look, see `Desk`.
     pub desk: Desk,
     /// Looking for and installing new versions, see `Updates`.
@@ -132,6 +138,7 @@ impl Default for Config {
             hotkey_sheet: None,
             hotkey_note: None,
             hotkey_paste_last: None,
+            hotkey_meeting: None,
             take_keys: TakeKeys::default(),
             push_to_talk: None,
             double_tap_lock: false,
@@ -143,6 +150,7 @@ impl Default for Config {
             live_words: true,
             commands: Commands::default(),
             notes: Notes::default(),
+            meetings: Meetings::default(),
             desk: Desk::default(),
             updates: Updates::default(),
             setup_done: false,
@@ -203,6 +211,27 @@ impl Default for Notes {
     fn default() -> Self {
         Notes {
             path: "~/Documents/Wrat notes.md".into(),
+        }
+    }
+}
+
+/// Meetings, see `meeting`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Meetings {
+    /// The folder their Markdown files go to. `~`, `%Y`, `%m` and `%d` are
+    /// filled in as in `Notes::path`.
+    pub dir: String,
+    /// Put what was decided, who does what and what is open at the top. Needs
+    /// a rewrite backend; without one there is no summary.
+    pub summary: bool,
+}
+
+impl Default for Meetings {
+    fn default() -> Self {
+        Meetings {
+            dir: "~/Documents/Wrat meetings".into(),
+            summary: true,
         }
     }
 }
@@ -824,6 +853,10 @@ impl Config {
                 self.hotkey_paste_last.as_deref(),
                 Some(crate::hotkeys::PASTE_LAST),
             ),
+            (
+                self.hotkey_meeting.as_deref(),
+                Some(crate::hotkeys::MEETING),
+            ),
         ]
         .into_iter()
         .filter_map(|(combo, source)| Some((combo?.to_string(), source)))
@@ -1015,6 +1048,10 @@ mod tests {
         assert!(read(json!({"commands": {"send": true}})).commands.on);
         let odd = read(json!({"viz": "bars", "notes": [], "hotkey_note": 7}));
         assert_eq!(odd.notes, Notes::default());
+        let wrong = read(json!({"meetings": {"summary": "x"}}));
+        assert_eq!(wrong.meetings, Meetings::default());
+        let set = read(json!({"meetings": {"summary": false}})).meetings;
+        assert!(!set.summary && set.dir.starts_with("~/"));
         assert!(odd.hotkey_note.is_none() && odd.viz == "bars");
     }
 

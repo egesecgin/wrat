@@ -221,6 +221,10 @@ pub fn models(engine: &str) -> Vec<ModelInfo> {
         .collect()
 }
 
+/// What whisper.cpp answers when there were no words. The other engines
+/// return an empty text.
+pub(crate) const NOTHING_HEARD: &str = "No speech was recognised.";
+
 pub fn transcribe(engine: &str, job: &Job) -> Result<String, String> {
     match engine {
         "mlx" => mlx::transcribe(job),

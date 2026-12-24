@@ -4,6 +4,8 @@
 pub(crate) mod demo;
 #[path = "app/look.rs"]
 mod look;
+#[path = "app/meeting.rs"]
+pub mod meeting;
 #[path = "app/polish_ui.rs"]
 mod polish_ui;
 pub use polish_ui::{polish_trial_text, rule_language, rule_style, InputFor, ListKind, PolishUi};
@@ -136,6 +138,7 @@ pub enum Screen {
     Look,
     /// Transcript clean-up: AI backend, style, instructions, dictionary.
     Polish,
+    Meeting,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -287,12 +290,14 @@ pub use wrat_core::engine::Download;
 #[derive(Clone, Copy, PartialEq)]
 pub enum TextFor {
     NotesFile,
+    MeetingsFolder,
 }
 
 impl TextFor {
     pub fn title(self) -> &'static str {
         match self {
             TextFor::NotesFile => "notes file, %Y %m %d are the date",
+            TextFor::MeetingsFolder => "meetings folder, %Y %m %d are the date",
         }
     }
 }
@@ -328,8 +333,9 @@ pub struct SettingsState {
 // hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk,
 // hands-free lock, hotkey (voice command), auto-paste, look, clean-up,
 // mic + desktop graphs, live words, spoken commands, spoken send,
-// hotkey (note), notes file, hotkey (paste last)
-pub const OPTION_COUNT: usize = 24;
+// hotkey (note), notes file, hotkey (paste last), hotkey (meeting),
+// meetings folder, meeting summary
+pub const OPTION_COUNT: usize = 27;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -524,6 +530,7 @@ pub struct App {
     source_override: Option<String>,
     /// This take is a spoken instruction for the selected text, not dictation.
     command_take: bool,
+    pub meeting: meeting::MeetingUi,
     /// This take goes to the notes file, not to the clipboard and an app.
     note_take: bool,
     /// The file the last take was added to, when it was a note.
@@ -550,7 +557,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(mut cfg: Config, quick: bool, setup: bool) -> App {
+    pub fn new(mut cfg: Config, quick: bool, setup: bool, meeting: bool) -> App {
         if cfg.randomize {
             surprise(&mut cfg);
             // Saved so the next launch can avoid repeating this one.
@@ -563,6 +570,7 @@ impl App {
         let pending = crate::daemon::take_pending_source();
         let command_take = pending.as_deref() == Some("command");
         let note_take = pending.as_deref() == Some(hotkeys::NOTE);
+        let meeting = meeting || pending.as_deref() == Some(hotkeys::MEETING);
         let source_override = pending.filter(|s| crate::config::SOURCES.contains(&s.as_str()));
 
         // Claim the instance pidfile for *any* window, however it was started.
@@ -573,7 +581,7 @@ impl App {
 
         // During onboarding the mic starts on the mic-check step, not at
         // launch, no permission prompt before the user expects one.
-        let (capture, capture_error) = if setup {
+        let (capture, capture_error) = if setup || meeting {
             (None, None)
         } else {
             let source = source_override.as_deref().unwrap_or_else(|| cfg.source());
@@ -605,7 +613,11 @@ impl App {
             setup,
         );
         app.note_take = note_take;
-        app.start_live();
+        if meeting {
+            app.start_meeting();
+        } else {
+            app.start_live();
+        }
         app
     }
 
@@ -733,6 +745,7 @@ impl App {
             history_return: Screen::Record,
             source_override,
             command_take,
+            meeting: Default::default(),
             note_take: false,
             noted: None,
             take_front: None,
@@ -1170,6 +1183,7 @@ impl App {
         self.ticks = self.ticks.wrapping_add(1);
         self.follow_config_file();
         self.poll_hotkey_capture();
+        self.tick_meeting();
         let mut live = 0;
         if let Some(cap) = &self.capture {
             live = cap.labels.len();
@@ -1265,6 +1279,11 @@ impl App {
     fn on_signal(&mut self, signal: crate::daemon::Signal) {
         match signal {
             crate::daemon::Signal::Toggle(source) => {
+                if self.meeting_signal(source.as_deref()) {
+                    #[cfg(target_os = "macos")]
+                    self.raise_window();
+                    return;
+                }
                 let recording = self.screen == Screen::Record && self.recording();
                 // The tap right after letting go of a held hotkey locks
                 // the take on: it keeps recording, nothing else changes.
@@ -1536,6 +1555,7 @@ impl App {
                 }
             }
             Screen::Polish => self.key_polish(key.code),
+            Screen::Meeting => self.key_meeting(key.code),
         }
     }
 
@@ -1563,7 +1583,12 @@ impl App {
 
     /// A click on a tab of the top bar.
     fn goto_tab(&mut self, tab: usize) {
-        if tab == self.tab() || matches!(self.screen, Screen::Onboard | Screen::Transcribing) {
+        if tab == self.tab()
+            || matches!(
+                self.screen,
+                Screen::Onboard | Screen::Transcribing | Screen::Meeting
+            )
+        {
             return;
         }
         // Where a tab goes back to: the screen of the take, never another tab.
@@ -2115,12 +2140,21 @@ impl App {
                             self.cfg.notes = Default::default()
                         }
                         TextFor::NotesFile => self.cfg.notes.path = text,
+                        TextFor::MeetingsFolder if text.is_empty() => {
+                            self.cfg.meetings.dir = wrat_core::config::Meetings::default().dir
+                        }
+                        TextFor::MeetingsFolder => self.cfg.meetings.dir = text,
                     }
                     self.cfg.save();
-                    self.settings.status = format!(
-                        "notes go to {}",
-                        wrat_core::notes::path(&self.cfg).display()
-                    );
+                    self.settings.status = match what {
+                        TextFor::NotesFile => format!(
+                            "notes go to {}",
+                            wrat_core::notes::path(&self.cfg).display()
+                        ),
+                        TextFor::MeetingsFolder => {
+                            format!("meetings go to {}", self.cfg.meetings.dir)
+                        }
+                    };
                 }
                 KeyCode::Char(c) => self.key_input.push(c),
                 _ => {}
@@ -2313,6 +2347,7 @@ impl App {
             3 => "voice-command hotkey",
             4 => "note hotkey",
             5 => "paste-last hotkey",
+            6 => "meeting hotkey",
             _ => "hotkey",
         }
     }
@@ -2325,6 +2360,7 @@ impl App {
             3 => &mut self.cfg.hotkey_command,
             4 => &mut self.cfg.hotkey_note,
             5 => &mut self.cfg.hotkey_paste_last,
+            6 => &mut self.cfg.hotkey_meeting,
             _ => &mut self.cfg.hotkey,
         }
     }
@@ -2343,6 +2379,7 @@ impl App {
             &mut self.cfg.hotkey_command,
             &mut self.cfg.hotkey_note,
             &mut self.cfg.hotkey_paste_last,
+            &mut self.cfg.hotkey_meeting,
             // The app's own shortcuts, set over there.
             &mut self.cfg.hotkey_search,
             &mut self.cfg.hotkey_sheet,
@@ -2570,13 +2607,30 @@ impl App {
                         self.text_input = Some(TextFor::NotesFile);
                         return; // saved when it is entered
                     }
+                    25 => {
+                        self.key_input = self.cfg.meetings.dir.clone();
+                        self.text_input = Some(TextFor::MeetingsFolder);
+                        return;
+                    }
+                    26 => {
+                        self.cfg.meetings.summary = !self.cfg.meetings.summary;
+                        self.settings.status = match self.cfg.meetings.summary {
+                            true if self.cfg.polish.backend.is_empty() => {
+                                "needs an AI backend, pick one in clean-up"
+                            }
+                            true => "what was decided, who does what, what is open",
+                            false => "meetings are only transcribed",
+                        }
+                        .into();
+                    }
                     // 8 main, 9 system audio, 10 mic+system, 13 voice command,
-                    // 21 note, 23 paste last
+                    // 21 note, 23 paste last, 24 meeting
                     slot => {
                         self.hotkey_slot = match slot {
                             13 => 3,
                             21 => 4,
                             23 => 5,
+                            24 => 6,
                             slot => slot.saturating_sub(8),
                         };
                         self.hotkey_capture = true;
@@ -3354,6 +3408,16 @@ mod tests {
             ),
             ("tucked", Box::new(|| tucked("terminal")), &[" last take "]),
             (
+                "meeting",
+                Box::new(|| meeting("terminal", super::meeting::Phase::Recording)),
+                &["42:09", "you ", "others ", "finish", "--finish"],
+            ),
+            (
+                "meeting done",
+                Box::new(|| meeting("ice", super::meeting::Phase::Done)),
+                &["Meeting, 24 December 2026", "6210 words", "written"],
+            ),
+            (
                 "locked",
                 Box::new(|| recording_locked("spectrum")),
                 &["locked", "REC", "next press of the hotkey stops"],
@@ -3944,5 +4008,28 @@ mod tests {
         assert_eq!(out, VecDeque::from(vec![0.75, 0.75, 1.0, 0.5]));
         mix_tracks(&VecDeque::new(), &y, &mut out);
         assert_eq!(out, y);
+    }
+
+    /// The hotkey for a take does not touch a meeting that is running.
+    #[test]
+    fn a_meeting_keeps_the_window_from_takes() {
+        use super::meeting::Phase;
+        use crate::daemon::Signal;
+        for phase in [Phase::Recording, Phase::Writing] {
+            let mut app = demo::meeting("terminal", phase);
+            for source in [None, Some("both"), Some(hotkeys::NOTE)] {
+                assert!(app.meeting_signal(source));
+            }
+            app.on_signal(Signal::Stop);
+            app.goto_tab(2);
+            assert!(app.meeting.phase == phase && app.screen == Screen::Meeting);
+            assert!(app.meeting_left().is_some());
+        }
+        let mut app = demo::meeting("terminal", Phase::Done);
+        assert!(!app.meeting_signal(None) && app.meeting_left().is_none());
+        // Pressed in the middle of a take: the take goes first.
+        let mut app = demo::transcribing("terminal");
+        assert!(app.meeting_signal(Some(hotkeys::MEETING)));
+        assert!(app.screen == Screen::Transcribing && app.capture_error.is_some());
     }
 }

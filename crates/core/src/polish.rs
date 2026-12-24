@@ -1642,6 +1642,11 @@ pub fn run(raw: &str, setup: &Setup) -> (String, Option<String>) {
     (text, note)
 }
 
+/// One question to the rewrite backend, for the meeting summary.
+pub(crate) fn ask(setup: &Setup, system: &str, user: &str) -> Result<String, String> {
+    chat(setup, system, user)
+}
+
 /// Filler words, the dictionary and replacements for text that has times:
 /// each segment on its own, and one that was only filler goes.
 pub(crate) fn tidy_segments(segments: &mut Vec<crate::segments::Segment>, setup: &Setup) {

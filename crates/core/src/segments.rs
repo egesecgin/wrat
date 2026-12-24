@@ -97,7 +97,35 @@ pub fn transcribe(
     percent: &AtomicU8,
     cancel: &AtomicBool,
 ) -> Result<Vec<Segment>, String> {
-    transcribe_with(engine, job, percent, cancel, &engine::transcribe)
+    transcribe_with(
+        engine,
+        job,
+        &Percent::of(percent),
+        cancel,
+        &engine::transcribe,
+    )
+}
+
+/// The part of a progress bar one transcription moves.
+pub(crate) struct Percent<'a> {
+    pub to: &'a AtomicU8,
+    pub from: u8,
+    pub span: u8,
+}
+
+impl Percent<'_> {
+    pub(crate) fn of(to: &AtomicU8) -> Percent<'_> {
+        Percent {
+            to,
+            from: 0,
+            span: 100,
+        }
+    }
+
+    fn set(&self, part: usize, of: usize) {
+        let at = self.from as usize + part * self.span as usize / of.max(1);
+        self.to.fetch_max(at as u8, Ordering::Relaxed);
+    }
 }
 
 pub(crate) type Hear<'a> = &'a (dyn Fn(&str, &Job) -> Result<String, String> + Sync);
@@ -106,11 +134,11 @@ pub(crate) type Hear<'a> = &'a (dyn Fn(&str, &Job) -> Result<String, String> + S
 pub(crate) fn transcribe_with(
     engine: &str,
     job: &Job,
-    percent: &AtomicU8,
+    percent: &Percent,
     cancel: &AtomicBool,
     hear: Hear,
 ) -> Result<Vec<Segment>, String> {
-    percent.store(0, Ordering::Relaxed);
+    percent.to.store(percent.from, Ordering::Relaxed);
     let (pieces, midway) = cut(&listen(&job.wav)?);
     let cloud = engine::is_cloud(engine);
     // These two are quick to ask again; the rest load their model each time.
@@ -146,7 +174,7 @@ pub(crate) fn transcribe_with(
             }
         }
         let n = done.fetch_add(1, Ordering::Relaxed) + 1;
-        percent.fetch_max((n * 100 / asks.len()) as u8, Ordering::Relaxed);
+        percent.set(n, asks.len());
     };
     std::thread::scope(|s| {
         for _ in 1..if cloud { AT_ONCE } else { 1 } {
@@ -160,7 +188,7 @@ pub(crate) fn transcribe_with(
     if let Some(e) = failed.into_inner().unwrap_or(None) {
         return Err(e);
     }
-    percent.store(100, Ordering::Relaxed);
+    percent.set(1, 1);
     let mut all = heard.into_inner().unwrap_or_default().concat();
     // Cut without a pause, mid-sentence: the engine put a full stop there
     // because the sound stopped.
@@ -215,6 +243,10 @@ fn one(
         heard = hear(engine, &job);
     }
     let _ = std::fs::remove_file(&wav);
+    // Music, or a door: nothing was said here, the rest still counts.
+    if heard.as_ref().is_err_and(|e| e == engine::NOTHING_HEARD) {
+        return Ok(Vec::new());
+    }
     let text = engine::quick::spoken(&heard?);
     let spans: Vec<Range<f64>> = ask
         .iter()
@@ -389,7 +421,7 @@ fn spread(text: &str, spans: &[Range<f64>]) -> Vec<Segment> {
 
 /// Where a text can be broken: after each word with its space, and between
 /// the letters of scripts that write no spaces.
-fn pieces_of(text: &str) -> Vec<&str> {
+pub(crate) fn pieces_of(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut from = 0;
     let mut chars = text.char_indices().peekable();
@@ -704,14 +736,14 @@ mod tests {
             seen.push(secs);
             Ok(match seen.len() {
                 1 => "One.".into(),
-                2 => "[BLANK_AUDIO]".to_string(),
+                2 => return Err(engine::NOTHING_HEARD.into()),
                 _ => "Three.".into(),
             })
         };
         let got = transcribe_with(
             "whistle",
             &job(&path),
-            &percent,
+            &Percent::of(&percent),
             &AtomicBool::new(false),
             &hear,
         )
@@ -725,7 +757,7 @@ mod tests {
         assert_eq!(percent.load(Ordering::Relaxed), 100);
 
         let stop = AtomicBool::new(true);
-        let got = transcribe_with("whistle", &job(&path), &percent, &stop, &hear);
+        let got = transcribe_with("whistle", &job(&path), &Percent::of(&percent), &stop, &hear);
         assert_eq!(got, Err(CANCELLED.to_string()));
         let _ = std::fs::remove_file(path);
     }
@@ -752,7 +784,7 @@ mod tests {
         let got = transcribe_with(
             "groq",
             &job(&path),
-            &percent,
+            &Percent::of(&percent),
             &AtomicBool::new(false),
             &hear,
         )
@@ -766,7 +798,13 @@ mod tests {
         }
         // Any other error ends it, and says what it was.
         let bad = |_: &str, _: &Job| Err("the key was refused".to_string());
-        let got = transcribe_with("groq", &job(&path), &percent, &AtomicBool::new(false), &bad);
+        let got = transcribe_with(
+            "groq",
+            &job(&path),
+            &Percent::of(&percent),
+            &AtomicBool::new(false),
+            &bad,
+        );
         assert_eq!(got, Err("the key was refused".to_string()));
         let _ = std::fs::remove_file(path);
     }

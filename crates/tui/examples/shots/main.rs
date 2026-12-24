@@ -33,6 +33,7 @@ pub(crate) use wrat_core::{
 pub(crate) use wrat_core::{macapp, systap};
 
 use app::demo;
+use app::meeting::Phase;
 use app::{App, VizMode};
 use ratatui::backend::TestBackend;
 use ratatui::Terminal;
@@ -114,6 +115,18 @@ fn main() {
         (
             "transcribing".into(),
             Box::new(|| demo::transcribing("terminal")),
+        ),
+        (
+            "meeting".into(),
+            Box::new(|| demo::meeting("terminal", Phase::Recording)),
+        ),
+        (
+            "meeting-writing".into(),
+            Box::new(|| demo::meeting("terminal", Phase::Writing)),
+        ),
+        (
+            "meeting-done".into(),
+            Box::new(|| demo::meeting("terminal", Phase::Done)),
         ),
         ("result".into(), Box::new(|| demo::result("terminal"))),
         ("tucked".into(), Box::new(|| demo::tucked("terminal"))),

@@ -1,6 +1,7 @@
 mod app;
 mod file_cmd;
 mod history_cmd;
+mod meeting_cmd;
 mod ui;
 mod update_cmd;
 
@@ -39,6 +40,10 @@ COMMANDS:
                        `wrat history --help`
   note                 record one take into your notes file (a Markdown file,
                        set in settings) instead of the clipboard
+  meeting              record you and the others apart until you finish it,
+                       then write one Markdown file with who said what
+                       --finish  write up meetings that were cut short
+                       --list    the ones written so far
   paste-last           paste the last transcript into the app in front, for a
                        shortcut of your own
   daemon               run the global-hotkey listener (setup installs it
@@ -85,6 +90,8 @@ fn main() {
     let mut hotkey = false;
     let mut setup = false;
     let mut note = false;
+    let mut meeting = false;
+    let mut meeting_job: Option<fn(&config::Config) -> i32> = None;
     let mut files: Vec<std::path::PathBuf> = Vec::new();
     let mut timed: Option<wrat_core::segments::Format> = None;
     let mut out: Option<std::path::PathBuf> = None;
@@ -148,6 +155,9 @@ fn main() {
             }
             "setup" | "--setup" => setup = true,
             "note" => note = true,
+            "meeting" => meeting = true,
+            "--finish" if meeting => meeting_job = Some(meeting_cmd::finish),
+            "--list" if meeting => meeting_job = Some(meeting_cmd::list),
             "paste-last" => {
                 let keep = config::Config::load().keep_clipboard;
                 if let Err(e) = paste::paste_last(keep) {
@@ -257,6 +267,9 @@ fn main() {
     // the view, say) wrote `--engine x` into the config for good.
     cfg.rebase();
 
+    if let Some(job) = meeting_job {
+        exit(job(&cfg));
+    }
     if timed.is_some() || out.is_some() {
         match file_cmd::format(timed, out.as_ref()) {
             Ok(format) => exit(file_cmd::run(&cfg, files, format, out)),
@@ -270,7 +283,7 @@ fn main() {
     // First run (no config yet) gets the guided setup, unless launched via
     // the hotkey or --quick where a wizard would be unexpected.
     let first_run = config::Config::path().map(|p| !p.exists()).unwrap_or(false);
-    let run_setup = setup || (first_run && !quick && !hotkey && !note);
+    let run_setup = setup || (first_run && !quick && !hotkey && !note && !meeting);
 
     let update_notice = update_cmd::start(&cfg);
 
@@ -281,7 +294,7 @@ fn main() {
         crossterm::event::EnableBracketedPaste
     );
     // One note and out: there is nothing left to do in the window.
-    let mut application = app::App::new(cfg, quick || note, run_setup);
+    let mut application = app::App::new(cfg, quick || note, run_setup, meeting);
     if note {
         application.take_note();
     }
@@ -299,6 +312,10 @@ fn main() {
         crossterm::event::DisableBracketedPaste
     );
     ratatui::restore();
+    if let Some(line) = application.meeting_left() {
+        eprintln!("{line}");
+    }
+    drop(application);
     if let Some(line) = update_cmd::notice(update_notice) {
         eprintln!("{line}");
     }

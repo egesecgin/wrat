@@ -446,8 +446,13 @@ impl FileJob {
             api_key: self.api_key.clone(),
             hint: crate::polish::vocabulary(&self.setup.words),
         };
-        let heard =
-            crate::segments::transcribe_with(&self.engine, &job, &self.percent, cancel, transcribe);
+        let heard = crate::segments::transcribe_with(
+            &self.engine,
+            &job,
+            &crate::segments::Percent::of(&self.percent),
+            cancel,
+            transcribe,
+        );
         prepared.cleanup();
         let mut segments = heard.map_err(|e| match e.as_str() {
             CANCELLED => e,
