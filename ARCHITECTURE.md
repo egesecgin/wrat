@@ -40,7 +40,8 @@ system (tap / pipe) ► track 1 ──┘ (mixed in when recording both)
 each track ──► ring buffer ──► fft ──► its own Scene ──► its own graph
 the samples on their way to the wav ──► live words (a small model, its own thread)
 [stop] ──► archive to m4a ──► engine (local binary or cloud API) ──► raw text
-raw text ──► fillers, dictionary, snippets, AI rewrite ──► clipboard + history
+raw text ──► spoken commands ("new line", "scratch that")
+         ──► fillers, dictionary, snippets, AI rewrite ──► clipboard + history
                                                      └──► paste into your app
 ```
 
@@ -85,6 +86,7 @@ raw text ──► fillers, dictionary, snippets, AI rewrite ──► clipboard
 | `engine/parakeet.rs`, `engine/mlx.rs` | Parakeet and MLX Whisper on Apple Silicon, through their CLIs |
 | `engine/whistle.rs` | Whistle, a tiny fetched runner and model |
 | `engine/cloud.rs` | one multipart client covering six providers |
+| `commands.rs` | spoken commands in the raw transcript: line breaks, "scratch that", a final "send it" |
 | `polish.rs` | clean-up: fillers, dictionary, replacements, snippets, styles, AI rewrite |
 | `paste.rs` | putting text back into the app you came from |
 | `history.rs` | append-only JSONL transcript log |

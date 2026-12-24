@@ -76,6 +76,9 @@ pub struct Config {
     /// Show the words while you are still talking, see `live`.
     #[serde(deserialize_with = "or_default_on")]
     pub live_words: bool,
+    /// "New line", "scratch that" and the like, see `commands`.
+    #[serde(deserialize_with = "or_default")]
+    pub commands: Commands,
     /// The native app's own look, see `Desk`.
     pub desk: Desk,
     /// Looking for and installing new versions, see `Updates`.
@@ -127,6 +130,7 @@ impl Default for Config {
             desktop_device: None,
             keep_days: 0,
             live_words: true,
+            commands: Commands::default(),
             desk: Desk::default(),
             updates: Updates::default(),
             setup_done: false,
@@ -141,6 +145,37 @@ impl Default for Config {
 /// there must not cost every other setting.
 fn or_default_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     Ok(serde_json::Value::deserialize(d)?.as_bool().unwrap_or(true))
+}
+
+/// Settings added later than most: a value of the wrong kind in the file gives
+/// the default for that one, and does not cost every other setting.
+fn or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// Commands spoken in a take, see `commands`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Commands {
+    /// "New line", "new paragraph" and "scratch that" do what they say.
+    pub on: bool,
+    /// A take that ends in "press enter" or "send it" presses Return once it
+    /// is pasted. Nothing while `on` is off.
+    pub send: bool,
+}
+
+impl Default for Commands {
+    fn default() -> Self {
+        Commands {
+            on: true,
+            send: false,
+        }
+    }
 }
 
 /// The native app: where the capsule sits and what it shows. Kept apart from
@@ -936,6 +971,14 @@ mod tests {
         let odd = read(json!({"viz": "bars", "live_words": "sometimes"}));
         assert!(odd.live_words && odd.viz == "bars");
         assert!(!read(json!({"live_words": false})).live_words);
+        assert_eq!(
+            read(json!({"commands": 3})).commands,
+            Commands {
+                on: true,
+                send: false
+            }
+        );
+        assert!(read(json!({"commands": {"send": true}})).commands.on);
     }
 
     /// A fresh folder for one test's config file, never the real one.

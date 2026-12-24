@@ -249,6 +249,8 @@ pub const LEVEL_TRACE: usize = 240;
 struct JobNote {
     raw: Option<String>,
     warning: Option<String>,
+    /// The take ended in "send it": press Return once it is pasted.
+    press_enter: bool,
 }
 
 /// Progress of the job in flight, for the transcribing screen.
@@ -311,8 +313,8 @@ pub struct SettingsState {
 // source, language, quit-after-copy, keep, viz, theme, surprise, done-anim,
 // hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk,
 // hands-free lock, hotkey (voice command), auto-paste, look, clean-up,
-// mic + desktop graphs, live words
-pub const OPTION_COUNT: usize = 19;
+// mic + desktop graphs, live words, spoken commands, spoken send
+pub const OPTION_COUNT: usize = 21;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -474,6 +476,8 @@ pub struct App {
     pub raw_transcript: Option<String>,
     /// A problem with clean-up or pasting that didn't cost the transcript.
     pub soft_warning: Option<String>,
+    /// This take asked for Return after its paste.
+    press_enter: bool,
     /// The clean key was pressed during this take: with the clean mode "on a
     /// key", it is the one take that is cleaned up.
     pub clean_marked: bool,
@@ -682,6 +686,7 @@ impl App {
             job_stage: Arc::new(std::sync::atomic::AtomicU8::new(0)),
             raw_transcript: None,
             soft_warning: None,
+            press_enter: false,
             clean_marked: false,
             capture_mods: 0,
             accessibility_hint,
@@ -818,7 +823,15 @@ impl App {
             return;
         };
         let note = self.job_note.clone();
-        std::thread::spawn(move || match crate::paste::paste_into(&app) {
+        let press_enter = std::mem::take(&mut self.press_enter);
+        let paste = move || {
+            crate::paste::paste_into(&app)?;
+            if press_enter {
+                crate::paste::press_return()?;
+            }
+            Ok::<(), String>(())
+        };
+        std::thread::spawn(move || match paste() {
             Ok(()) => crate::paste::restore_clipboard(before, Duration::from_millis(400)),
             Err(e) => {
                 if let Ok(mut n) = note.lock() {
@@ -1336,21 +1349,23 @@ impl App {
                             // macOS system-audio permission rather than actual
                             // silence: Apple's tap yields zeroes when it isn't
                             // granted, with no error anywhere.
-                            self.error = Some(
-                                if self.source_name() != "mic" && cfg!(target_os = "macos") {
-                                    "nothing was captured. Allow Wrat Audio under System Settings > \
+                            let said = self.job_note.lock().ok().and_then(|mut n| n.raw.take());
+                            self.error = Some(if let Some(said) = said {
+                                format!("nothing left of: {said}")
+                            } else if self.source_name() != "mic" && cfg!(target_os = "macos") {
+                                "nothing was captured. Allow Wrat Audio under System Settings > \
                                  Privacy & Security > System Audio Recording, then record again"
                                     .to_string()
-                                } else {
-                                    "no speech detected".to_string()
-                                },
-                            );
+                            } else {
+                                "no speech detected".to_string()
+                            });
                         }
                         Ok(text) => {
                             self.error = None;
                             if let Ok(mut n) = self.job_note.lock() {
                                 self.raw_transcript = n.raw.take();
                                 self.soft_warning = n.warning.take();
+                                self.press_enter = n.press_enter;
                             }
                             match clipboard::copy(&text) {
                                 Ok(()) => {
@@ -2452,6 +2467,25 @@ impl App {
                             Err(why) => why,
                         };
                     }
+                    19 => {
+                        self.cfg.commands.on = !self.cfg.commands.on;
+                        self.settings.status = if self.cfg.commands.on {
+                            "\"new line\", \"new paragraph\" and \"scratch that\" do what they say"
+                        } else {
+                            "commands are written out like any other words"
+                        }
+                        .into();
+                    }
+                    20 => {
+                        self.cfg.commands.send = !self.cfg.commands.send;
+                        self.settings.status = match self.cfg.commands {
+                            c if !c.send => "\"send it\" is written out like any other words",
+                            c if !c.on => "works once voice edits are on",
+                            _ if !self.cfg.auto_paste => "works once auto paste is on",
+                            _ => "ending with \"send it\" or \"press enter\" presses Return after the paste",
+                        }
+                        .into();
+                    }
                     // 8 main, 9 system audio, 10 mic+system, 13 voice command
                     slot => {
                         self.hotkey_slot = if slot == 13 {
@@ -3068,6 +3102,7 @@ impl App {
                 if let Ok(mut n) = note.lock() {
                     n.warning = done.warning;
                     n.raw = done.raw;
+                    n.press_enter = done.press_enter;
                 }
                 done.text
             });

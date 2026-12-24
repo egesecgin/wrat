@@ -1592,6 +1592,8 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
             .into(),
         ),
         ("live words", on(app.cfg.live_words)),
+        ("voice edits", on(app.cfg.commands.on)),
+        ("say \"send it\"", on(app.cfg.commands.send)),
     ];
     debug_assert_eq!(rows.len(), OPTION_COUNT);
     rows

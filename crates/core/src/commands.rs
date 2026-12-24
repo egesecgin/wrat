@@ -1,0 +1,469 @@
+//! Things you say to shape the text instead of being in it: "new line", "new
+//! paragraph", "scratch that", and at the very end "press enter" or "send it".
+//!
+//! They count only when they stand alone, the way a speech engine writes
+//! something said between two pauses: punctuation, a line break or an end of
+//! the text on both sides. "A new line of products" and "scratch that itch"
+//! are left as they are, and so is a command an engine ran into the words
+//! around it. A missed command is a word to delete; a wrong one loses text.
+
+use crate::config::Commands;
+
+/// What a transcript is once the commands in it are carried out.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Spoken {
+    pub text: String,
+    /// It ended in "press enter" or "send it": press Return after the paste.
+    pub press_enter: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Do {
+    Line,
+    Paragraph,
+    Scratch,
+    Enter,
+    Send,
+}
+
+/// Each command as its words, folded to lower case.
+const SAID: [(&[&str], Do); 7] = [
+    (&["new", "line"], Do::Line),
+    (&["newline"], Do::Line),
+    (&["new", "paragraph"], Do::Paragraph),
+    (&["scratch", "that"], Do::Scratch),
+    (&["press", "enter"], Do::Enter),
+    (&["press", "return"], Do::Enter),
+    (&["send", "it"], Do::Send),
+];
+
+/// Carry out the commands in a transcript, as `cfg` allows.
+pub fn apply(raw: &str, cfg: &Commands) -> Spoken {
+    let mut spoken = Spoken {
+        text: raw.to_string(),
+        press_enter: false,
+    };
+    if !cfg.on {
+        return spoken;
+    }
+    if cfg.send {
+        if let Some(text) = without_send(raw) {
+            spoken.text = text;
+            spoken.press_enter = true;
+        }
+    }
+    if let Some(text) = shaped(&spoken.text) {
+        spoken.text = text;
+    }
+    spoken
+}
+
+/// A run of letters and digits, and where it is.
+struct Word {
+    start: usize,
+    end: usize,
+    low: String,
+}
+
+fn words(text: &str) -> Vec<Word> {
+    let mut out: Vec<Word> = Vec::new();
+    let mut open = false;
+    for (i, c) in text.char_indices() {
+        if c.is_alphanumeric() || (matches!(c, '\'' | '\u{2019}') && open) {
+            if !open {
+                out.push(Word {
+                    start: i,
+                    end: i,
+                    low: String::new(),
+                });
+            }
+            if let Some(w) = out.last_mut() {
+                w.end = i + c.len_utf8();
+                w.low.extend(c.to_lowercase());
+            }
+            open = true;
+        } else {
+            open = false;
+        }
+    }
+    out
+}
+
+/// What is between two words.
+#[derive(Clone, Copy, PartialEq)]
+enum Gap {
+    /// The start or the end of the text, or a line break.
+    Edge,
+    /// A full stop or the like.
+    Stop,
+    /// "?": nobody asks "New line?" of a machine.
+    Question,
+    /// A comma, a colon, a dash with room around it.
+    Pause,
+    /// Nothing that says there was a pause.
+    None,
+}
+
+fn gap(between: &str, edge: bool) -> Gap {
+    if edge || between.contains('\n') {
+        // "New line?" at the end is still a question.
+        return if between.contains('?') {
+            Gap::Question
+        } else {
+            Gap::Edge
+        };
+    }
+    if between.contains(['?', '？']) {
+        Gap::Question
+    } else if between.contains(['.', '!', '…', '。', '！']) {
+        Gap::Stop
+    } else if between.contains([',', ';', ':', '—', '–', '、', '，'])
+        || between.contains(" - ")
+        || between.contains("- ")
+    {
+        Gap::Pause
+    } else {
+        Gap::None
+    }
+}
+
+/// The command `all[at..]` starts with, how many words it takes, and what is
+/// on either side of it.
+fn command_at(text: &str, all: &[Word], at: usize) -> Option<(Do, usize, Gap, Gap)> {
+    let (said, what) = SAID.iter().find(|(said, _)| {
+        all.len() >= at + said.len()
+            && said.iter().zip(&all[at..]).all(|(s, w)| *s == w.low)
+            // "new-line" is one way to write it, "new, line" is not.
+            && all[at..at + said.len()]
+                .windows(2)
+                .all(|w| matches!(&text[w[0].end..w[1].start], " " | "-"))
+    })?;
+    let n = said.len();
+    let before = match at.checked_sub(1) {
+        Some(p) => gap(&text[all[p].end..all[at].start], false),
+        None => Gap::Edge,
+    };
+    let last = &all[at + n - 1];
+    let after = match all.get(at + n) {
+        Some(next) => gap(&text[last.end..next.start], false),
+        None => gap(&text[last.end..], true),
+    };
+    Some((*what, n, before, after))
+}
+
+/// The text without the "press enter" or "send it" it ends in. Alone in a
+/// take they are the message itself.
+fn without_send(text: &str) -> Option<String> {
+    let all = words(text);
+    let at = all.len().checked_sub(2)?;
+    let (what, _, before, after) = command_at(text, &all, at)?;
+    let before = if at == 0 { Gap::None } else { before };
+    let counts = match what {
+        Do::Enter => before != Gap::None,
+        // "Write the letter, send it." is an instruction to someone else:
+        // only a sentence of its own is one to wrat.
+        Do::Send => matches!(before, Gap::Edge | Gap::Stop | Gap::Question),
+        _ => false,
+    };
+    if !counts || after != Gap::Edge {
+        return None;
+    }
+    let left = text[..all[at].start].trim_end();
+    let left = left
+        .trim_end_matches([',', ';', ':', '-', '—', '–', '、', '，'])
+        .trim_end();
+    Some(left.to_string())
+}
+
+/// The text with its line breaks made and its scratched parts gone, or None
+/// when there is no command in it.
+fn shaped(text: &str) -> Option<String> {
+    let all = words(text);
+    let mut out = String::new();
+    let mut from = 0;
+    let mut at = 0;
+    let mut any = false;
+    while at < all.len() {
+        let found = command_at(text, &all, at).filter(|(what, _, before, after)| {
+            !matches!(what, Do::Enter | Do::Send)
+                && *before != Gap::None
+                && !matches!(after, Gap::None | Gap::Question)
+        });
+        let Some((what, n, ..)) = found else {
+            at += 1;
+            continue;
+        };
+        any = true;
+        // The punctuation after a command belongs to it, and so do the breaks
+        // around one an engine put on a line of its own.
+        add(&mut out, text[from..all[at].start].trim_end());
+        from = all[at + n - 1].end;
+        from += text[from..]
+            .find(|c: char| c.is_alphanumeric() || matches!(c, '"' | '“' | '(' | '['))
+            .unwrap_or(text.len() - from);
+        at += n;
+        match what {
+            Do::Scratch => scratch(&mut out),
+            _ => {
+                let kept = out
+                    .trim_end_matches([' ', ',', ';', '-', '—', '–', '、', '，'])
+                    .len();
+                out.truncate(kept);
+                // Nothing to break from at the very start.
+                if !out.is_empty() {
+                    out.push_str(if what == Do::Line { "\n" } else { "\n\n" });
+                }
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    add(&mut out, &text[from..]);
+    Some(out.trim().to_string())
+}
+
+/// Put more text after what is there, with a capital where a sentence or a
+/// line now starts.
+fn add(out: &mut String, more: &str) {
+    let more = more.trim_matches(' ');
+    if more.is_empty() {
+        return;
+    }
+    let starts = out.is_empty() || out.ends_with('\n') || ends_sentence(out);
+    if !out.is_empty() && !out.ends_with('\n') && !more.starts_with('\n') {
+        out.push(' ');
+    }
+    let mut chars = more.chars();
+    match chars.next() {
+        Some(first) if starts => {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+        _ => out.push_str(more),
+    }
+}
+
+fn ends_sentence(text: &str) -> bool {
+    text.trim_end_matches(['"', '”', ')', ' '])
+        .ends_with(['.', '!', '?', '…', '。', '！', '？'])
+}
+
+/// Take back the last sentence, or a line break when that was the last thing
+/// said. "No, scratch that" means what came before the "no".
+fn scratch(out: &mut String) {
+    /// What people say on the way to it.
+    const OH: [&str; 14] = [
+        "no", "oh", "wait", "actually", "sorry", "hmm", "uh", "um", "okay", "ok", "well", "and",
+        "nope", "ah",
+    ];
+    if out.ends_with('\n') {
+        let kept = out.trim_end_matches('\n').len();
+        out.truncate(kept);
+        return;
+    }
+    loop {
+        let from = last_break(out);
+        let gone = words(&out[from..]);
+        let only_oh = !gone.is_empty() && gone.iter().all(|w| OH.contains(&w.low.as_str()));
+        out.truncate(from);
+        if !only_oh || out.is_empty() || out.ends_with('\n') {
+            break;
+        }
+    }
+    let kept = out.trim_end_matches(' ').len();
+    out.truncate(kept);
+}
+
+/// Where the last sentence of `text` starts: after the line break or full
+/// stop before it. "3.5" and "wrat.app" have a full stop in them, not after.
+fn last_break(text: &str) -> usize {
+    let body = text.trim_end_matches(|c: char| c == ' ' || (!c.is_alphanumeric() && c != '\n'));
+    let mut from = 0;
+    let mut stop = false;
+    for (i, c) in body.char_indices() {
+        if c == '\n' {
+            from = i + 1;
+            stop = false;
+        } else if matches!(c, '。' | '！' | '？') {
+            from = i + c.len_utf8();
+        } else if stop && c == ' ' {
+            from = i + 1;
+            stop = false;
+        } else {
+            // A closing quote after the full stop is still the end of it.
+            let closes = matches!(c, '"' | '”' | ')');
+            stop = matches!(c, '.' | '!' | '?' | '…') || (stop && closes);
+        }
+    }
+    from
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALL: Commands = Commands {
+        on: true,
+        send: true,
+    };
+
+    #[track_caller]
+    fn becomes(said: &str, want: &str) {
+        let got = apply(said, &ALL);
+        assert_eq!(got.text, want, "from {said:?}");
+        assert!(!got.press_enter, "{said:?} pressed enter");
+    }
+
+    #[test]
+    fn line_breaks_however_the_engine_writes_them() {
+        for said in [
+            "First point. New line. Second point.",
+            "First point. New line, second point.",
+            "First point. new line. second point.",
+            "First point. New Line. Second point.",
+            "First point. Newline. Second point.",
+            "First point. New-line. Second point.",
+            "First point. New line! Second point.",
+            "First point. New line: second point.",
+            "First point.\nNew line\nsecond point.",
+            "First point. — New line — second point.",
+        ] {
+            let got = apply(said, &ALL).text;
+            assert_eq!(got, "First point.\nSecond point.", "from {said:?}");
+        }
+        becomes(
+            "First point, new line, second point.",
+            "First point\nSecond point.",
+        );
+        becomes(
+            "Hi Mira. New paragraph. The train was late. New paragraph. See you.",
+            "Hi Mira.\n\nThe train was late.\n\nSee you.",
+        );
+        becomes("One. New line. New line. Two.", "One.\n\nTwo.");
+        becomes("Is it late? New line. Yes.", "Is it late?\nYes.");
+        becomes("Look: new line, eggs.", "Look:\nEggs.");
+        // Nothing to break from or to.
+        becomes("New line. Hello.", "Hello.");
+        becomes("Hello. New line.", "Hello.");
+        becomes("New line.", "");
+        // What follows keeps its opening quote.
+        becomes(
+            "She said. New line. \"Hello there.\"",
+            "She said.\n\"Hello there.\"",
+        );
+    }
+
+    #[test]
+    fn scratching_takes_back_the_last_sentence() {
+        becomes(
+            "The train was late. I blame the driver. Scratch that. It was the snow.",
+            "The train was late. It was the snow.",
+        );
+        becomes("Come at four, scratch that, at five.", "At five.");
+        becomes(
+            "See you there. Come at four, scratch that, come at five.",
+            "See you there. Come at five.",
+        );
+        becomes("Come at four. Scratch that.", "");
+        becomes("One. Two. Three. Scratch that. Scratch that.", "One.");
+        becomes("Scratch that. Hello.", "Hello.");
+        // Only back to the last line break.
+        becomes(
+            "Milk. New line. Eggs and flour, scratch that, bread.",
+            "Milk.\nBread.",
+        );
+        // Right after a break it takes back the break.
+        becomes("Milk. New line. Scratch that. Eggs.", "Milk. Eggs.");
+        // The "no" on the way there is not the sentence meant.
+        becomes(
+            "The train was late. Come at four. No, scratch that. Come at five.",
+            "The train was late. Come at five.",
+        );
+        becomes(
+            "Come at four. Oh wait, scratch that. Come at five.",
+            "Come at five.",
+        );
+        // A full stop inside a number or a name does not end a sentence.
+        becomes(
+            "Hello. It costs 3.5 on wrat.app today. Scratch that. It is free.",
+            "Hello. It is free.",
+        );
+        becomes(
+            "Hello. \"Go away.\" Scratch that. Come in.",
+            "Hello. Come in.",
+        );
+    }
+
+    #[test]
+    fn words_that_only_look_like_commands_stay() {
+        for said in [
+            "We have a new line of products.",
+            "The new line, which opens in May, is long.",
+            "It needs a new line.",
+            "Start a new paragraph here.",
+            "New line managers start on Monday.",
+            "He started on the new line. It was late.",
+            "A brand-new line. Really.",
+            "New line?",
+            "Is that the new line? Yes.",
+            "Scratch that itch.",
+            "You can scratch that, I think.",
+            "Can you scratch that?",
+            "I had to scratch that off the list.",
+            "Something new, line by line.",
+            "The newline character.",
+            "Press enter to continue.",
+            "Then press enter, and wait for it.",
+            "You have to press enter.",
+            "Can you send it?",
+            "Please send it.",
+            "I will send it.",
+            "Write the letter to Jonas, send it.",
+            "Send it to Mira.",
+            "Send it. Then call me.",
+            // Alone, it is the message.
+            "Send it.",
+            "Press enter.",
+            "",
+            "  ",
+            "...",
+        ] {
+            becomes(said, said);
+        }
+    }
+
+    #[test]
+    fn a_final_send_leaves_the_text_and_presses_enter() {
+        for (said, want) in [
+            ("See you at five. Send it.", "See you at five."),
+            ("See you at five. send it", "See you at five."),
+            ("See you at five? Send it!", "See you at five?"),
+            ("See you at five. Press enter.", "See you at five."),
+            ("See you at five, press Enter.", "See you at five"),
+            ("See you at five. Press return.", "See you at five."),
+            ("One. New line. Two. Send it.", "One.\nTwo."),
+            ("One, scratch that, two. Press enter.", "Two."),
+        ] {
+            let got = apply(said, &ALL);
+            assert_eq!(
+                (got.text.as_str(), got.press_enter),
+                (want, true),
+                "{said:?}"
+            );
+        }
+        // Off until it is turned on; and with commands off, nothing is.
+        let said = "One. New line. Two. Send it.";
+        let quiet = apply(said, &Commands::default());
+        assert_eq!(
+            (quiet.text.as_str(), quiet.press_enter),
+            ("One.\nTwo. Send it.", false)
+        );
+        let off = Commands {
+            on: false,
+            send: true,
+        };
+        assert_eq!(apply(said, &off).text, said);
+        assert!(!apply(said, &off).press_enter);
+    }
+}

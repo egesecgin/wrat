@@ -6,6 +6,7 @@ pub mod access;
 pub mod audio;
 pub mod child;
 pub mod clipboard;
+pub mod commands;
 pub mod config;
 pub mod daemon;
 #[cfg(not(target_os = "macos"))]

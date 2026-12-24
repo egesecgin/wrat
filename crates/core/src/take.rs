@@ -46,6 +46,8 @@ pub struct TakeJob {
     /// was. Off, the words go out as said, with replacements and the
     /// dictionary applied. An Edit selection take rewrites regardless.
     pub clean: bool,
+    /// Which spoken commands are carried out (`commands::apply`).
+    pub commands: crate::config::Commands,
 }
 
 pub struct TakeDone {
@@ -54,6 +56,22 @@ pub struct TakeDone {
     pub raw: Option<String>,
     /// Something went wrong that didn't cost the transcript.
     pub warning: Option<String>,
+    /// The take ended in "press enter" or "send it" (with
+    /// `Commands::send` on): once the text is pasted, and only then, press
+    /// Return (`paste::press_return`).
+    pub press_enter: bool,
+}
+
+impl TakeDone {
+    /// Just these words.
+    fn plain(text: String) -> TakeDone {
+        TakeDone {
+            text,
+            raw: None,
+            warning: None,
+            press_enter: false,
+        }
+    }
 }
 
 /// Fresh working file for a new recording. Audio streams here live; on stop it
@@ -108,6 +126,7 @@ impl TakeJob {
             command,
             selection: None,
             clean: crate::polish::cleans(cfg, false),
+            commands: cfg.commands,
         }
     }
 
@@ -145,6 +164,7 @@ impl TakeJob {
             selection,
             keep_days,
             clean,
+            commands,
         } = self;
         // Retention lives here so both front-ends enforce it alike. Off the UI
         // thread, and before this take's own file is old enough to matter.
@@ -237,11 +257,7 @@ impl TakeJob {
             }
         };
         if raw.trim().is_empty() {
-            return Ok(TakeDone {
-                text: raw,
-                raw: None,
-                warning: None,
-            });
+            return Ok(TakeDone::plain(raw));
         }
         // Not to be cleaned: everything but the rewrite still applies, and
         // nothing says it is being cleaned up.
@@ -262,17 +278,26 @@ impl TakeJob {
                 }
             };
             let text = crate::polish::command(&raw, &selection, &setup)?;
-            return Ok(TakeDone {
-                text,
-                raw: None,
-                warning: None,
-            });
+            return Ok(TakeDone::plain(text));
         }
         // A failed clean-up keeps the plain transcript: it's what you said, and
         // the warning says why it wasn't polished.
-        let (text, warning) = crate::polish::run(&raw, &setup);
+        let spoken = crate::commands::apply(&raw, &commands);
+        // All of it was taken back: nothing to clean up or to paste.
+        if spoken.text.is_empty() {
+            return Ok(TakeDone {
+                raw: Some(raw),
+                ..TakeDone::plain(String::new())
+            });
+        }
+        let (text, warning) = crate::polish::run(&spoken.text, &setup);
         let raw = (text != raw).then_some(raw);
-        Ok(TakeDone { text, raw, warning })
+        Ok(TakeDone {
+            text,
+            raw,
+            warning,
+            press_enter: spoken.press_enter,
+        })
     }
 }
 
@@ -361,11 +386,7 @@ impl FileJob {
             .collect::<Vec<_>>()
             .join(" ");
         if raw.trim().is_empty() {
-            return Ok(TakeDone {
-                text: raw,
-                raw: None,
-                warning: None,
-            });
+            return Ok(TakeDone::plain(raw));
         }
         stage.store(STAGE_POLISHING, Ordering::Relaxed);
         let (text, warning) = crate::polish::run(&raw, &self.setup);
@@ -373,7 +394,11 @@ impl FileJob {
             return Err(CANCELLED.into());
         }
         let raw = (text != raw).then_some(raw);
-        Ok(TakeDone { text, raw, warning })
+        Ok(TakeDone {
+            raw,
+            warning,
+            ..TakeDone::plain(text)
+        })
     }
 }
 
@@ -606,6 +631,42 @@ mod tests {
             FileJob::from_cfg(&cfg, tone("clean-file")).setup.backend,
             "custom"
         );
+    }
+
+    /// Commands are carried out before replacements and the rewrite, the
+    /// original words are kept, and Return is asked for only when it is on.
+    #[test]
+    fn spoken_commands_shape_a_take() {
+        let mut cfg = Config::default();
+        cfg.engine = "groq".into();
+        crate::polish::set_replacement(
+            &mut cfg.polish.replacements,
+            "my link",
+            "https://cal.com/ege",
+        );
+        let stage = AtomicU8::new(0);
+        let said = "It is at my link. New line. Come at four, scratch that, at five. Send it.";
+        let take = |cfg: &Config, said: &str| {
+            let said = said.to_string();
+            TakeJob::from_cfg(cfg, tone("commands"), None, false)
+                .run_with(&stage, move |_: &str, _: &Job| Ok(said.clone()))
+                .unwrap()
+        };
+        let done = take(&cfg, said);
+        assert_eq!(
+            done.text,
+            "It is at https://cal.com/ege.\nAt five. Send it."
+        );
+        assert_eq!(done.raw.as_deref(), Some(said));
+        assert!(!done.press_enter);
+        cfg.commands.send = true;
+        let done = take(&cfg, said);
+        assert!(done.press_enter && done.text.ends_with("At five."));
+        // Everything taken back: no text, and the words are still there.
+        let done = take(&cfg, "Come at four. Scratch that.");
+        assert!(done.text.is_empty() && done.raw.is_some());
+        cfg.commands.on = false;
+        assert!(take(&cfg, said).text.contains("New line."));
     }
 
     fn job(path: PathBuf, engine: &str) -> FileJob {

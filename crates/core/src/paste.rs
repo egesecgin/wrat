@@ -223,6 +223,46 @@ pub fn paste_into(app: &str) -> Result<(), String> {
     shortcut('v')
 }
 
+/// Press Return in the app in front, for a take that ended in "send it"
+/// (`TakeDone::press_enter`). Only after `paste_into` worked: the text has to
+/// be there first.
+pub fn press_return() -> Result<(), String> {
+    // The app is still taking in what was pasted.
+    std::thread::sleep(BEFORE_RETURN);
+    #[cfg(target_os = "macos")]
+    let status = Command::new("osascript")
+        .args([
+            "-e",
+            "tell application \"System Events\" to key code 36", // Return
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(target_os = "linux")]
+    let status = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        Command::new("wtype").args(["-k", "Return"]).status()
+    } else {
+        Command::new("xdotool")
+            .args(["key", "--clearmodifiers", "Return"])
+            .status()
+    };
+    #[cfg(target_os = "windows")]
+    let status = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            "(New-Object -ComObject WScript.Shell).SendKeys('{ENTER}')",
+        ])
+        .status();
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        _ => Err("pasted, but could not press Return".into()),
+    }
+}
+
+/// How long after a paste Return is pressed.
+const BEFORE_RETURN: std::time::Duration = std::time::Duration::from_millis(150);
+
 /// Switch back and copy the current selection (voice commands).
 pub fn copy_selection(app: &str) -> Result<String, String> {
     activate(app)?;
@@ -317,6 +357,17 @@ pub fn paste_here() -> Result<(), String> {
     command_key(9).map_err(|e| format!("{e}; the text is on your clipboard"))
 }
 
+/// `press_return`, in-process: after `paste_here` worked, for the native app.
+/// Blocks for a moment first, so call it off the UI thread.
+#[cfg(target_os = "macos")]
+pub fn press_return_here() -> Result<(), String> {
+    if !can_post_keys() {
+        return Err("pasted, but could not press Return".into());
+    }
+    std::thread::sleep(BEFORE_RETURN);
+    key_press(36, 0)
+}
+
 /// Copy what is selected in the app in front, in-process (cmd+c), for Edit
 /// selection. Returns the selection and the clipboard's text as it was, for
 /// `restore_clipboard` to put back once the edit is pasted. Nothing selected
@@ -367,6 +418,12 @@ pub fn restore_clipboard(before: Option<String>, wait: std::time::Duration) {
 /// Press cmd and one key (by key code) in whatever app has focus.
 #[cfg(target_os = "macos")]
 fn command_key(key: u16) -> Result<(), String> {
+    key_press(key, 0x0010_0000) // kCGEventFlagMaskCommand
+}
+
+/// Press one key with these modifier flags in whatever app has focus.
+#[cfg(target_os = "macos")]
+fn key_press(key: u16, flags: u64) -> Result<(), String> {
     use std::ffi::c_void;
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
@@ -378,7 +435,6 @@ fn command_key(key: u16) -> Result<(), String> {
     use crate::access::mac::CFRelease;
     const HID_STATE: i32 = 1; // kCGEventSourceStateHIDSystemState
     const SESSION_TAP: u32 = 1; // kCGSessionEventTap
-    const COMMAND: u64 = 0x0010_0000; // kCGEventFlagMaskCommand
     unsafe {
         let source = CGEventSourceCreate(HID_STATE);
         for down in [true, false] {
@@ -389,7 +445,7 @@ fn command_key(key: u16) -> Result<(), String> {
                 }
                 return Err("could not create the key press".into());
             }
-            CGEventSetFlags(event, COMMAND);
+            CGEventSetFlags(event, flags);
             CGEventPost(SESSION_TAP, event);
             CFRelease(event);
             // A press and release in the same instant is dropped by some apps.

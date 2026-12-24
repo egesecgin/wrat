@@ -1250,6 +1250,7 @@ fn system_prompt(setup: &Setup) -> String {
          - Remove filler words ('um', 'uh', 'like', 'you know'), false starts and stutters.\n\
          - Resolve mid-sentence self-corrections: 'at 4, actually make it 5' becomes 'at 5'.\n\
          - Spoken lists become numbered lists. Spoken punctuation ('comma', 'new line') is applied.\n\
+         - Keep every line break and blank line that is already in the text.\n\
          - Preserve the speaker's natural voice and meaning. Keep any token like [[1]] exactly as it is.\n",
     );
     let translate = setup.translate.trim();
@@ -1620,8 +1621,7 @@ pub fn run(raw: &str, setup: &Setup) -> (String, Option<String>) {
     let mut note = None;
     let mut rewritten = only_saved;
     if !setup.backend.is_empty() && !only_saved {
-        let user = format!("<transcript>{text}</transcript>");
-        match chat(setup, &system_prompt(setup), &user) {
+        match rewrite(&text, setup) {
             Ok(clean) => {
                 text = clean;
                 rewritten = true;
@@ -1640,6 +1640,28 @@ pub fn run(raw: &str, setup: &Setup) -> (String, Option<String>) {
         text = text.replace(&token(which), &list[which].1);
     }
     (text, note)
+}
+
+/// The AI rewrite of `text`, with the line breaks it has. Models are told to
+/// keep them and small ones run lines together anyway; then each line goes
+/// on its own.
+fn rewrite(text: &str, setup: &Setup) -> Result<String, String> {
+    let system = system_prompt(setup);
+    let send = |part: &str| chat(setup, &system, &format!("<transcript>{part}</transcript>"));
+    let breaks = |t: &str| t.trim().matches('\n').count();
+    let clean = send(text)?;
+    // A dictated page of short lines is not worth that many calls.
+    if breaks(&clean) >= breaks(text) || breaks(text) > 12 {
+        return Ok(clean);
+    }
+    let apart: Result<Vec<_>, String> = text
+        .split('\n')
+        .map(|line| match line.trim() {
+            "" => Ok(String::new()),
+            line => send(line).map(|l| crate::engine::one_line(&l)),
+        })
+        .collect();
+    Ok(apart.map_or(clean, |lines| lines.join("\n")))
 }
 
 /// What stands in for a replacement's text while the rewrite runs.
@@ -2089,6 +2111,25 @@ pub(crate) mod tests {
             }
         });
         (url, seen)
+    }
+
+    /// A model that runs everything together does not cost the line breaks
+    /// that were dictated.
+    #[test]
+    fn a_rewrite_keeps_dictated_line_breaks() {
+        fn flat(system: &str, user: &str) -> String {
+            assert!(system.contains("Keep every line break"));
+            crate::engine::one_line(&echo(system, user)).to_uppercase()
+        }
+        let (url, seen) = stand_in_server(flat);
+        let setup = custom_setup(&url);
+        let (text, note) = run("milk\neggs\n\nand flour", &setup);
+        assert_eq!((text.as_str(), note), ("MILK\nEGGS\n\nAND FLOUR", None));
+        assert_eq!(seen.lock().unwrap().len(), 4, "once whole, then by line");
+        // One that keeps them is asked once.
+        let (url, seen) = stand_in_server(echo);
+        assert_eq!(run("milk\neggs", &custom_setup(&url)).0, "milk\neggs");
+        assert_eq!(seen.lock().unwrap().len(), 1);
     }
 
     /// The text inside the transcript tags, as a rewrite that changes nothing.
