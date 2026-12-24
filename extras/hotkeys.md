@@ -5,7 +5,7 @@ your combo OS-wide (macOS / Windows / Linux-X11) and starts at login. No
 accessibility permissions needed. Manage it with
 `wrat service install|uninstall|restart`.
 
-The snippets below are for pure-Wayland sessions (where the compositor owns
+The snippets below are for Wayland sessions (where the compositor owns
 global hotkeys) or if you'd rather use your own hotkey tool. They bind a key
 that opens a terminal running `wrat --quick`; the terminal closes by itself
 once the transcript is copied.

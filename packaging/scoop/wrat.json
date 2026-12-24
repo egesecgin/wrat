@@ -1,0 +1,26 @@
+{
+    "version": "0.5.0",
+    "description": "Record, watch your voice, get text: a terminal dictation tool",
+    "homepage": "https://github.com/egesecgin/wrat",
+    "license": "MIT",
+    "architecture": {
+        "64bit": {
+            "url": "https://github.com/egesecgin/wrat/releases/download/v0.5.0/wrat-x86_64-pc-windows-msvc.zip",
+            "hash": "REPLACE_WITH_SHA256_OF_wrat-x86_64-pc-windows-msvc.zip"
+        }
+    },
+    "bin": "wrat.exe",
+    "notes": "Guided setup: wrat setup",
+    "pre_uninstall": "& \"$dir\\wrat.exe\" service uninstall | Out-Null",
+    "checkver": "github",
+    "autoupdate": {
+        "architecture": {
+            "64bit": {
+                "url": "https://github.com/egesecgin/wrat/releases/download/v$version/wrat-x86_64-pc-windows-msvc.zip"
+            }
+        },
+        "hash": {
+            "url": "$baseurl/SHA256SUMS"
+        }
+    }
+}

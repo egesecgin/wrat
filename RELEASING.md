@@ -4,7 +4,7 @@ Two repositories, released separately, each with its own version:
 
 | Repository | What it ships | Release files |
 | --- | --- | --- |
-| `egesecgin/wrat` | the terminal tool `wrat` (and `wrat-core`) | `wrat-<target>.tar.gz` for macOS arm64, macOS x86_64, Linux x86_64; `SHA256SUMS`; `latest.json` |
+| `egesecgin/wrat` | the terminal tool `wrat` (and `wrat-core`) | `wrat-<target>.tar.gz` for macOS arm64, macOS x86_64, Linux x86_64, Linux arm64; `wrat-x86_64-pc-windows-msvc.zip`; `SHA256SUMS`; `latest.json` |
 | `egesecgin/wrat-app` | the Mac app `Wrat.app` | `Wrat.dmg` (people), `Wrat-macos.zip` (updates), both universal; `SHA256SUMS`; `latest.json`; `THIRD-PARTY-LICENSES.txt` |
 
 `latest.json` is the update feed. Every installed copy reads it from
@@ -153,6 +153,10 @@ lines from the release's `SHA256SUMS`:
 gh release download v0.3.0 --repo egesecgin/wrat --pattern SHA256SUMS --output -
 ```
 
+`packaging/scoop/wrat.json` is the same for Scoop on Windows: a bucket
+repository `egesecgin/scoop-wrat` with it under `bucket/`, `version`, `url` and
+`hash` set per release.
+
 Then `brew install egesecgin/wrat/wrat` and
 `brew install --cask egesecgin/wrat/wrat-app`. `wrat update` notices a
 Homebrew install and says `brew upgrade wrat` instead of replacing it.
@@ -174,8 +178,10 @@ not write) shows "Open download page" instead.
 **The terminal tool.** At most once a day, in the background, it fetches its
 feed; when it quits it prints one line if a newer version is out. `wrat update`
 downloads the archive for this OS and architecture, checks its sha256, and
-replaces the running executable with one rename, keeping its permissions.
-Installed with Homebrew or cargo, it prints the command to run instead.
+replaces the running executable with one rename, keeping its permissions. On
+Windows the running `wrat.exe` is renamed aside first and deleted at a later
+start.
+Installed with Homebrew, Scoop or cargo, it prints the command to run instead.
 Switch the daily check off with `"updates": {"check": false}` in the settings
 file or `WRAT_NO_UPDATE_CHECK=1`.
 

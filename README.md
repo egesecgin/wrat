@@ -33,6 +33,14 @@ curl -fsSL https://raw.githubusercontent.com/egesecgin/wrat/main/install.sh | sh
 
 The installer downloads the release binary for your machine, checks it against the release's `SHA256SUMS` (a mismatch is never installed), puts it in `~/.local/bin` and starts the setup. Update later with `wrat update`. Where there is no prebuilt binary it builds from source with cargo instead.
 
+**Windows** (x86_64), in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/egesecgin/wrat/main/install.ps1 | iex
+```
+
+It does the same with `SHA256SUMS`, puts `wrat.exe` in `%LOCALAPPDATA%\Programs\wrat` and adds that folder to your PATH. No administrator needed. Update later with `wrat update`.
+
 From source, with [Rust](https://rustup.rs):
 
 ```sh
@@ -41,7 +49,9 @@ cargo install --git https://github.com/egesecgin/wrat wrat
 
 (The `wrat` on crates.io is somebody else's crate, so plain `cargo install wrat` gets you something else entirely.) Building needs CMake and a C++ compiler for the built-in whisper.cpp, and on Linux the ALSA headers (`libasound2-dev` on Debian and Ubuntu, `alsa-lib` on Arch).
 
-**Where it runs.** Release builds are made for macOS on Apple Silicon and Intel, and Linux x86_64. macOS is where wrat is developed and used every day. Linux builds and passes the test suite in CI but sees far less real use, so please [open an issue](https://github.com/egesecgin/wrat/issues) when something is off. Windows has code paths but no release build and no testing; treat it as an adventure.
+**Where it runs.** Release builds are made for macOS on Apple Silicon and Intel, Linux on x86_64 and arm64, and Windows on x86_64. macOS is where wrat is developed and used every day. Linux and Windows are built and tested in CI but see far less real use, and the Windows build is new, so please [open an issue](https://github.com/egesecgin/wrat/issues) when something is off. The Linux builds need glibc 2.35 (Ubuntu 22.04, Debian 12). Linux and Windows on x86_64 need a processor with AVX2, which most have had since 2013.
+
+On Linux, pasting into the app you came from needs `xdotool` and an X11 session. On Wayland the text goes to the clipboard, and the hotkey is a compositor binding that `wrat setup` writes for Hyprland and sway or gives you to copy. System audio needs `parec`, `pw-cat` or `ffmpeg`.
 
 ## The first minute
 
@@ -61,7 +71,7 @@ That's it. Everything below is optional.
 
 **Global hotkey.** `wrat service install` runs a small background listener at every login. Tap the hotkey from any app and a wrat window comes up already recording; tap again and the text is on your clipboard, or pasted straight back into the app you were in with auto paste on. `wrat service uninstall` takes it away, `wrat service restart` picks up a new hotkey.
 
-**A launcher.** `wrat app install` puts wrat in Spotlight (or your app menu on Linux) with its icon, separate from the hotkey.
+**A launcher.** `wrat app install` puts wrat in Spotlight (or your app menu on Linux, the Start menu on Windows) with its icon, separate from the hotkey.
 
 **Hold to talk, or let it run.** Hold the hotkey and the take lasts exactly as long as you hold it. Turn on the hands-free lock, let go and tap once more, and it keeps going until the next press.
 
@@ -77,7 +87,7 @@ That's it. Everything below is optional.
 
 **Make it yours.** `l` opens the look screen with a live preview: twelve views (waterfall, ridge, bars, rings, duo, lissa, matrix, swarm, flame, plasma, warp, scope), fourteen themes, the clock, the meter, the key hints, the animation when your words land. The default theme uses your terminal's own colours; others include a custom palette you make yourself and one that follows the native app.
 
-**Updates.** `wrat update` installs the newest release after checking its checksum (`--check` only looks). Installed with Homebrew or cargo, it tells you the command to run instead.
+**Updates.** `wrat update` installs the newest release after checking its checksum (`--check` only looks). Installed with Homebrew, Scoop or cargo, it tells you the command to run instead.
 
 **Every key, one key away.** `?` shows every key of the screen you are on. The mouse works too.
 
@@ -99,7 +109,7 @@ With local engines and a local rewrite, nothing leaves your machine. When someth
 - **Models** download from huggingface.co, only when you ask for one.
 - **The update check** reads one small file from GitHub at most once a day. Switch it off with `"updates": {"check": false}` in the settings file or `WRAT_NO_UPDATE_CHECK=1`.
 
-No telemetry, no account, no server of ours. API keys live in a settings file only you can read (`~/Library/Application Support/wrat/` on macOS, `~/.config/wrat/` on Linux) or in environment variables such as `GROQ_API_KEY`. The history and kept recordings are owner-only too.
+No telemetry, no account, no server of ours. API keys live in a settings file only you can read (`~/Library/Application Support/wrat/` on macOS, `~/.config/wrat/` on Linux, `%APPDATA%\wrat\` on Windows) or in environment variables such as `GROQ_API_KEY`. The history and kept recordings are owner-only too.
 
 ## The native app
 

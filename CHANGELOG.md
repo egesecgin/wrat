@@ -6,6 +6,31 @@ into that version's heading.
 
 ## Unreleased
 
+### New
+
+- Release builds for Windows x86_64 and Linux arm64, and a PowerShell
+  installer. `wrat update` replaces the Windows build while it runs.
+- Windows: the hotkey listener hears its hotkeys, runs without a window and
+  writes `daemon.log`. Pasting goes to the window you came from and nowhere
+  else. System audio keeps its pauses.
+- On Wayland, pressing a compositor binding for `wrat --hotkey` again stops
+  the take. It used to open a second window.
+
+### Changed
+
+- Linux and Windows no longer propose `ctrl+x` as the hotkey: it took Cut away
+  from every other app. One you already chose is kept.
+- On Wayland, setup offers compositor bindings and not the listener, which
+  hears keys there only while an X11 window has the focus.
+- The Linux x86_64 build runs on any processor with AVX2. It was built for
+  whatever the build machine had.
+
+### Fixed
+
+- Linux: with no `wl-copy`, `xclip` or `xsel` installed, copied text was gone
+  at once. It now stays while wrat runs.
+- Linux on X11: tapping the hotkey again brings the wrat window to the front.
+
 ## 0.4.0 - 2026-12-09
 
 ### New

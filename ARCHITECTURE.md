@@ -97,6 +97,8 @@ raw text ──► spoken commands ("new line", "scratch that")
 | `config.rs` | settings on disk, merged on save (see below) |
 | `private.rs` | owner-only files and folders: settings, history, recordings |
 | `access.rs` | macOS permissions: what is granted, and asking properly |
+| `folders.rs` | where settings, data and downloads live, per system |
+| `win.rs` | the Win32 calls: windows, key presses, processes, the message loop |
 | `clipboard.rs` | copy, with the Linux daemonizing-helper preference |
 | `hotkeys.rs` | the global hotkeys, hold-to-talk and the hands-free latch |
 | `daemon.rs` | the hotkey listener process, and the signal files it talks through |
@@ -236,8 +238,21 @@ These were all found the hard way.
 - **A native app can paste without switching apps.** Its window never took
   focus, so cmd+v posted with `CGEventPost` lands in the app you were in. It
   needs Accessibility for the app bundle, and nothing else.
-- **Pure Wayland has no app-settable global hotkeys**, the compositor owns
+- **Wayland has no app-settable global hotkeys**, the compositor owns
   them, so wrat writes a compositor binding rather than running its daemon.
+  `DISPLAY` being set changes nothing: a key grabbed through XWayland is only
+  heard while an X11 window has the focus. The compositor starts `wrat
+  --hotkey` on every press, so a second one hands over to the first and exits.
+- **RegisterHotKey posts to the thread that called it.** The daemon's main
+  thread registers and then has to pump messages; parked, it hears nothing.
+- **A running .exe can be renamed but not replaced or deleted.** The updater
+  moves it aside as `wrat.exe.<time>.replaced` and a later start deletes it.
+- **WASAPI loopback goes quiet when nothing plays**: no buffers, not silent
+  ones, so the clock stops. wrat plays silence into the output it records.
+- **NTFS gives a file put in another's place the old one's creation time** if
+  it happens within 15 seconds. `history::file_identity` uses the file index.
+- **`canonicalize` on Windows returns `\\?\C:\…`**, which the Run key, shortcuts
+  and plain path comparisons do not take. Use `folders::own_exe` or `plain`.
 
 ## Testing this thing
 

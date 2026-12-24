@@ -6,7 +6,7 @@ By taking part you agree to the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Build
 
-You need a recent stable Rust toolchain on macOS. Linux builds too, with `libasound2-dev` installed.
+You need a recent stable Rust toolchain on macOS. Linux builds too, with `libasound2-dev` installed, and Windows with the Visual Studio C++ tools, CMake and LLVM (for libclang).
 
 ```sh
 cargo build --workspace
@@ -23,7 +23,13 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-CI runs the same three on macOS and Linux for every pull request. It fails on unformatted code and on any clippy warning.
+On Linux and Windows the tests that convert audio need ffmpeg.
+
+On Windows there is no `HOME` to move; set `WRAT_HOME` to a scratch folder instead.
+
+To check Windows or Linux code from another system without a C++ cross compiler, leave whisper.cpp out: `cargo clippy --workspace --all-targets --no-default-features --target x86_64-pc-windows-gnu`.
+
+CI runs the same three on macOS, Linux (x86_64 and arm64) and Windows for every pull request. It fails on unformatted code and on any clippy warning.
 
 ## How the two repositories relate
 

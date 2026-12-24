@@ -1,7 +1,7 @@
 # Homebrew formula for the wrat terminal tool: a template.
 #
 # Lives in a tap (a repository named homebrew-wrat, e.g. egesecgin/homebrew-wrat,
-# as Formula/wrat.rb). For each release, set `version` and the three sha256
+# as Formula/wrat.rb). For each release, set `version` and the four sha256
 # values from the release's SHA256SUMS; RELEASING.md has the commands.
 # Then: brew install egesecgin/wrat/wrat
 class Wrat < Formula
@@ -25,6 +25,10 @@ class Wrat < Formula
     on_intel do
       url "https://github.com/egesecgin/wrat/releases/download/v#{version}/wrat-x86_64-unknown-linux-gnu.tar.gz"
       sha256 "REPLACE_WITH_SHA256_OF_wrat-x86_64-unknown-linux-gnu.tar.gz"
+    end
+    on_arm do
+      url "https://github.com/egesecgin/wrat/releases/download/v#{version}/wrat-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "REPLACE_WITH_SHA256_OF_wrat-aarch64-unknown-linux-gnu.tar.gz"
     end
     depends_on "alsa-lib"
   end
