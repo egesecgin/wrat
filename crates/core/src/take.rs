@@ -483,17 +483,20 @@ impl FileJob {
 /// "text → OpenRouter", or both joined by " · ". The speech engine gets the
 /// audio; the rewrite, when one is on, gets the transcript.
 pub fn destination(cfg: &Config) -> String {
-    let mut parts = Vec::new();
-    let engine = engine::resolve(cfg);
-    if let Some(p) = engine::cloud::provider(&engine) {
-        parts.push(format!("audio → {}", p.label));
-    }
     let backend = cfg.polish.backend.as_str();
     // A hosted rewrite without a key never sends anything.
     let keyless = crate::polish::needs_key(backend) && cfg.api_key_for(backend).is_none();
-    if let Some(to) = crate::polish::sends_to(backend, &cfg.polish.base_url).filter(|_| !keyless) {
-        parts.push(format!("text → {to}"));
+    let text = crate::polish::sends_to(backend, &cfg.polish.base_url).filter(|_| !keyless);
+    destination_with(cfg, text)
+}
+
+/// `destination`, with where the text goes already known.
+pub(crate) fn destination_with(cfg: &Config, text: Option<String>) -> String {
+    let mut parts = Vec::new();
+    if let Some(p) = engine::cloud::provider(&engine::resolve(cfg)) {
+        parts.push(format!("audio → {}", p.label));
     }
+    parts.extend(text.map(|to| format!("text → {to}")));
     if parts.is_empty() {
         return if cfg!(target_os = "macos") {
             "on this Mac"

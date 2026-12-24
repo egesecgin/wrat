@@ -13,7 +13,7 @@ pub mod rewrite;
 pub use polish_ui::{polish_trial_text, rule_language, rule_style, InputFor, ListKind, PolishUi};
 
 use crate::audio::{self, Capture};
-use crate::config::Config;
+use crate::config::{Config, Summary};
 use crate::engine::{self, library, ModelStatus};
 use crate::onboard::{self, Combo, HotkeyPhase, InputKind, Onboard, Step};
 use crate::scene::Scene;
@@ -2698,15 +2698,29 @@ impl App {
                         return;
                     }
                     26 => {
-                        self.cfg.meetings.summary = !self.cfg.meetings.summary;
-                        self.settings.status = match self.cfg.meetings.summary {
-                            true if self.cfg.polish.backend.is_empty() => {
-                                "needs an AI backend, pick one in clean-up"
+                        let to = wrat_core::polish::sends_to(
+                            &self.cfg.polish.backend,
+                            &self.cfg.polish.base_url,
+                        );
+                        let next = match self.cfg.meetings.summary {
+                            Summary::Local => Summary::Always,
+                            Summary::Always => Summary::Off,
+                            Summary::Off => Summary::Local,
+                        };
+                        self.cfg.meetings.summary = next;
+                        self.settings.status = match (next, to) {
+                            (Summary::Off, _) => "meetings are only transcribed".into(),
+                            _ if self.cfg.polish.backend.is_empty() => {
+                                "needs an AI backend, pick one in clean-up".into()
                             }
-                            true => "what was decided, who does what, what is open",
-                            false => "meetings are only transcribed",
-                        }
-                        .into();
+                            (Summary::Local, Some(to)) => {
+                                format!("not with {to}, only with a backend on this computer")
+                            }
+                            (Summary::Always, Some(to)) => {
+                                format!("the transcript of every meeting goes to {to}")
+                            }
+                            (_, None) => "what was decided, who does what, what is open".into(),
+                        };
                     }
                     // 8 main, 9 system audio, 10 mic+system, 13 voice command,
                     // 21 note, 23 paste last, 24 meeting

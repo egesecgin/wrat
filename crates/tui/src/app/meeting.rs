@@ -31,6 +31,8 @@ pub struct MeetingUi {
     pub lines: Vec<LiveLine>,
     revision: u64,
     pub problem: Option<String>,
+    /// Where the audio and the text go, see `meeting::destination`.
+    pub goes: String,
     pub percent: u8,
     /// The transcript is done, the summary is being made.
     pub summing: bool,
@@ -55,6 +57,7 @@ impl App {
         self.live = None;
         self.meeting = MeetingUi {
             waiting: meeting::unfinished().len(),
+            goes: meeting::destination(&self.cfg),
             ..Default::default()
         };
         match Meeting::start(&self.cfg) {

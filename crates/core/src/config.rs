@@ -222,16 +222,42 @@ pub struct Meetings {
     /// The folder their Markdown files go to. `~`, `%Y`, `%m` and `%d` are
     /// filled in as in `Notes::path`.
     pub dir: String,
-    /// Put what was decided, who does what and what is open at the top. Needs
-    /// a rewrite backend; without one there is no summary.
-    pub summary: bool,
+    /// Put what was decided, who does what and what is open at the top.
+    pub summary: Summary,
+}
+
+/// When a meeting gets its summary by itself. It needs a rewrite backend, and
+/// that one reads the whole transcript.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Summary {
+    /// With a backend on this machine. A hosted one is not sent a meeting
+    /// unasked.
+    #[default]
+    Local,
+    /// Whatever the backend is.
+    Always,
+    Off,
+}
+
+impl<'de> Deserialize<'de> for Summary {
+    /// Also reads the switch this was at first. Anything else is the default,
+    /// and does not cost the other settings.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(d)?;
+        Ok(match (value.as_str(), value.as_bool()) {
+            (Some("always"), _) => Summary::Always,
+            (Some("off"), _) | (_, Some(false)) => Summary::Off,
+            _ => Summary::Local,
+        })
+    }
 }
 
 impl Default for Meetings {
     fn default() -> Self {
         Meetings {
             dir: "~/Documents/Wrat meetings".into(),
-            summary: true,
+            summary: Summary::Local,
         }
     }
 }
@@ -1051,7 +1077,7 @@ mod tests {
         let wrong = read(json!({"meetings": {"summary": "x"}}));
         assert_eq!(wrong.meetings, Meetings::default());
         let set = read(json!({"meetings": {"summary": false}})).meetings;
-        assert!(!set.summary && set.dir.starts_with("~/"));
+        assert!(set.summary == Summary::Off && set.dir.starts_with("~/"));
         assert!(odd.hotkey_note.is_none() && odd.viz == "bars");
     }
 
@@ -1414,5 +1440,25 @@ mod tests {
         assert!(disk.get("groq_api_key").is_none());
         assert_eq!(disk["api_keys"]["groq"], "old");
         assert_eq!(disk["viz"], "bars");
+    }
+
+    #[test]
+    fn the_meeting_summary_reads_old_and_broken_values() {
+        for (value, want) in [
+            ("\"local\"", Summary::Local),
+            ("\"always\"", Summary::Always),
+            ("\"off\"", Summary::Off),
+            ("true", Summary::Local),
+            ("false", Summary::Off),
+            ("7", Summary::Local),
+        ] {
+            let text = format!(r#"{{"meetings": {{"dir": "/m", "summary": {value}}}}}"#);
+            let cfg: Config = serde_json::from_str(&text).unwrap();
+            assert_eq!((cfg.meetings.summary, &*cfg.meetings.dir), (want, "/m"));
+            let again: Meetings =
+                serde_json::from_value(serde_json::to_value(&cfg.meetings).unwrap()).unwrap();
+            assert_eq!(again, cfg.meetings);
+        }
+        assert_eq!(Config::default().meetings.summary, Summary::Local);
     }
 }

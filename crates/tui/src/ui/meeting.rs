@@ -48,8 +48,13 @@ pub(super) fn draw_meeting(f: &mut Frame, app: &App, hits: &mut Hits) {
         .copied()
         .collect();
     let body = chrome(f, app, hits, status, None, Some(&keys));
+    let goes = match m.phase {
+        Phase::Recording | Phase::Writing => format!(" {} ", m.goes),
+        _ => String::new(),
+    };
     let block = t
         .block("meeting", true)
+        .title(Line::from(Span::styled(goes, t.muted())).right_aligned())
         .padding(ratatui::widgets::Padding::new(2, 2, 1, 1));
     let inner = block.inner(body);
     f.render_widget(block, body);

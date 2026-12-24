@@ -7,6 +7,7 @@ pub mod theme;
 pub mod viz;
 
 use crate::app::{App, Hit, Screen, VizMode, OPTION_COUNT};
+use crate::config::Summary;
 use crate::engine::{self, ModelStatus};
 use crate::history;
 use crate::ui::theme::{Heat, Theme};
@@ -1678,7 +1679,15 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
             let dir = app.cfg.meetings.dir.trim_end_matches(['/', '\\']);
             dir.rsplit(['/', '\\']).next().unwrap_or(dir).to_string()
         }),
-        ("meeting summary", on(app.cfg.meetings.summary)),
+        (
+            "meeting summary",
+            match app.cfg.meetings.summary {
+                Summary::Local => "local",
+                Summary::Always => "always",
+                Summary::Off => "off",
+            }
+            .into(),
+        ),
     ];
     debug_assert_eq!(rows.len(), OPTION_COUNT);
     rows

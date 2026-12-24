@@ -1,13 +1,13 @@
 //! Meetings: the microphone and the system audio recorded apart for as long
 //! as it runs, then written up as one Markdown file, "You" and "Others" in
-//! the order they spoke, with a summary when a rewrite backend is set.
+//! the order they spoke, with a summary when `config::Summary` asks for one.
 //!
 //! The audio is on disk from the first second, in a folder per meeting under
 //! wrat's data folder, and goes once the file is written. If wrat dies on the
 //! way, or the engine fails, the folder stays and `unfinished` finds it.
 
 use crate::audio::{Capture, Shared, SystemState};
-use crate::config::Config;
+use crate::config::{Config, Summary};
 use crate::engine::{self, Job};
 use crate::live::LiveLines;
 use crate::polish::Setup;
@@ -438,6 +438,111 @@ fn folder(cfg: &Config, at: u64) -> PathBuf {
     crate::notes::expand(&set, &local(at))
 }
 
+/// Whether a finished meeting is summarised without being asked.
+fn wants_summary(cfg: &Config, setup: &Setup) -> bool {
+    let keyless = crate::polish::needs_key(&setup.backend)
+        && setup.api_key.as_deref().is_none_or(str::is_empty);
+    let here = crate::polish::sends_to(&setup.backend, &setup.base_url).is_none();
+    let wanted = match cfg.meetings.summary {
+        Summary::Local => here,
+        Summary::Always => true,
+        Summary::Off => false,
+    };
+    wanted && !setup.backend.is_empty() && !keyless
+}
+
+/// Where a meeting goes with these settings, as `take::destination`: the
+/// audio to the speech engine, the text only for a summary written by itself.
+pub fn destination(cfg: &Config) -> String {
+    let setup = Setup::from_cfg(cfg, None);
+    let text = wants_summary(cfg, &setup)
+        .then(|| crate::polish::sends_to(&setup.backend, &setup.base_url))
+        .flatten();
+    crate::take::destination_with(cfg, text)
+}
+
+/// Write a summary into the file of a finished meeting, in the place of one
+/// it already has, and return it. For someone who asked for it:
+/// `Meetings::summary` is not looked at, and a hosted backend is sent the
+/// transcript (`polish::sends_to` says which). Blocking.
+pub fn summarise(path: &Path, cfg: &Config) -> Result<String, String> {
+    let setup = Setup::from_cfg(cfg, None);
+    if setup.backend.is_empty() {
+        return Err("a summary needs an AI backend, pick one in clean-up settings".into());
+    }
+    let failed = |e: std::io::Error| format!("could not write {}: {e}", path.display());
+    let read = || {
+        std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))
+    };
+    let text = read()?;
+    let at = heading(&text, TRANSCRIPT).ok_or("there is no transcript in this file")?;
+    let said = plain(&text[at + TRANSCRIPT.len()..]);
+    let summary = sum_up(&said, |system, user| {
+        crate::polish::ask(&setup, system, user)
+    })?;
+    if summary.is_empty() {
+        return Err("nothing was decided or left to do".into());
+    }
+    // Read again: that took a while, and the file is one people edit.
+    let text = with_summary(&read()?, &summary).ok_or("there is no transcript in this file")?;
+    let real = path.canonicalize().map_err(failed)?;
+    let tmp = real.with_extension(format!("md.{}.tmp", std::process::id()));
+    let saved = crate::private::write(&tmp, text)
+        .and_then(|()| std::fs::metadata(&real))
+        .and_then(|m| std::fs::set_permissions(&tmp, m.permissions()))
+        .and_then(|()| std::fs::rename(&tmp, &real));
+    if saved.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    saved.map_err(failed)?;
+    Ok(summary)
+}
+
+const TRANSCRIPT: &str = "## Transcript";
+const SUMMARY: &str = "## Summary";
+
+/// Where the line starts that is this heading.
+fn heading(text: &str, wanted: &str) -> Option<usize> {
+    let mut at = 0;
+    for line in text.split_inclusive('\n') {
+        if line.trim_end() == wanted {
+            return Some(at);
+        }
+        at += line.len();
+    }
+    None
+}
+
+/// The file with this summary before the transcript. An older one goes, up
+/// to the next heading of its rank.
+fn with_summary(text: &str, summary: &str) -> Option<String> {
+    let at = heading(text, TRANSCRIPT)?;
+    let (from, to) = match heading(&text[..at], SUMMARY) {
+        Some(old) => {
+            let body = old + SUMMARY.len();
+            let next = text[body..].find("\n## ").map_or(at, |i| body + i + 1);
+            (old, next)
+        }
+        None => (at, at),
+    };
+    Some(format!("{}{summary}{}", &text[..from], &text[to..]))
+}
+
+/// The transcript as it was before it was Markdown: "**You** 0:07 Yes." is
+/// "You: Yes.".
+fn plain(markdown: &str) -> String {
+    let line = |line: &str| {
+        let (who, rest) = line.strip_prefix("**")?.split_once("** ")?;
+        let (time, said) = rest.split_once(' ')?;
+        let is_time = time.chars().all(|c| c.is_ascii_digit() || c == ':');
+        is_time.then(|| format!("{who}: {said}"))
+    };
+    markdown
+        .lines()
+        .map(|l| line(l).unwrap_or_else(|| l.to_string()) + "\n")
+        .collect()
+}
+
 /// From two tracks to one Markdown file.
 fn write_up(
     audio: &Audio,
@@ -453,11 +558,10 @@ fn write_up(
     }
     let mut warning = None;
     let mut summary = String::new();
-    let keyless = crate::polish::needs_key(&setup.backend)
-        && setup.api_key.as_deref().is_none_or(str::is_empty);
-    if cfg.meetings.summary && !setup.backend.is_empty() && !keyless {
+    if wants_summary(cfg, &setup) {
         stage.store(STAGE_POLISHING, Ordering::Relaxed);
-        match summarise(&said, |system, user| {
+        let text = segments::write(&said, Format::Text, "");
+        match sum_up(&text, |system, user| {
             crate::polish::ask(&setup, system, user)
         }) {
             Ok(text) => summary = text,
@@ -473,7 +577,7 @@ fn write_up(
         at.minute
     );
     let text = format!(
-        "# {title}\n\nLength {}\n\n{summary}## Transcript\n\n{}",
+        "# {title}\n\nLength {}\n\n{summary}{TRANSCRIPT}\n\n{}",
         segments::clock(length(&audio.dir)),
         segments::write(&said, Format::Markdown, "")
     );
@@ -682,16 +786,15 @@ and nothing else, each line in them starting with \"- \", in the language they a
 section when there is nothing for it.";
 
 /// "## Summary" and its sections, or nothing when the meeting had none.
-fn summarise(
-    said: &[Segment],
+fn sum_up(
+    text: &str,
     ask: impl Fn(&str, &str) -> Result<String, String>,
 ) -> Result<String, String> {
-    let text = segments::write(said, Format::Text, "");
     let ask = |system: &str, text: &str| {
         ask(system, &format!("<transcript>\n{text}\n</transcript>")).map(|r| minutes(&r))
     };
     let mut all: Vec<Minutes> = Vec::new();
-    for part in parts(&text, PART) {
+    for part in parts(text, PART) {
         all.push(ask(ASK, part)?);
     }
     let mut whole: Minutes = Default::default();
@@ -724,7 +827,7 @@ fn summarise(
     Ok(if out.is_empty() {
         out
     } else {
-        format!("## Summary\n\n{out}")
+        format!("{SUMMARY}\n\n{out}")
     })
 }
 
@@ -964,14 +1067,95 @@ mod tests {
         assert!(without_echo(vec![seg(0.1, 4.0, "明日の会議は3時からです")], &japanese).is_empty());
     }
 
+    fn meeting_with(root: &Path, cfg: &Config) -> MeetingDone {
+        let dir = root.join(WHEN.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::audio::write_private_wav(&dir.join(MIC), &voice(2500)).unwrap();
+        let one = unfinished_in(root).remove(0);
+        let hear = |_: &str, _: &Job| Ok("The merger closes in March.".to_string());
+        write_up(&one.audio, cfg, &AtomicU8::new(0), &AtomicU8::new(0), &hear).unwrap()
+    }
+
+    #[test]
+    fn only_a_backend_on_this_machine_is_sent_a_meeting_unasked() {
+        use crate::polish::tests::stand_in_server;
+        let mut cfg = Config::default();
+        cfg.engine = "whistle".into();
+        cfg.api_keys.insert("groq".into(), "gsk_test".into());
+        let mut goes = |backend: &str, url: &str, summary| {
+            cfg.polish.backend = backend.into();
+            cfg.polish.base_url = url.into();
+            cfg.meetings.summary = summary;
+            let wanted = wants_summary(&cfg, &Setup::from_cfg(&cfg, None));
+            (wanted, destination(&cfg).contains("text → "))
+        };
+        let away = "https://llm.example.com/v1";
+        let here = "http://localhost:8080/v1";
+        assert_eq!(goes("groq", "", Summary::Local), (false, false));
+        assert_eq!(goes("custom", away, Summary::Local), (false, false));
+        assert_eq!(goes("custom", here, Summary::Local), (true, false));
+        assert_eq!(goes("ollama", "", Summary::Local), (true, false));
+        assert_eq!(goes("groq", "", Summary::Always), (true, true));
+        assert_eq!(
+            goes("openai", "", Summary::Always),
+            (false, false),
+            "no key"
+        );
+        assert_eq!(goes("ollama", "", Summary::Off), (false, false));
+        assert_eq!(goes("", "", Summary::Always), (false, false));
+
+        let (url, seen) = stand_in_server(|_, _| "DECIDED\n- March it is".into());
+        let root = scratch("unasked");
+        cfg.polish.backend = "custom".into();
+        cfg.polish.base_url = url;
+        cfg.meetings.dir = root.join("out").to_string_lossy().into();
+        cfg.meetings.summary = Summary::Off;
+        let done = meeting_with(&root, &cfg);
+        assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
+        #[cfg(unix)]
+        assert_eq!(crate::private::mode(&done.path), Some(0o600));
+
+        // Asked for, it is written into the file, and again in its place.
+        for _ in 0..2 {
+            let summary = summarise(&done.path, &cfg).unwrap();
+            assert_eq!(summary, "## Summary\n\n### Decided\n\n- March it is\n\n");
+            let text = std::fs::read_to_string(&done.path).unwrap();
+            assert_eq!(text.matches(SUMMARY).count(), 1);
+            assert!(text.contains(&format!("{summary}{TRANSCRIPT}\n\n**You** 0:00 The")));
+        }
+        #[cfg(unix)]
+        assert_eq!(crate::private::mode(&done.path), Some(0o600));
+        let (_, sent) = seen.lock().unwrap()[0].clone();
+        assert!(sent.contains("You: The merger closes in March."), "{sent}");
+        assert_eq!(list_in(done.path.parent().unwrap()).len(), 1, "no litter");
+        cfg.polish.backend.clear();
+        assert!(summarise(&done.path, &cfg).is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_summary_leaves_what_you_wrote_in_the_file() {
+        let text = "# Meeting\n\nMy note.\n\n## Summary\n\n### Open\n\n- old\n\n## Mine\n\nKeep.\n\n## Transcript\n\n**You** 0:07 Yes.\n";
+        assert_eq!(
+            with_summary(text, "## Summary\n\nnew\n\n").unwrap(),
+            "# Meeting\n\nMy note.\n\n## Summary\n\nnew\n\n## Mine\n\nKeep.\n\n## Transcript\n\n**You** 0:07 Yes.\n"
+        );
+        assert_eq!(with_summary("# Milk\n", "x"), None);
+        assert_eq!(
+            plain("**Others** 1:02:03 So.\n\n**Bold** start\n"),
+            "Others: So.\n\n**Bold** start\n"
+        );
+    }
+
     #[test]
     fn a_summary_has_only_the_sections_it_needs() {
         let said = [Segment {
             speaker: Some(Speaker::You),
             ..seg(0.0, 3.0, "I will send the slides.")
         }];
+        let said = segments::write(&said, Format::Text, "");
         let one = |reply: &'static str| {
-            summarise(&said, |system, user| {
+            sum_up(&said, |system, user| {
                 assert!(
                     system.contains("minutes") && user.contains("You: I will send the slides.")
                 );
@@ -984,7 +1168,7 @@ mod tests {
             "## Summary\n\n### To do\n\n- You: send the slides\n\n"
         );
         assert_eq!(one("There is nothing to note."), "");
-        assert!(summarise(&said, |_, _| Err("offline".into())).is_err());
+        assert!(sum_up(&said, |_, _| Err("offline".into())).is_err());
     }
 
     #[test]
@@ -993,8 +1177,9 @@ mod tests {
         let said: Vec<Segment> = (0..40)
             .map(|i| seg(i as f64 * 40.0, i as f64 * 40.0 + 30.0, line.trim()))
             .collect();
+        let said = segments::write(&said, Format::Text, "");
         let asked = std::cell::RefCell::new(Vec::new());
-        let got = summarise(&said, |system, user| {
+        let got = sum_up(&said, |system, user| {
             assert!(user.len() < PART + 100);
             asked.borrow_mut().push(system == MERGE);
             Ok(if system == MERGE {

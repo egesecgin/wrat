@@ -432,6 +432,7 @@ pub fn meeting(theme: &str, phase: super::meeting::Phase) -> App {
     app.meeting.elapsed = Duration::from_secs(2479);
     app.meeting.levels = (0.04, 0.31);
     app.meeting.percent = 64;
+    app.meeting.goes = "on this Mac".into();
     app.meeting.live = true;
     app.meeting.lines = meeting_lines();
     app.meeting.past = (0..200)
