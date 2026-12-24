@@ -1,134 +1,179 @@
 <h1 align="center"><img src="assets/brand/mark.svg" width="44" alt=""><br>wrat</h1>
 
 <p align="center">
-  <b>Voice dictation in your terminal, on your own speech models, and it looks gorgeous doing it.</b><br>
-  Press a key, talk, and your words are on the clipboard. Free, open source, no account.
+  Talk to your terminal, get text back.<br>
+  The speech model runs on your own machine. macOS, Windows and Linux, free, no account.
 </p>
 
 <p align="center">
-  <img src="docs/hero-views.gif" alt="wrat recording live in warp (synthwave) and matrix (citrus) side by side">
+  <img src="docs/hero.png" alt="wrat recording: a graph of the voice, and under it the words said so far">
 </p>
-
-<p align="center">
-  <img src="docs/hero.png" alt="wrat recording in the spectrum theme, with the history and model library beside it">
-</p>
-
-wrat (**w**hisper + **rat**atui) is one Rust binary that listens to you and writes it down. The speech model runs on your machine: whisper.cpp is built in, Parakeet and MLX Whisper are a command away on Apple Silicon, and the cloud is there only if you want it. While you talk, your voice turns into a live spectrogram in one of twelve views and fourteen themes, because if you are going to stare at something for thirty seconds it may as well be nice.
 
 ## Install
 
-**Homebrew** (macOS and Linux):
+macOS and Linux, with [Homebrew](https://brew.sh):
 
 ```sh
 brew install egesecgin/wrat/wrat
 ```
 
-Update later with `brew upgrade wrat`.
-
-**One-line installer** (macOS and Linux):
+or without it:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/egesecgin/wrat/main/install.sh | sh
 ```
 
-The installer downloads the release binary for your machine, checks it against the release's `SHA256SUMS` (a mismatch is never installed), puts it in `~/.local/bin` and starts the setup. Update later with `wrat update`. Where there is no prebuilt binary it builds from source with cargo instead.
-
-**Windows** (x86_64), in PowerShell:
+Windows, in PowerShell:
 
 ```powershell
 irm https://raw.githubusercontent.com/egesecgin/wrat/main/install.ps1 | iex
 ```
 
-It does the same with `SHA256SUMS`, puts `wrat.exe` in `%LOCALAPPDATA%\Programs\wrat` and adds that folder to your PATH. No administrator needed. Update later with `wrat update`.
+Then run `wrat`. The first time it sets up a model, a microphone and a hotkey. After that it starts recording when you open it.
 
-From source, with [Rust](https://rustup.rs):
+<details>
+<summary>From source, and updating</summary>
+
+<br>
 
 ```sh
 cargo install --git https://github.com/egesecgin/wrat wrat
 ```
 
-(The `wrat` on crates.io is somebody else's crate, so plain `cargo install wrat` gets you something else entirely.) Building needs CMake and a C++ compiler for the built-in whisper.cpp, and on Linux the ALSA headers (`libasound2-dev` on Debian and Ubuntu, `alsa-lib` on Arch).
+This needs [Rust](https://rustup.rs), CMake and a C++ compiler, and on Linux the ALSA headers (`libasound2-dev` or `alsa-lib`). The `wrat` on crates.io is somebody else's.
 
-**Where it runs.** Release builds are made for macOS on Apple Silicon and Intel, Linux on x86_64 and arm64, and Windows on x86_64. macOS is where wrat is developed and used every day. Linux and Windows are built and tested in CI but see far less real use, and the Windows build is new, so please [open an issue](https://github.com/egesecgin/wrat/issues) when something is off. The Linux builds need glibc 2.35 (Ubuntu 22.04, Debian 12). Linux and Windows on x86_64 need a processor with AVX2, which most have had since 2013.
+`wrat update` installs the newest release, `brew upgrade wrat` if it came from Homebrew. The install scripts and `wrat update` check every download against its published checksum.
 
-On Linux, pasting into the app you came from needs `xdotool` and an X11 session. On Wayland the text goes to the clipboard, and the hotkey is a compositor binding that `wrat setup` writes for Hyprland and sway or gives you to copy. System audio needs `parec`, `pw-cat` or `ffmpeg`.
+</details>
 
-## The first minute
-
-1. Run `wrat`. The first launch opens setup: pick an engine, download a model (with a progress bar), check your microphone, choose a look, set a global hotkey. Every step can be skipped and changed later; `wrat setup` runs it again.
-2. Talk. The graph moves with you.
-3. Press Enter. The transcript is on your clipboard, and on stdout when you quit.
-
-That's it. Everything below is optional.
+## A take
 
 <p align="center">
-  <img src="docs/recording.gif" width="880" alt="the record screen as a take goes on: the waterfall scrolls with the voice">
+  <img src="docs/recording.gif" alt="A take: the words appear while they are said, then the finished transcript is copied">
 </p>
 
-## What it does
+Words appear while you talk. Press Enter and the transcript is on your clipboard.
 
-**Record and transcribe.** `wrat` starts recording straight away. Enter or space stops and transcribes, `r` records again, `c` copies, `u` swaps the cleaned-up text with exactly what you said.
+The live words come from a small model on your machine: Whistle on Apple Silicon, or a tiny or base Whisper. The transcript itself is made from the whole recording by the engine you picked.
 
-**Global hotkey.** `wrat service install` runs a small background listener at every login. Tap the hotkey from any app and a wrat window comes up already recording; tap again and the text is on your clipboard, or pasted straight back into the app you were in with auto paste on. `wrat service uninstall` takes it away, `wrat service restart` picks up a new hotkey.
+"New line", "new paragraph" and "scratch that" do what they say when you pause around them. "A new line of products" stays a sentence.
 
-**A launcher.** `wrat app install` puts wrat in Spotlight (or your app menu on Linux, the Start menu on Windows) with its icon, separate from the hotkey.
+## From any app
 
-**Hold to talk, or let it run.** Hold the hotkey and the take lasts exactly as long as you hold it. Turn on the hands-free lock, let go and tap once more, and it keeps going until the next press.
+`wrat service install` starts a small listener at login. Hold the hotkey, talk, let go, or tap once to start and once to stop. With auto paste on, the text goes straight into the app you were in.
 
-**Mic, system audio, or both.** Record your voice, whatever your computer is playing (a call, a video), or both at once, as one graph or two side by side with their own views. Separate hotkeys can pin the source for one take. `wrat audio-check` listens for a few seconds and tells you plainly what came through.
+Notes, meetings and pasting the last take again can have hotkeys of their own, in the settings (`s`).
 
-**Files.** `wrat interview.mp4` transcribes a file instead of recording, or drag one onto the window. Formats the engine can't take are converted with ffmpeg (or afconvert on a Mac), and long files are fine.
+## Meetings
 
-**Your models.** whisper.cpp is linked into wrat, so a fresh install transcribes the moment a model lands. The model library lists every size with what it is good at, downloads with progress and cancel, and checks each file's sha256 before using it. On Apple Silicon, **Parakeet MLX** (`uv tool install parakeet-mlx`) is very fast and very good, **MLX Whisper** (`uv tool install mlx-whisper`) covers every Whisper language, and **Whistle** is a 17 MB model that answers almost instantly. Cloud engines (OpenAI, Groq, Mistral, Fireworks, ElevenLabs, Deepgram) work with your own API key. `--engine`, `--model`, `--device` and `--lang` override any of it for one run.
-
-**Clean-up.** Fillers (um, uh) go on-device without any AI. Then an optional rewrite fixes the rambling: pick a style (clean, casual, formal, email, notes, code), add instructions in plain words, translate into another language. Clean every take, only the ones you mark with `c` while recording, or none. A dictionary teaches it your names and jargon, replacements turn a phrase into saved text ("my address" becomes your address), and per-app rules make it casual in Slack and an email in Mail. The rewrite runs locally through [Ollama](https://ollama.com), MLX or any OpenAI-compatible server, or hosted on Groq, Gemini, OpenRouter, NVIDIA, Mistral (all with free tiers), OpenAI, xAI or Fireworks. If a model fails you get the plain transcript and a note saying why, never nothing.
-
-**History.** Every take is kept and searchable. `wrat history meeting thursday` finds it with words in any order, case and accents ignored, and a typo forgiven. `--copy 1` puts the first hit back on the clipboard, `--json` hands it to your scripts, `--today`, `--week` and `--files` narrow it. Inside the app, `h` opens the same search live as you type.
-
-**Make it yours.** `l` opens the look screen with a live preview: twelve views (waterfall, ridge, bars, rings, duo, lissa, matrix, swarm, flame, plasma, warp, scope), fourteen themes, the clock, the meter, the key hints, the animation when your words land. The default theme uses your terminal's own colours; others include a custom palette you make yourself and one that follows the native app.
-
-**Updates.** `wrat update` installs the newest release after checking its checksum (`--check` only looks). Installed with Homebrew, Scoop or cargo, it tells you the command to run instead.
-
-**Every key, one key away.** `?` shows every key of the screen you are on. The mouse works too.
+```sh
+wrat meeting
+```
 
 <p align="center">
-  <img src="docs/themes.png" alt="the record screen in every theme and every view">
+  <img src="docs/meeting.png" alt="A meeting being recorded: who said what, with times, as it is said">
 </p>
 
+No bot joins the call. wrat records your microphone and the computer's sound as two tracks, which is how it tells you from everyone else. Everyone else is "Others"; it does not know names. Press Enter at the end and you get a Markdown file. A short one:
+
+```markdown
+# Meeting, 24 December 2026, 14:05
+
+## Summary
+
+### To do
+
+- You: call the repair people this afternoon
+
+## Transcript
+
+**Others** 0:00 Next is the coffee machine. It makes a noise.
+
+**You** 0:05 It has made that noise since March.
+```
+
+The summary has what was decided, who does what and what is still open. A language model on your machine writes it by itself. A hosted one does only if you turn that on, because it gets the whole transcript. If the laptop dies halfway, `wrat meeting --finish` writes up what was recorded.
+
+Tell people you are recording. In many places you have to.
+
+## Subtitles
+
+```console
+$ wrat film.mp4 --srt
+film.srt
+$ head -7 film.srt
+1
+00:00:00,000 --> 00:00:02,360
+Nobody has opened this door since the war.
+
+2
+00:00:03,120 --> 00:00:05,360
+Then who is paying the electricity?
+```
+
+`--vtt`, `--md` and `--txt` work the same way. Without any of them, `wrat film.mp4` puts the plain transcript on your clipboard.
+
+## Notes
+
+`wrat note` adds a take to the end of a Markdown file. Set the notes file to something like `~/Vault/Daily/%Y-%m-%d.md` and it lands in today's Obsidian note:
+
+```markdown
+- 09:05 The tent is behind the ladder.
+  Bring a second stove.
+```
+
+## Finding it again
+
 <p align="center">
-  <img src="docs/tour.png" alt="setup, history search, the model library, clean-up, styles per app, the look screen, mic and system audio, and the keys overlay">
+  <img src="docs/history.png" alt="The history: a misspelt search finds three takes about the plumber">
 </p>
+
+Press `h`, or run `wrat history plumbr`. Word order, accents and a typo don't matter. `--copy 1` puts the first hit back on the clipboard, `--json` is for scripts.
+
+With a language model set up, `r` rewrites an old take as an email, as notes or however you describe it. `u` brings back what you said.
+
+## Models and clean-up
+
+whisper.cpp is built in, with models from 32 MB to large-v3. Apple Silicon can also run Whistle, Parakeet MLX and MLX Whisper. Or use OpenAI, Groq, Mistral, Fireworks, ElevenLabs or Deepgram with your own key.
+
+Clean-up takes out the ums. A language model can also fix the text in a style you pick or translate it, through Ollama, MLX, any OpenAI-compatible server or a hosted provider. If it fails, you get the transcript as it was.
+
+## Twelve views, fourteen themes
+
+<p align="center">
+  <img src="docs/themes.png" alt="All twelve views, each in a different theme">
+</p>
+
+None of this makes the transcript any better. `v` changes the view, `t` the theme, and `l` has the rest.
+
+## Where it runs
+
+| | Tested | Not yet, or not at all |
+|---|---|---|
+| **macOS** Apple Silicon, Intel | Developed and used on Apple Silicon every day | The Intel build is not tested. System audio needs macOS 14.2, or a loopback driver |
+| **Windows** x86_64 | On CI machines: installer, global hotkey, paste into another window, background listener, transcribing a file | Nobody has tried a live microphone, system audio or start at login yet |
+| **Linux** x86_64, arm64 | Builds and passes its tests on both | Hotkeys and paste have seen little desktop use. Paste needs X11 and `xdotool`; there is none on Wayland |
+
+On Wayland the hotkey is a binding in your compositor, and `wrat setup` gives you the line for it. System audio on Linux needs `parec`, `pw-cat` or `ffmpeg`. The Linux builds need glibc 2.35, and x86_64 on Linux and Windows needs AVX2.
+
+If you have a Windows machine and a microphone, you could be the first. [Tell me how it went](https://github.com/egesecgin/wrat/issues).
 
 ## Privacy
 
-With local engines and a local rewrite, nothing leaves your machine. When something does, it is because you chose it:
+With a local engine and local clean-up, your voice and your words stay on your machine. What can leave it:
 
-- **A cloud speech engine** gets the audio of each take, and your dictionary as a hint for providers that take one.
-- **A hosted rewrite** gets the transcript, your style, your instructions and your dictionary.
-- **Model lists** are fetched from the provider you picked, so the settings screen can offer what it actually has.
-- **Models** download from huggingface.co, only when you ask for one.
-- **The update check** reads one small file from GitHub at most once a day. Switch it off with `"updates": {"check": false}` in the settings file or `WRAT_NO_UPDATE_CHECK=1`.
+- To a cloud engine, if you pick one: the audio, and your dictionary as a hint where the provider takes one.
+- To a hosted language model, if you pick one: the transcript, your instructions and your dictionary. Meetings go to it only if you turn that on.
+- To the provider you picked: a request for its list of models.
+- To huggingface.co: the download of a model you asked for.
+- To GitHub, once a day: a check for a new version. `WRAT_NO_UPDATE_CHECK=1` turns it off.
 
-No telemetry, no account, no server of ours. API keys live in a settings file only you can read (`~/Library/Application Support/wrat/` on macOS, `~/.config/wrat/` on Linux, `%APPDATA%\wrat\` on Windows) or in environment variables such as `GROQ_API_KEY`. The history and kept recordings are owner-only too.
+There is no telemetry and no server of ours. Recordings are deleted once transcribed unless you turn on "keep recordings".
 
-## The native app
+## The Mac app
 
-[wrat-app](https://github.com/egesecgin/wrat-app) is the same wrat as a Mac app: a menu-bar item and a small capsule that floats above your work without taking focus, so the text is pasted right where you were. It shares the settings and the history with the terminal, so use either, or both; when both run, the terminal's hotkey listener hands each press to the app.
+[wrat-app](https://github.com/egesecgin/wrat-app) is wrat without the terminal: a menu bar item and a small capsule over your work, with the same settings and history.
 
-## Development
+## Working on it
 
-```
-crates/core   wrat-core   recording, spectrum, engines, clean-up, hotkeys, history, updates
-crates/tui    wrat        the terminal app (ratatui)
-```
-
-```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo fmt --check
-scripts/shots.sh          # every screen from invented data, and the images above
-```
-
-[ARCHITECTURE.md](ARCHITECTURE.md) maps the modules and the platform quirks that took longest to find. [CONTRIBUTING.md](CONTRIBUTING.md) says how to send a change, [RELEASING.md](RELEASING.md) how a release is made.
-
-MIT licensed, see [LICENSE](LICENSE). Every release archive carries `THIRD-PARTY-LICENSES.txt` with the licences of everything built in (`scripts/third-party-licenses.py`).
+[CONTRIBUTING.md](CONTRIBUTING.md) says how to build it and send a change, [ARCHITECTURE.md](ARCHITECTURE.md) is the map. MIT licensed, see [LICENSE](LICENSE).

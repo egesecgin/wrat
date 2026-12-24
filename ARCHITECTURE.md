@@ -52,19 +52,21 @@ raw text ──► spoken commands ("new line", "scratch that")
 | file | what it does |
 |---|---|
 | `main.rs` | argument parsing (hand-rolled, no clap), terminal setup, subcommands |
+| `file_cmd.rs`, `meeting_cmd.rs` | `wrat film.mp4 --srt`, `wrat meeting --finish` and `--list`: work without a window |
 | `history_cmd.rs` | `wrat history [QUERY]`: the history search, from the shell |
 | `update_cmd.rs` | `wrat update`, and the one-line "newer version" notice on the way out |
 | `app.rs` | all state and input handling; the only place that mutates anything |
 | `app/look.rs` | the look screen: what the record screen shows, previewed live |
 | `app/polish_ui.rs` | the clean-up screen and its three list editors |
+| `app/meeting.rs`, `app/rewrite.rs` | a meeting from start to file, and `r` in the history |
 | `app/demo.rs` | invented windows and a synthetic talker, for tests and screenshots |
 | `ui/mod.rs` | rendering only, reads `App`, lays out every screen |
 | `ui/viz.rs` | the twelve views, drawn into cells or a braille canvas |
 | `ui/spectrogram.rs` | the waterfall: two pixels per cell through half blocks |
 | `ui/theme.rs` | the fourteen themes, from the shared palettes and the terminal's own colours |
-| `ui/look.rs`, `ui/onboard.rs` | the look, clean-up and setup screens |
+| `ui/look.rs`, `ui/onboard.rs`, `ui/meeting.rs` | the look, clean-up, setup and meeting screens |
 | `ui/pixel.rs` | the 3x5 pixel font of the big clock |
-| `examples/shots/` | draws every screen from `app/demo.rs` into SVG and PNG (`scripts/shots.sh`) |
+| `examples/shots/` | draws every screen from `app/demo.rs` into SVG and PNG, and the README's windows (`scripts/shots.sh`) |
 
 `crates/core`:
 
@@ -112,8 +114,8 @@ raw text ──► spoken commands ("new line", "scratch that")
 | `icon.rs` | the four-bar icon, drawn from geometry per size, and a tiny PNG writer |
 
 `app.rs` is the big one. It's a state machine over `Screen` (record,
-transcribing, result, tucked, settings, history, onboarding, look, clean-up).
-The look and clean-up screens already live in `app/`; if it keeps growing,
+transcribing, result, tucked, settings, history, onboarding, look, clean-up,
+meeting). The look, clean-up and meeting screens already live in `app/`; if it keeps growing,
 splitting settings and history out the same way is the obvious next cut.
 
 The brand artwork (`assets/brand/`) is the source for the README; `icon.rs`
@@ -121,7 +123,7 @@ draws the same shapes in code so the binary needs no image files.
 
 ## Dependencies, and why each one is here
 
-Kept deliberately small, the whole binary is about 3 MB.
+Kept deliberately small, the whole binary is about 6 MB.
 
 | crate | used for | why not something else |
 |---|---|---|
