@@ -596,7 +596,7 @@ fn now() -> u64 {
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("wrat"))
+    crate::folders::cache_dir().map(|d| d.join("wrat"))
 }
 
 fn stamp_path(product: Product) -> Option<PathBuf> {
@@ -865,6 +865,8 @@ pub fn swap_in(
 pub enum Installed {
     Homebrew,
     Cargo,
+    /// Windows.
+    Scoop,
     /// The installer script, a release archive, or a copy by hand: it can
     /// replace itself.
     Direct,
@@ -875,6 +877,7 @@ impl Installed {
     pub fn upgrade_command(self) -> Option<String> {
         match self {
             Installed::Homebrew => Some("brew upgrade wrat".into()),
+            Installed::Scoop => Some("scoop update wrat".into()),
             Installed::Cargo => Some(format!(
                 "cargo install --locked --force --git https://github.com/{OWNER}/wrat wrat"
             )),
@@ -894,6 +897,9 @@ pub fn installed_by(exe: &Path, cargo_home: Option<&Path>, home: Option<&Path>) 
     {
         return Installed::Homebrew;
     }
+    if s.contains(r"\scoop\apps\") {
+        return Installed::Scoop;
+    }
     let cargo_bins: Vec<PathBuf> = cargo_home
         .map(|c| c.join("bin"))
         .into_iter()
@@ -912,32 +918,99 @@ pub fn installed_by(exe: &Path, cargo_home: Option<&Path>, home: Option<&Path>) 
 pub fn this_install() -> (PathBuf, Installed) {
     let exe = std::env::current_exe()
         .ok()
-        .map(|e| e.canonicalize().unwrap_or(e))
+        .map(|e| crate::folders::plain(e.canonicalize().unwrap_or(e)))
         .unwrap_or_default();
     let cargo_home = std::env::var_os("CARGO_HOME").map(PathBuf::from);
     let by = installed_by(&exe, cargo_home.as_deref(), dirs::home_dir().as_deref());
     (exe, by)
 }
 
+/// The program's file name, in a release archive too.
+const BINARY: &str = if cfg!(windows) { "wrat.exe" } else { "wrat" };
+
+/// The `tar` that unpacks a release. Windows has carried one since 2018 that
+/// reads zip files as well; it is asked for by its full path, because the one
+/// Git puts on the PATH does not, and takes `C:` for the name of a server.
+fn tar() -> Command {
+    if !cfg!(windows) {
+        return Command::new("tar");
+    }
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let mut cmd = Command::new(Path::new(&root).join("System32").join("tar.exe"));
+    crate::child::quiet(&mut cmd);
+    cmd
+}
+
+/// Put `new` in the place of `exe`, which may be running. One rename; Windows
+/// does not let a running program be replaced or deleted, only renamed, so
+/// there the old one steps aside first (and comes back if that was no use).
+/// `sweep_replaced` deletes it later.
+fn replace_binary(new: &Path, exe: &Path) -> std::io::Result<()> {
+    if !cfg!(windows) {
+        return std::fs::rename(new, exe);
+    }
+    let mut aside = exe.as_os_str().to_owned();
+    aside.push(format!(".{}{REPLACED}", now()));
+    std::fs::rename(exe, &aside)?;
+    std::fs::rename(new, exe).inspect_err(|_| {
+        let _ = std::fs::rename(&aside, exe);
+    })?;
+    // Works when nothing was running from it.
+    let _ = std::fs::remove_file(&aside);
+    Ok(())
+}
+
+/// What a replaced program's name ends in on Windows, after a number.
+const REPLACED: &str = ".replaced";
+
+/// Delete the old programs an update left beside this one, once nothing runs
+/// from them any more. Only Windows leaves any.
+pub fn sweep_replaced() {
+    if !cfg!(windows) {
+        return;
+    }
+    if let Some(exe) = crate::folders::own_exe() {
+        sweep_replaced_beside(&exe);
+    }
+}
+
+fn sweep_replaced_beside(exe: &Path) {
+    let (Some(dir), Some(name)) = (exe.parent(), exe.file_name().and_then(|n| n.to_str())) else {
+        return;
+    };
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let file = e.file_name();
+        let old = file.to_str().is_some_and(|f| {
+            f.strip_prefix(name)
+                .and_then(|r| r.strip_prefix('.'))
+                .and_then(|r| r.strip_suffix(REPLACED))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        });
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Replace the executable at `exe` with the `wrat` in `archive` (a verified
-/// .tar.gz). The new file gets the old one's permissions and takes its place
-/// with one rename, so a failure leaves the old one untouched.
+/// .tar.gz, or .zip on Windows). The new file gets the old one's permissions
+/// and takes its place by renaming, so a failure leaves the old one untouched.
 pub fn install_binary(archive: &Path, exe: &Path) -> Result<(), String> {
     let stage = staging_beside(exe)?;
     let _cleanup = Cleanup(stage.clone());
     // Only the one member, whatever else the archive holds.
-    let status = Command::new("tar")
-        .arg("-xzf")
+    let status = tar()
+        .arg(if cfg!(windows) { "-xf" } else { "-xzf" })
         .arg(archive)
         .arg("-C")
         .arg(&stage)
-        .arg("wrat")
+        .arg(BINARY)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
         .map_err(|e| format!("could not run tar: {e}"))?;
-    let new = stage.join("wrat");
+    let new = stage.join(BINARY);
     if !status.success() {
         return Err("the update's archive does not hold wrat".into());
     }
@@ -958,7 +1031,7 @@ pub fn install_binary(archive: &Path, exe: &Path) -> Result<(), String> {
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(mode))
             .map_err(|e| e.to_string())?;
     }
-    std::fs::rename(&new, exe).map_err(|e| match e.kind() {
+    replace_binary(&new, exe).map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => {
             format!("no permission to replace {}", exe.display())
         }
@@ -973,12 +1046,16 @@ pub fn open_page(url: &str) {
     if !ours {
         return;
     }
-    let opener = if cfg!(target_os = "macos") {
-        "/usr/bin/open"
+    let mut cmd = if cfg!(target_os = "macos") {
+        Command::new("/usr/bin/open")
+    } else if cfg!(windows) {
+        let mut c = Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
     } else {
-        "xdg-open"
+        Command::new("xdg-open")
     };
-    let _ = Command::new(opener)
+    let _ = cmd
         .arg(url)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1538,6 +1615,14 @@ mod tests {
             Installed::Direct
         );
         assert_eq!(by("/usr/local/bin/wrat", None), Installed::Direct);
+        assert_eq!(
+            by(r"C:\Users\a b\scoop\apps\wrat\0.5.0\wrat.exe", None),
+            Installed::Scoop
+        );
+        assert_eq!(
+            by(r"C:\Users\a b\AppData\Local\Programs\wrat\wrat.exe", None),
+            Installed::Direct
+        );
         assert!(Installed::Homebrew
             .upgrade_command()
             .unwrap()
@@ -1552,7 +1637,7 @@ mod tests {
     #[test]
     fn a_binary_is_replaced_from_its_archive_keeping_its_mode() {
         let dir = scratch("binary");
-        let exe = dir.join("bin/wrat");
+        let exe = dir.join("bin").join(BINARY);
         std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
         std::fs::write(&exe, "old").unwrap();
         #[cfg(unix)]
@@ -1562,14 +1647,16 @@ mod tests {
         }
         let src = dir.join("src");
         std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("wrat"), "#!/bin/sh\necho new\n").unwrap();
-        let archive = dir.join("wrat.tar.gz");
-        assert!(Command::new("tar")
-            .arg("-czf")
+        std::fs::write(src.join(BINARY), "#!/bin/sh\necho new\n").unwrap();
+        // -a: a zip or a .tar.gz, by the name.
+        let ending = if cfg!(windows) { "zip" } else { "tar.gz" };
+        let archive = dir.join(format!("wrat.{ending}"));
+        assert!(tar()
+            .arg("-acf")
             .arg(&archive)
             .arg("-C")
             .arg(&src)
-            .arg("wrat")
+            .arg(BINARY)
             .status()
             .unwrap()
             .success());
@@ -1587,10 +1674,10 @@ mod tests {
             );
         }
         // An archive without wrat in it changes nothing.
-        let empty = dir.join("empty.tar.gz");
+        let empty = dir.join(format!("empty.{ending}"));
         std::fs::write(src.join("other"), "x").unwrap();
-        assert!(Command::new("tar")
-            .arg("-czf")
+        assert!(tar()
+            .arg("-acf")
             .arg(&empty)
             .arg("-C")
             .arg(&src)
@@ -1605,6 +1692,49 @@ mod tests {
         );
         // No staging folders left behind.
         assert_eq!(std::fs::read_dir(exe.parent().unwrap()).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_replaced_programs_are_swept() {
+        let dir = scratch("sweep");
+        let exe = dir.join("wrat.exe");
+        let names = [
+            "wrat.exe",
+            "wrat.exe.1700000000.replaced",
+            "wrat.exe.mine.replaced",
+            "other.exe.1700000000.replaced",
+        ];
+        for n in names {
+            std::fs::write(dir.join(n), "x").unwrap();
+        }
+        sweep_replaced_beside(&exe);
+        assert!(!dir.join(names[1]).exists());
+        assert!([0, 2, 3].iter().all(|i| dir.join(names[*i]).exists()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The case an update always is: the program being replaced is running.
+    #[cfg(windows)]
+    #[test]
+    fn a_running_program_is_replaced_and_the_old_one_swept_later() {
+        let dir = scratch("running");
+        let (exe, new) = (dir.join("wrat.exe"), dir.join("new.exe"));
+        let root = std::env::var_os("SystemRoot").unwrap();
+        std::fs::copy(Path::new(&root).join("System32/ping.exe"), &exe).unwrap();
+        std::fs::write(&new, "new").unwrap();
+        let mut child = Command::new(&exe)
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        replace_binary(&new, &exe).unwrap();
+        assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        sweep_replaced_beside(&exe);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

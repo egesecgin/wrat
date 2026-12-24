@@ -14,8 +14,8 @@ USAGE:
   wrat update --check   only say whether there is a newer one
 
 The download is checked against the sha256 the release lists before it
-replaces this program. Installed with Homebrew or cargo: prints the command
-that updates it instead.
+replaces this program. Installed with Homebrew, Scoop or cargo: prints the
+command that updates it instead.
 
 The daily check behind the notice on exit is off with
 \"updates\": { \"check\": false } in the settings file, or
@@ -60,10 +60,10 @@ pub fn run(args: Vec<String>) -> i32 {
     }
     let (exe, by) = update::this_install();
     if let Some(cmd) = by.upgrade_command() {
-        let how = if by == Installed::Homebrew {
-            "Homebrew"
-        } else {
-            "cargo"
+        let how = match by {
+            Installed::Homebrew => "Homebrew",
+            Installed::Scoop => "Scoop",
+            _ => "cargo",
         };
         println!("installed with {how}; update with:\n  {cmd}");
         return 0;
@@ -75,8 +75,8 @@ pub fn run(args: Vec<String>) -> i32 {
 
     let mut last = u64::MAX;
     let archive = match update::download(&release, &mut |done, total| {
-        if total > 0 {
-            let pct = done * 100 / total;
+        // No total: the server did not say how big it is.
+        if let Some(pct) = (done * 100).checked_div(total) {
             if pct != last {
                 last = pct;
                 eprint!("\rdownloading {pct:>3}%");
@@ -119,6 +119,7 @@ fn enabled(cfg: &Config) -> bool {
 /// At start: check in the background if a day has passed. Never waits.
 /// Says whether checks are on, for `notice`.
 pub fn start(cfg: &Config) -> bool {
+    update::sweep_replaced();
     let on = enabled(cfg);
     if on {
         update::refresh_if_due(Product::Terminal, VERSION);
