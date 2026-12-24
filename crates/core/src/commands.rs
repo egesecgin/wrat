@@ -198,9 +198,7 @@ fn shaped(text: &str) -> Option<String> {
         // around one an engine put on a line of its own.
         add(&mut out, text[from..all[at].start].trim_end());
         from = all[at + n - 1].end;
-        from += text[from..]
-            .find(|c: char| c.is_alphanumeric() || matches!(c, '"' | '“' | '(' | '['))
-            .unwrap_or(text.len() - from);
+        from = text.len() - after_command(&text[from..]).len();
         at += n;
         match what {
             Do::Scratch => scratch(&mut out),
@@ -223,6 +221,32 @@ fn shaped(text: &str) -> Option<String> {
     Some(out.trim().to_string())
 }
 
+/// What follows a command, without the punctuation that ends it. A sign
+/// that belongs to the next word ("$50", "-12", "¿Dónde") stays.
+fn after_command(rest: &str) -> &str {
+    let ends = |c: char| {
+        matches!(
+            c,
+            '.' | ',' | ';' | ':' | '!' | '…' | '。' | '！' | '、' | '，'
+        )
+    };
+    let next = rest.trim_start();
+    let left = next.trim_start_matches(ends);
+    let ended = left.len() < next.len();
+    // " .5" is a number after a space, "." right after the command its end.
+    if ended
+        && (next.len() == rest.len() || left.is_empty() || left.starts_with(char::is_whitespace))
+    {
+        return left.trim_start();
+    }
+    // "New line - second point": a dash with room around it.
+    let dash = next.trim_start_matches(['-', '—', '–']);
+    if dash.len() < next.len() && dash.starts_with(char::is_whitespace) {
+        return dash.trim_start();
+    }
+    next
+}
+
 /// Put more text after what is there, with a capital where a sentence or a
 /// line now starts.
 fn add(out: &mut String, more: &str) {
@@ -234,9 +258,13 @@ fn add(out: &mut String, more: &str) {
     if !out.is_empty() && !out.ends_with('\n') && !more.starts_with('\n') {
         out.push(' ');
     }
+    // "iPhone" and "wrat.app" are written as they are.
+    let word = more.split_whitespace().next().unwrap_or_default();
+    let word = word.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let plain = !word.contains(|c: char| c.is_uppercase() || c == '.');
     let mut chars = more.chars();
     match chars.next() {
-        Some(first) if starts => {
+        Some(first) if starts && plain => {
             out.extend(first.to_uppercase());
             out.push_str(chars.as_str());
         }
@@ -352,6 +380,20 @@ mod tests {
             "She said. New line. \"Hello there.\"",
             "She said.\n\"Hello there.\"",
         );
+        // So does everything else that is not the command's own.
+        becomes("Lunch. New line. $50 for food.", "Lunch.\n$50 for food.");
+        becomes("Oslo. New line. -12 degrees.", "Oslo.\n-12 degrees.");
+        becomes("Oslo, new line, -12 degrees.", "Oslo\n-12 degrees.");
+        becomes("Hola. New line. ¿Dónde estás?", "Hola.\n¿Dónde estás?");
+        becomes("Tags. New line. #urgent, @mira.", "Tags.\n#urgent, @mira.");
+        becomes("Paths. New line. /usr/bin.", "Paths.\n/usr/bin.");
+        becomes("Jo did. Scratch that. €20 is gone.", "€20 is gone.");
+        becomes("One. New line... Two.", "One.\nTwo.");
+        becomes("One. New line - two.", "One.\nTwo.");
+        becomes("Water. New line. .5 liters.", "Water.\n.5 liters.");
+        // A name keeps the case it has.
+        becomes("Up. New line. iPhone sales.", "Up.\niPhone sales.");
+        becomes("Up. New line. wrat.app is.", "Up.\nwrat.app is.");
     }
 
     #[test]
@@ -440,7 +482,7 @@ mod tests {
             ("See you at five. send it", "See you at five."),
             ("See you at five? Send it!", "See you at five?"),
             ("See you at five. Press enter.", "See you at five."),
-            ("See you at five, press Enter.", "See you at five"),
+            ("See you at five\npress Enter", "See you at five"),
             ("See you at five. Press return.", "See you at five."),
             ("One. New line. Two. Send it.", "One.\nTwo."),
             ("One, scratch that, two. Press enter.", "Two."),
