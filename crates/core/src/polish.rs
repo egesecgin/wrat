@@ -828,7 +828,7 @@ pub fn model_for(cfg: &Config, backend: &str) -> String {
 // ── the plain-text files ────────────────────────────────────────────────────
 
 fn data_file(name: &str, template: &str) -> PathBuf {
-    let dir = dirs::data_dir()
+    let dir = crate::folders::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("wrat");
     let _ = std::fs::create_dir_all(&dir);
@@ -888,7 +888,7 @@ fn lines_of(path: PathBuf) -> Vec<String> {
 /// they hold moves into `cfg`; the files that held something are returned,
 /// for the caller to set aside once the settings are saved. Creates nothing.
 pub fn adopt_old_files(cfg: &mut Config) -> Vec<PathBuf> {
-    match dirs::data_dir() {
+    match crate::folders::data_dir() {
         Some(dir) => adopt_old_files_in(cfg, &dir.join("wrat")),
         None => Vec::new(),
     }

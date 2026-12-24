@@ -13,7 +13,7 @@
 //! onboarding writes a compositor binding instead and this daemon isn't used.
 
 use crate::config::Config;
-use crate::onboard::{launch_command, Combo};
+use crate::onboard::Combo;
 
 pub use crate::hotkeys::{combo_from_mask, held_modifiers, other_key_held};
 
@@ -40,17 +40,25 @@ pub fn run() -> Result<(), String> {
             return;
         }
         let _ = std::fs::write(
-            "/tmp/wrat-daemon.boot",
+            if cfg!(windows) {
+                std::env::temp_dir().join("wrat-daemon.boot")
+            } else {
+                "/tmp/wrat-daemon.boot".into()
+            },
             format!(
                 "{stage} pid={} home={:?} data={:?}\n",
                 std::process::id(),
                 std::env::var("HOME").ok(),
-                dirs::data_dir(),
+                crate::folders::data_dir(),
             ),
         );
     };
     boot("start");
     crate::service::trim_log();
+    #[cfg(windows)]
+    if let Ok(log) = crate::service::log_path() {
+        crate::win::leave_own_console(&log);
+    }
     let cfg = Config::load();
     let bound = cfg.hotkeys();
     if bound.is_empty() {
@@ -78,6 +86,13 @@ pub fn run() -> Result<(), String> {
             "pure Wayland session, the compositor owns global hotkeys; bind your compositor \
              to the launch command instead (wrat setup writes it for you)"
                 .into(),
+        );
+    }
+
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        eprintln!(
+            "wrat daemon: this is a Wayland session, hotkeys are only heard while an X11 window \
+             has the focus; a compositor binding works everywhere (wrat setup)"
         );
     }
 
@@ -125,12 +140,15 @@ pub fn run() -> Result<(), String> {
     // macOS delivers Carbon hotkey events to the *application* event target,
     // a bare CFRunLoopRun never dispatches them, it must be Carbon's
     // RunApplicationEventLoop (deprecated but alive and exactly right for a
-    // headless hotkey daemon). Other platforms get an internal listener
-    // thread from the crate, so the main thread just parks.
+    // headless hotkey daemon). Windows posts them as messages to the thread
+    // that registered the keys, which is this one. X11 gets a listener thread
+    // from the crate, so the main thread just parks.
     #[cfg(target_os = "macos")]
     unsafe {
         RunApplicationEventLoop();
     }
+    #[cfg(windows)]
+    crate::win::pump_messages();
     #[cfg(not(target_os = "macos"))]
     loop {
         std::thread::park();
@@ -192,7 +210,14 @@ fn restart_self() {
     }
     #[cfg(not(unix))]
     {
-        match std::process::Command::new(&exe).args(&args).spawn() {
+        // The new one waits for this pid to go before it registers anything.
+        let mut cmd = std::process::Command::new(&exe);
+        match crate::child::quiet(cmd.args(&args))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+        {
             Ok(_) => std::process::exit(0),
             Err(e) => eprintln!("wrat daemon: could not restart ({e}), keeping the old hotkeys"),
         }
@@ -253,6 +278,10 @@ fn request(source: Option<&str>) {
                     .stderr(std::process::Stdio::null()),
             );
         }
+        #[cfg(not(target_os = "macos"))]
+        if let Some(window) = instance_window() {
+            crate::paste::raise(&window);
+        }
         return;
     }
     // Fresh launch. The source can't ride on the command line (the launcher
@@ -266,11 +295,21 @@ fn request(source: Option<&str>) {
             let _ = std::fs::remove_file(pending_source_path());
         }
     }
-    let cmd = launch_command();
     #[cfg(unix)]
-    let _ = crate::child::spawn_detached(std::process::Command::new("sh").args(["-c", &cmd]));
+    let _ = crate::child::spawn_detached(
+        std::process::Command::new("sh").args(["-c", &crate::onboard::launch_command()]),
+    );
+    // A new console opens in whatever terminal Windows is set to use, so there
+    // is no terminal to look for and no shell to quote the path for.
     #[cfg(windows)]
-    let _ = crate::child::spawn_detached(std::process::Command::new("cmd").args(["/C", &cmd]));
+    if let Some(exe) = crate::folders::own_exe() {
+        use std::os::windows::process::CommandExt;
+        let _ = crate::child::spawn_detached(
+            std::process::Command::new(exe)
+                .arg("--hotkey")
+                .creation_flags(crate::win::CREATE_NEW_CONSOLE),
+        );
+    }
 }
 
 /// Push-to-talk released: tell the instance to finish.
@@ -299,7 +338,7 @@ fn wrat_dir() -> std::path::PathBuf {
     // folder once, not on every look.
     static DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        let dir = dirs::data_dir()
+        let dir = crate::folders::data_dir()
             .unwrap_or_else(std::env::temp_dir)
             .join("wrat");
         let _ = std::fs::create_dir_all(&dir);
@@ -310,6 +349,18 @@ fn wrat_dir() -> std::path::PathBuf {
 
 fn instance_path() -> std::path::PathBuf {
     wrat_dir().join("instance.pid")
+}
+
+/// The window the running instance is shown in, where it knows.
+#[cfg(not(target_os = "macos"))]
+fn instance_window_path() -> std::path::PathBuf {
+    wrat_dir().join("instance-window")
+}
+
+#[cfg(not(target_os = "macos"))]
+fn instance_window() -> Option<String> {
+    let text = std::fs::read_to_string(instance_window_path()).ok()?;
+    Some(text.trim().to_string()).filter(|w| !w.is_empty())
 }
 
 fn signal_path() -> std::path::PathBuf {
@@ -350,27 +401,34 @@ fn pid_in(path: std::path::PathBuf) -> Option<i32> {
 }
 
 fn app_alive() -> bool {
-    #[cfg(unix)]
-    {
-        pid_in(app_pid_path()).is_some_and(is_wrat)
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+    pid_in(app_pid_path()).is_some_and(is_wrat)
 }
 
 /// Is a hotkey daemon running right now? (The app asks before listening.)
 pub fn daemon_alive() -> bool {
-    #[cfg(unix)]
-    {
-        pid_in(wrat_dir().join("daemon.pid"))
-            .is_some_and(|pid| pid != std::process::id() as i32 && is_wrat(pid))
+    pid_in(wrat_dir().join("daemon.pid"))
+        .is_some_and(|pid| pid != std::process::id() as i32 && is_wrat(pid))
+}
+
+/// End the running daemon, if there is one. Only Windows needs this: launchd
+/// and systemd stop their own.
+#[cfg(windows)]
+pub fn stop() -> bool {
+    pid_in(wrat_dir().join("daemon.pid"))
+        .filter(|pid| *pid != std::process::id() as i32 && is_wrat(*pid))
+        .is_some_and(|pid| crate::win::stop(pid as u32))
+}
+
+/// Hand this launch to the window that is already open, as the daemon would.
+/// For Wayland, where the compositor starts `wrat --hotkey` on every press and
+/// no daemon stands in between: the second press has to stop the take, not
+/// open another window. False when there is no window to hand it to.
+pub fn hand_over() -> bool {
+    if std::env::var_os("WAYLAND_DISPLAY").is_none() || !instance_alive() {
+        return false;
     }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+    push_signal(&Signal::Toggle(None));
+    true
 }
 
 fn push_app_signal(line: &str) {
@@ -498,6 +556,11 @@ pub fn take_pending_source() -> Option<String> {
 
 pub fn mark_instance() {
     let _ = std::fs::write(instance_path(), std::process::id().to_string());
+    #[cfg(not(target_os = "macos"))]
+    let _ = std::fs::write(
+        instance_window_path(),
+        crate::paste::own_window().unwrap_or_default(),
+    );
     // Anything queued before we existed was meant for a previous instance.
     let _ = std::fs::remove_file(signal_path());
 }
@@ -513,6 +576,8 @@ pub fn clear_instance() {
         return;
     }
     let _ = std::fs::remove_file(instance_path());
+    #[cfg(not(target_os = "macos"))]
+    let _ = std::fs::remove_file(instance_window_path());
     let _ = std::fs::remove_file(signal_path());
     let _ = std::fs::remove_file(pending_source_path());
 }
@@ -539,26 +604,13 @@ fn is_wrat(pid: i32) -> bool {
         .unwrap_or(true) // no ps: fall back to the old liveness-only answer
 }
 
+#[cfg(windows)]
+fn is_wrat(pid: i32) -> bool {
+    crate::win::is_wrat(pid as u32)
+}
+
 fn instance_alive() -> bool {
-    let Ok(text) = std::fs::read_to_string(instance_path()) else {
-        return false;
-    };
-    let Ok(pid) = text.trim().parse::<i32>() else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        is_wrat(pid)
-    }
-    #[cfg(windows)]
-    {
-        // tasklist round-trip is fine at hotkey frequency
-        std::process::Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}")])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
-            .unwrap_or(false)
-    }
+    pid_in(instance_path()).is_some_and(is_wrat)
 }
 
 /// One daemon max: a pidfile with a liveness check.
@@ -571,17 +623,13 @@ fn instance_alive() -> bool {
 /// briefly for the previous one to go away, and only give up if it truly
 /// outlives that grace period.
 fn ensure_single_instance() -> Result<(), String> {
-    let dir = dirs::data_dir()
+    let dir = crate::folders::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("wrat");
     let _ = std::fs::create_dir_all(&dir);
     let pidfile = dir.join("daemon.pid");
 
-    #[cfg(unix)]
-    if let Some(pid) = std::fs::read_to_string(&pidfile)
-        .ok()
-        .and_then(|s| s.trim().parse::<i32>().ok())
-    {
+    if let Some(pid) = pid_in(pidfile.clone()) {
         if pid != std::process::id() as i32 {
             let alive = || is_wrat(pid);
             if alive() {

@@ -32,13 +32,31 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(33);
-const SYSTEM_WAITING: &str =
-    "waiting for system audio: if macOS is asking, click Allow for Wrat Audio";
+const SYSTEM_WAITING: &str = if cfg!(target_os = "macos") {
+    "waiting for system audio: if macOS is asking, click Allow for Wrat Audio"
+} else {
+    "waiting for system audio"
+};
 const SYSTEM_SILENT: &str = if cfg!(target_os = "macos") {
     "system audio is pure silence: nothing playing, or Wrat Audio isn't allowed yet (press g for the setting)"
 } else {
     "system audio is pure silence: is anything playing?"
 };
+
+/// The characters in a run of key presses.
+fn typed_text(events: &[Event]) -> String {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            Event::Key(k) if k.kind == KeyEventKind::Press => match k.code {
+                KeyCode::Char(c) => Some(c),
+                KeyCode::Enter => Some('\n'),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
 
 fn is_system_notice(e: &Option<String>) -> bool {
     matches!(e.as_deref(), Some(SYSTEM_WAITING) | Some(SYSTEM_SILENT))
@@ -1062,6 +1080,45 @@ impl App {
         self.screen = Screen::Transcribing;
     }
 
+    fn on_event(&mut self, event: Event) {
+        match event {
+            // Windows reports the key going up as well.
+            Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),
+            Event::Mouse(m) => self.on_mouse(m),
+            Event::Paste(text) => {
+                // Drag-and-drop onto the terminal pastes file paths.
+                let paths = crate::media::parse_dropped_paths(&text);
+                if !paths.is_empty() && self.job_rx.is_none() {
+                    self.queue_files(paths);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The Windows console has no paste event: a dropped file's path arrives
+    /// as if typed, and `q` or `s` in it would quit or open the settings. So
+    /// what comes in at once is looked at as a whole first.
+    fn on_console_input(&mut self, first: Event) -> std::io::Result<()> {
+        let mut burst = vec![first];
+        while burst.len() < 8192 {
+            // Once it looks like a paste, allow for a gap in the middle.
+            let pasting = burst.len() >= 8 && burst.iter().all(|e| matches!(e, Event::Key(_)));
+            let gap = if pasting { 5 } else { 0 };
+            if !event::poll(Duration::from_millis(gap))? {
+                break;
+            }
+            burst.push(event::read()?);
+        }
+        let typed = typed_text(&burst);
+        if typed.chars().count() >= 8 && !crate::media::parse_dropped_paths(&typed).is_empty() {
+            self.on_event(Event::Paste(typed));
+        } else {
+            burst.into_iter().for_each(|e| self.on_event(e));
+        }
+        Ok(())
+    }
+
     pub fn run(&mut self, terminal: &mut DefaultTerminal) -> std::io::Result<Option<String>> {
         let mut last_tick = Instant::now();
         let mut last_draw: Option<Instant> = None;
@@ -1089,17 +1146,11 @@ impl App {
             let timeout = TICK.saturating_sub(last_tick.elapsed());
             if event::poll(timeout)? {
                 dirty = true;
-                match event::read()? {
-                    Event::Key(key) if key.kind == KeyEventKind::Press => self.on_key(key),
-                    Event::Mouse(m) => self.on_mouse(m),
-                    Event::Paste(text) => {
-                        // Drag-and-drop onto the terminal pastes file paths.
-                        let paths = crate::media::parse_dropped_paths(&text);
-                        if !paths.is_empty() && self.job_rx.is_none() {
-                            self.queue_files(paths);
-                        }
-                    }
-                    _ => {}
+                let first = event::read()?;
+                if cfg!(windows) {
+                    self.on_console_input(first)?;
+                } else {
+                    self.on_event(first);
                 }
             }
             if last_tick.elapsed() >= TICK {
@@ -3298,7 +3349,7 @@ impl App {
 ///     still can't place the window re-touches it every time, so a genuinely
 ///     broken setup keeps the banner and everything else ages out.
 fn needs_accessibility() -> bool {
-    let Some(marker) = dirs::data_dir()
+    let Some(marker) = wrat_core::folders::data_dir()
         .map(|d| d.join("wrat").join("window-bounds.needs-accessibility"))
         .filter(|p| p.exists())
     else {
@@ -3337,6 +3388,27 @@ mod tests {
     use super::*;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
+
+    #[test]
+    fn a_path_typed_by_a_windows_console_reads_as_text() {
+        use crossterm::event::{KeyEvent, KeyEventState};
+        let key = |code, kind| {
+            Event::Key(KeyEvent {
+                code,
+                modifiers: KeyModifiers::NONE,
+                kind,
+                state: KeyEventState::NONE,
+            })
+        };
+        // Each character comes as a press and a release.
+        let events: Vec<Event> = r"C:\q s.mp3"
+            .chars()
+            .map(KeyCode::Char)
+            .chain([KeyCode::Enter, KeyCode::Up])
+            .flat_map(|c| [key(c, KeyEventKind::Press), key(c, KeyEventKind::Release)])
+            .collect();
+        assert_eq!(typed_text(&events), "C:\\q s.mp3\n");
+    }
 
     /// The look screen's preview with mic + system: what a take of both draws.
     fn preview_both(split: bool) -> String {

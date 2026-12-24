@@ -13,6 +13,7 @@ pub mod daemon;
 pub mod desktop_entry;
 pub mod dsp;
 pub mod engine;
+pub mod folders;
 pub mod history;
 pub mod hotkeys;
 pub mod icon;
@@ -37,3 +38,5 @@ pub mod service;
 pub mod systap;
 pub mod take;
 pub mod update;
+#[cfg(windows)]
+pub(crate) mod win;

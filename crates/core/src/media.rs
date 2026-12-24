@@ -86,9 +86,15 @@ pub fn parse_dropped_paths(text: &str) -> Vec<PathBuf> {
     out
 }
 
-/// Split like a shell: spaces separate, quotes group, a backslash keeps the
-/// next character.
+/// Split like the shell of this system: spaces separate, quotes group and,
+/// except on Windows, a backslash keeps the next character.
 fn shell_words(line: &str) -> Vec<String> {
+    split_words(line, !cfg!(windows))
+}
+
+/// `unix`: single quotes and backslashes mean something. In a Windows path the
+/// one is a letter like any other and the other separates folders.
+fn split_words(line: &str, unix: bool) -> Vec<String> {
     let mut words = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -97,14 +103,14 @@ fn shell_words(line: &str) -> Vec<String> {
     while let Some(c) = chars.next() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
-            (Some('"'), '\\') | (None, '\\') => {
+            (Some('"'), '\\') | (None, '\\') if unix => {
                 if let Some(next) = chars.next() {
                     cur.push(next);
                     started = true;
                 }
             }
             (Some(_), c) => cur.push(c),
-            (None, '\'') | (None, '"') => {
+            (None, '"') | (None, '\'') if c == '"' || unix => {
                 quote = Some(c);
                 started = true;
             }
@@ -198,6 +204,7 @@ fn convert(path: &Path, target_ext: &str) -> Result<PathBuf, String> {
 
     if let Some(ffmpeg) = crate::engine::find_bin(&["ffmpeg"]) {
         let mut cmd = std::process::Command::new(ffmpeg);
+        crate::child::quiet(&mut cmd);
         cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
             .arg(path)
             .args(["-vn", "-ac", "1", "-ar", "16000"]);
@@ -410,7 +417,10 @@ pub fn transcode_m4a(src: &Path, dest: &Path) -> Result<(), String> {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Some(ffmpeg) = crate::engine::find_bin(&["ffmpeg"]) {
-        let ok = std::process::Command::new(ffmpeg)
+        let mut cmd = std::process::Command::new(ffmpeg);
+        // No stdin: ffmpeg reads keys from the terminal it would share.
+        let ok = crate::child::quiet(&mut cmd)
+            .stdin(std::process::Stdio::null())
             .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
             .arg(src)
             .args([
@@ -527,7 +537,16 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_windows_path_keeps_its_backslashes() {
+        assert_eq!(
+            split_words(r#""C:\Users\Al O'Hara\talk 1.mp3" D:\b's.wav"#, false),
+            [r"C:\Users\Al O'Hara\talk 1.mp3", r"D:\b's.wav"]
+        );
+    }
+
+    #[test]
     fn dropped_names_are_unescaped_like_a_shell_would() {
+        let shell_words = |line: &str| split_words(line, true);
         assert_eq!(
             shell_words(r"/tmp/Meeting\ \(1\).m4a"),
             ["/tmp/Meeting (1).m4a"]

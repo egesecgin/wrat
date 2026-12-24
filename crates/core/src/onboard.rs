@@ -63,7 +63,13 @@ impl Combo {
     pub fn human(&self) -> String {
         let mut parts: Vec<&str> = Vec::new();
         if self.cmd {
-            parts.push("⌘");
+            parts.push(if cfg!(target_os = "macos") {
+                "⌘"
+            } else if cfg!(windows) {
+                "win"
+            } else {
+                "super"
+            });
         }
         if self.ctrl {
             parts.push("ctrl");
@@ -192,9 +198,10 @@ pub fn presets() -> Vec<Combo> {
             combo(false, false, false, false, "f19"),
         ]
     } else {
+        // Never plain ctrl+letter: a system-wide ctrl+x takes Cut away from
+        // every app here, where on a Mac it is a free combination.
         vec![
-            combo(false, true, false, false, "x"), // ctrl+x default
-            combo(true, false, false, true, "d"),  // super on linux
+            combo(true, false, false, true, "d"), // super on linux, win on windows
             combo(true, false, false, true, "space"),
             combo(false, true, true, false, "space"),
             combo(false, false, true, false, "space"),
@@ -368,8 +375,8 @@ pub fn spawn_warm(engine: String, model: String) -> InstallJob {
 
 fn run_streaming(bin: &str, args: &[String], log: &Arc<Mutex<Vec<String>>>) -> Result<(), String> {
     use std::io::BufRead;
-    let mut child = std::process::Command::new(bin)
-        .args(args)
+    let mut cmd = std::process::Command::new(bin);
+    let mut child = crate::child::quiet(cmd.args(args))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .spawn()
@@ -474,10 +481,15 @@ pub fn terminal_app() -> &'static str {
 
 fn launch_command_for(hotkey: bool) -> String {
     // Quoted: an install path with a space in it ran the wrong command.
-    let exe = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.canonicalize().ok())
-        .map(|p| shell_quote(&p.display().to_string()))
+    let exe = crate::folders::own_exe()
+        .map(|p| p.display().to_string())
+        .map(|p| {
+            if cfg!(windows) {
+                format!("\"{p}\"")
+            } else {
+                shell_quote(&p)
+            }
+        })
         .unwrap_or_else(|| "wrat".into());
     let wrat = if hotkey {
         format!("{exe} --hotkey")
@@ -510,6 +522,9 @@ fn launch_command_for(hotkey: bool) -> String {
             );
         }
         format!("open -a Terminal {exe}")
+    } else if cfg!(windows) {
+        // Started by itself it opens in the terminal Windows is set to use.
+        wrat
     } else {
         for (bin, tpl) in [
             ("kitty", "kitty --class wrat -e"),
@@ -539,7 +554,7 @@ fn shell_quote(s: &str) -> String {
 /// resized) bounds back; closes its own window. All osascript here is
 /// Terminal talking to itself, auto-allowed, no TCC prompt.
 fn write_mac_launch_script(wrat_cmd: &str, script_name: &str) -> Option<PathBuf> {
-    let dir = dirs::data_dir()?.join("wrat");
+    let dir = crate::folders::data_dir()?.join("wrat");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(script_name);
     // Shared across the hotkey and plain-launch scripts on purpose: wherever
@@ -712,12 +727,12 @@ pub fn detect_targets(combo: &Combo) -> Vec<HotkeyTarget> {
     let home = dirs::home_dir().unwrap_or_default();
 
     // The built-in daemon is the recommended path everywhere the
-    // global-hotkey backends work: macOS, Windows, X11. Pure Wayland
-    // sessions get compositor bindings below instead.
-    let pure_wayland = cfg!(target_os = "linux")
-        && std::env::var_os("WAYLAND_DISPLAY").is_some()
-        && std::env::var_os("DISPLAY").is_none();
-    if !pure_wayland {
+    // global-hotkey backends work: macOS, Windows, X11. Wayland sessions get
+    // compositor bindings below instead. Nearly all of them set DISPLAY too,
+    // for XWayland, but a key registered there is only heard while an X11
+    // window has the focus.
+    let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some();
+    if !wayland {
         targets.push(HotkeyTarget {
             name: "wrat daemon, OS-wide key + starts at login (recommended)".into(),
             write_path: None,
@@ -765,7 +780,7 @@ pub fn detect_targets(combo: &Combo) -> Vec<HotkeyTarget> {
                 builtin: false,
             });
         }
-    } else {
+    } else if cfg!(target_os = "linux") {
         if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok()
             || home.join(".config/hypr/hyprland.conf").exists()
         {

@@ -70,12 +70,12 @@ impl Entry {
 }
 
 pub fn file_path() -> Option<PathBuf> {
-    dirs::data_dir().map(|d| d.join("wrat").join("history.jsonl"))
+    crate::folders::data_dir().map(|d| d.join("wrat").join("history.jsonl"))
 }
 
 /// Directory kept recordings live in (shown in the UI, opened in Finder).
 pub fn recordings_dir() -> PathBuf {
-    dirs::data_dir()
+    crate::folders::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("wrat")
         .join("recordings")
@@ -217,18 +217,14 @@ pub fn read_from(path: &std::path::Path, from: u64) -> Option<(Vec<Entry>, u64)>
 /// Something that changes when the log is replaced rather than added to
 /// (a delete or a clear writes a new file in its place).
 pub fn file_identity(path: &std::path::Path) -> Option<u64> {
-    let meta = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Some(meta.ino())
+        Some(std::fs::metadata(path).ok()?.ino())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
-        meta.created()
-            .ok()
-            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-            .map(|d| d.as_nanos() as u64)
+        crate::win::file_id(path)
     }
 }
 

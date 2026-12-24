@@ -717,9 +717,9 @@ fn utc_offset(at: i64) -> i64 {
     offset
 }
 
-#[cfg(not(unix))]
-fn utc_offset(_at: i64) -> i64 {
-    0
+#[cfg(windows)]
+fn utc_offset(at: i64) -> i64 {
+    crate::win::utc_offset(at)
 }
 
 /// `timestamp` (seconds since 1970) in the local time zone.

@@ -247,6 +247,10 @@ fn main() {
         }
     }
 
+    if hotkey && daemon::hand_over() {
+        return;
+    }
+
     let mut cfg = config::Config::load();
     let overridden =
         engine_o.is_some() || model_o.is_some() || device_o.is_some() || lang_o.is_some();
@@ -293,6 +297,9 @@ fn main() {
         crossterm::event::EnableMouseCapture,
         crossterm::event::EnableBracketedPaste
     );
+    // A console that Windows opened for us is titled with the program's path.
+    #[cfg(windows)]
+    let _ = crossterm::execute!(std::io::stdout(), crossterm::terminal::SetTitle("wrat"));
     // One note and out: there is nothing left to do in the window.
     let mut application = app::App::new(cfg, quick || note, run_setup, meeting);
     if note {

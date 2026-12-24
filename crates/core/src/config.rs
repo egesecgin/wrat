@@ -603,7 +603,7 @@ impl Config {
     }
 
     pub fn path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("wrat").join("config.json"))
+        crate::folders::config_dir().map(|d| d.join("wrat").join("config.json"))
     }
 
     /// Read the settings file. A missing file gives the defaults. A file that

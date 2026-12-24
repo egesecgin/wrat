@@ -2,25 +2,25 @@
 //! login. LaunchAgent on macOS, systemd user unit on Linux, Run registry key
 //! on Windows.
 
-#[cfg(not(windows))]
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
 const MAC_LABEL: &str = "dev.wrat.daemon";
 
+#[cfg(windows)]
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+
 fn exe() -> Result<String, String> {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.canonicalize().ok())
+    crate::folders::own_exe()
         .map(|p| p.display().to_string())
         .ok_or("could not resolve wrat binary path".into())
 }
 
 /// Keep the daemon's log from growing forever: past 256 KB, keep the last
-/// 64 KB. launchd appends to this file for as long as the agent is installed
-/// and nothing else ever looks at it.
+/// 64 KB. launchd (on Windows, the daemon) appends to this file for as long as
+/// the agent is installed and nothing else ever looks at it.
 pub fn trim_log() {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     {
         let Ok(path) = log_path() else { return };
         let Ok(meta) = std::fs::metadata(&path) else {
@@ -162,7 +162,7 @@ pub fn install() -> Result<String, String> {
             "reg",
             &[
                 "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+                RUN_KEY,
                 "/v",
                 "wrat",
                 "/t",
@@ -172,7 +172,8 @@ pub fn install() -> Result<String, String> {
                 "/f",
             ],
         )?;
-        let _ = crate::child::spawn_detached(std::process::Command::new(&exe).arg("daemon"));
+        crate::daemon::stop();
+        start_daemon(&exe)?;
         Ok("daemon registered for startup (HKCU Run key) and started".into())
     }
 }
@@ -197,20 +198,11 @@ pub fn uninstall() -> Result<String, String> {
     }
     #[cfg(windows)]
     {
-        run(
-            "reg",
-            &[
-                "delete",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "wrat",
-                "/f",
-            ],
-        )?;
-        Ok(
-            "startup entry removed (running daemon exits on next reboot or kill it manually)"
-                .into(),
-        )
+        crate::daemon::stop();
+        if is_installed() {
+            run("reg", &["delete", RUN_KEY, "/v", "wrat", "/f"])?;
+        }
+        Ok("daemon stopped and startup entry removed".into())
     }
 }
 
@@ -228,7 +220,9 @@ pub fn restart() -> Result<String, String> {
     }
     #[cfg(windows)]
     {
-        Err("restart the wrat daemon (or log out/in) to apply the new hotkey".into())
+        crate::daemon::stop();
+        start_daemon(&exe()?)?;
+        Ok("daemon restarted with the new hotkey".into())
     }
 }
 
@@ -243,13 +237,8 @@ pub fn is_installed() -> bool {
     }
     #[cfg(windows)]
     {
-        std::process::Command::new("reg")
-            .args([
-                "query",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "wrat",
-            ])
+        let mut reg = std::process::Command::new("reg");
+        crate::child::quiet(reg.args(["query", RUN_KEY, "/v", "wrat"]))
             .output()
             .map(|o| o.status.success())
             .unwrap_or(false)
@@ -257,10 +246,13 @@ pub fn is_installed() -> bool {
 }
 
 /// Where the daemon's stdout/stderr land, so "the hotkey did nothing" is
-/// always debuggable: `tail ~/Library/Application Support/wrat/daemon.log`.
-#[cfg(target_os = "macos")]
-fn log_path() -> Result<PathBuf, String> {
-    let dir = dirs::data_dir().ok_or("no data directory")?.join("wrat");
+/// always debuggable: `tail ~/Library/Application Support/wrat/daemon.log`, or
+/// `%LOCALAPPDATA%\wrat\daemon.log` on Windows.
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) fn log_path() -> Result<PathBuf, String> {
+    let dir = crate::folders::data_dir()
+        .ok_or("no data directory")?
+        .join("wrat");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("daemon.log"))
 }
@@ -297,9 +289,24 @@ fn launchctl(args: &[&str]) -> Result<(), String> {
     run("launchctl", args)
 }
 
+/// Start the daemon with no window and no tie to this console.
+#[cfg(windows)]
+fn start_daemon(exe: &str) -> Result<(), String> {
+    use std::process::Stdio;
+    let mut cmd = std::process::Command::new(exe);
+    crate::child::spawn_detached(
+        crate::child::quiet(cmd.arg("daemon"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .map(|_| ())
+    .map_err(|e| format!("could not start the daemon: {e}"))
+}
+
 fn run(bin: &str, args: &[&str]) -> Result<(), String> {
-    let out = std::process::Command::new(bin)
-        .args(args)
+    let mut cmd = std::process::Command::new(bin);
+    let out = crate::child::quiet(cmd.args(args))
         .output()
         .map_err(|e| format!("could not run {bin}: {e}"))?;
     if out.status.success() {

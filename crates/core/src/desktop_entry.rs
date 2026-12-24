@@ -56,20 +56,24 @@ fn write_ico(path: &std::path::Path) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 pub fn install() -> Result<String, String> {
-    let dir = dirs::data_dir().ok_or("no data directory")?.join("wrat");
+    let dir = crate::folders::data_dir()
+        .ok_or("no data directory")?
+        .join("wrat");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let ico = dir.join("wrat.ico");
     write_ico(&ico)?;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = crate::folders::own_exe().ok_or("could not resolve wrat binary path")?;
     let link = shortcut_path()?;
+    // In single quotes PowerShell takes everything as it is but a quote.
+    let quoted = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
     let script = format!(
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.IconLocation='{}';$s.Save()",
-        link.display(),
-        exe.display(),
-        ico.display()
+        quoted(&link),
+        quoted(&exe),
+        quoted(&ico)
     );
-    let ok = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-Command", &script])
+    let mut powershell = std::process::Command::new("powershell");
+    let ok = crate::child::quiet(powershell.args(["-NoProfile", "-Command", &script]))
         .status()
         .map_err(|e| e.to_string())?;
     if !ok.success() {
@@ -81,5 +85,8 @@ pub fn install() -> Result<String, String> {
 #[cfg(target_os = "windows")]
 pub fn uninstall() -> Result<String, String> {
     let _ = std::fs::remove_file(shortcut_path()?);
+    if let Some(data) = crate::folders::data_dir() {
+        let _ = std::fs::remove_file(data.join("wrat").join("wrat.ico"));
+    }
     Ok("removed".into())
 }

@@ -20,6 +20,18 @@ pub fn spawn_detached(cmd: &mut Command) -> std::io::Result<u32> {
     Ok(pid)
 }
 
+/// Run `cmd`, a console program, without a console window. On Windows one
+/// started from a process that has no console of its own opens a window for as
+/// long as it runs. Nothing to do elsewhere.
+pub fn quiet(cmd: &mut Command) -> &mut Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(crate::win::CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     #[test]

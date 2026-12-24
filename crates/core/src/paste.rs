@@ -9,7 +9,7 @@
 use std::process::{Command, Stdio};
 
 fn front_file() -> std::path::PathBuf {
-    dirs::data_dir()
+    crate::folders::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("wrat")
         .join("front-app")
@@ -27,14 +27,14 @@ fn stdout_of(cmd: &str, args: &[&str]) -> Option<String> {
 }
 
 /// Daemon side: which app has focus right now? (Bundle id on macOS, window id
-/// on X11.) `lsappinfo` needs no permission, which matters from a LaunchAgent.
+/// on X11 and Windows.) `lsappinfo` needs no permission, which matters from a LaunchAgent.
 pub fn remember_front_app() {
     #[cfg(target_os = "macos")]
     let front = frontmost();
     #[cfg(target_os = "linux")]
     let front = stdout_of("xdotool", &["getactivewindow"]);
     #[cfg(target_os = "windows")]
-    let front: Option<String> = Some("previous-window".to_string());
+    let front = crate::win::foreground();
     match front {
         Some(id) => {
             let _ = std::fs::write(front_file(), id);
@@ -137,6 +137,10 @@ pub fn front_app() -> Option<String> {
     if id.contains(char::is_whitespace) || id.contains('"') {
         return None;
     }
+    #[cfg(not(target_os = "macos"))]
+    if own_window().as_deref() == Some(id.as_str()) {
+        return None;
+    }
     let own = [
         "com.apple.Terminal",
         "com.mitchellh.ghostty",
@@ -151,37 +155,61 @@ pub fn front_app() -> Option<String> {
     (!id.is_empty() && !hosting).then_some(id)
 }
 
+/// The window wrat's terminal is, where the terminal says: X11 terminals set
+/// `WINDOWID`, Windows is asked.
+#[cfg(not(target_os = "macos"))]
+pub fn own_window() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        crate::win::own_window()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var("WINDOWID")
+            .ok()
+            .filter(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()))
+    }
+}
+
+/// Bring a window (by the id `own_window` gives) to the front.
+#[cfg(not(target_os = "macos"))]
+pub fn raise(window: &str) {
+    #[cfg(target_os = "windows")]
+    crate::win::bring_forward(window);
+    #[cfg(not(target_os = "windows"))]
+    let _ = crate::child::spawn_detached(
+        Command::new("xdotool")
+            .args(["windowactivate", window])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+}
+
 fn activate(app: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let ok = Command::new("open").args(["-b", app]).status();
+    let ok = Command::new("open")
+        .args(["-b", app])
+        .status()
+        .is_ok_and(|s| s.success());
     #[cfg(target_os = "linux")]
     let ok = Command::new("xdotool")
         .args(["windowactivate", "--sync", app])
-        .status();
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
     #[cfg(target_os = "windows")]
-    let ok = {
-        let _ = app;
-        Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-Command",
-                "(New-Object -ComObject WScript.Shell).SendKeys('%{TAB}')",
-            ])
-            .status()
-    };
-    match ok {
-        Ok(s) if s.success() => {
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            Ok(())
-        }
-        _ => Err("could not switch back to your app".into()),
+    let ok = crate::win::bring_forward(app);
+    if !ok {
+        return Err("could not switch back to your app".into());
     }
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    Ok(())
 }
 
 /// Send one shortcut with the platform's command key: 'v' or 'c'.
 fn shortcut(key: char) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    let status = Command::new("osascript")
+    let sent = Command::new("osascript")
         .arg("-e")
         // By key code, not by character: `keystroke "v"` types whatever the
         // current layout puts on that letter, and on a non-Latin layout that
@@ -192,28 +220,27 @@ fn shortcut(key: char) -> Result<(), String> {
         ))
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success());
     #[cfg(target_os = "linux")]
-    let status = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    let sent = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         Command::new("wtype")
             .args(["-M", "ctrl", &key.to_string(), "-m", "ctrl"])
+            .stderr(Stdio::null())
             .status()
     } else {
         Command::new("xdotool")
             .args(["key", "--clearmodifiers", &format!("ctrl+{key}")])
+            .stderr(Stdio::null())
             .status()
-    };
+    }
+    .is_ok_and(|s| s.success());
     #[cfg(target_os = "windows")]
-    let status = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            &format!("(New-Object -ComObject WScript.Shell).SendKeys('^{key}')"),
-        ])
-        .status();
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        _ => Err(setup_hint().to_string()),
+    let sent = crate::win::ctrl_key(key);
+    if sent {
+        Ok(())
+    } else {
+        Err(setup_hint().to_string())
     }
 }
 

@@ -25,6 +25,20 @@ sha2 = "0.10"
 # with nothing else installed. Metal on macOS (below), the CPU elsewhere.
 whisper-rs = { version = "0.16", optional = true }
 
+# Already in the tree through arboard: the foreground window, key presses,
+# processes and the clock, for which the standard library has nothing.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
 [features]
 default = ["whisper"]
 whisper = ["dep:whisper-rs"]

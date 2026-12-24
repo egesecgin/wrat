@@ -508,6 +508,7 @@ fn friendly(context: &str, details: &str) -> String {
         "not permitted",
         "not authorized",
         "access denied",
+        "access is denied",
         "unauthorized",
     ]
     .iter()
@@ -743,6 +744,32 @@ where
         .map_err(|e| friendly("could not open the audio stream", &e.to_string()))
 }
 
+/// Play silence on an output that is being looped back. WASAPI hands over
+/// nothing at all while nothing plays: a take of system audio lost its pauses
+/// and its clock stood still until the first sound. Without it the take still
+/// works, so a failure is not worth a word.
+#[cfg(windows)]
+fn play_silence(device: &cpal::Device) -> Option<cpal::Stream> {
+    if device.supports_input() {
+        return None;
+    }
+    let supported = device.default_output_config().ok()?;
+    // What the Windows mixer always runs in; zero bytes are silence in it.
+    if supported.sample_format() != cpal::SampleFormat::F32 {
+        return None;
+    }
+    let stream = device
+        .build_output_stream(
+            &supported.config(),
+            |out: &mut [f32], _| out.fill(0.0),
+            |_| {},
+            None,
+        )
+        .ok()?;
+    stream.play().ok()?;
+    Some(stream)
+}
+
 /// Pump f32le mono 16 kHz from `pipe` into a track until EOF or `stop`.
 fn pump(
     mut pipe: impl Read + Send + 'static,
@@ -777,8 +804,10 @@ fn pump(
                     let whole = total - total % 4;
                     feeder.push(
                         buf[..whole]
-                            .chunks_exact(4)
-                            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+                            .as_chunks::<4>()
+                            .0
+                            .iter()
+                            .map(|b| f32::from_le_bytes(*b)),
                     );
                     buf.copy_within(whole..total, 0);
                     held = total - whole;
@@ -799,6 +828,8 @@ fn pump(
 #[derive(Default)]
 struct SystemRunning {
     stream: Option<cpal::Stream>,
+    #[cfg(windows)]
+    silence: Option<cpal::Stream>,
     child: Option<std::process::Child>,
     #[cfg(unix)]
     fifo: Option<PathBuf>,
@@ -820,11 +851,15 @@ fn start_system(
         SystemInput::Device(device, label) => {
             let (stream, rate) = open_stream(&device, shared, track)?;
             running.stream = Some(stream);
+            #[cfg(windows)]
+            {
+                running.silence = play_silence(&device);
+            }
             running.rate = rate;
             running.label = label;
         }
         SystemInput::Command(cmd) => {
-            let mut child = std::process::Command::new(&cmd[0])
+            let mut child = crate::child::quiet(&mut std::process::Command::new(&cmd[0]))
                 .args(&cmd[1..])
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
@@ -1035,6 +1070,8 @@ impl Capture {
     fn adopt(&mut self, running: SystemRunning, track: usize) {
         self.streams.extend(running.stream.map(|s| (track, s)));
         self.children.extend(running.child.map(|c| (track, c)));
+        #[cfg(windows)]
+        self.streams.extend(running.silence.map(|s| (track, s)));
         #[cfg(unix)]
         if running.fifo.is_some() {
             self.fifo = running.fifo;

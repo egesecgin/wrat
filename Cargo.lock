@@ -2506,6 +2506,7 @@ dependencies = [
  "sha2",
  "ureq",
  "whisper-rs",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]

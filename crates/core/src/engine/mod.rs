@@ -267,7 +267,7 @@ pub fn hf_cached(repo: &str) -> bool {
 
 /// Where in-app downloaded models live.
 pub fn models_dir() -> PathBuf {
-    dirs::data_dir()
+    crate::folders::data_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("wrat")
         .join("models")
@@ -286,15 +286,17 @@ pub fn find_bin(names: &[&str]) -> Option<PathBuf> {
     }
     for dir in dirs_to_check {
         for name in names {
-            let candidate = dir.join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-            #[cfg(windows)]
-            {
-                let exe = dir.join(format!("{name}.exe"));
-                if exe.is_file() {
-                    return Some(exe);
+            // On Windows a file with no extension beside a .cmd is a script
+            // for some other shell and does not start.
+            let endings: &[&str] = if cfg!(windows) {
+                &[".exe", ".cmd"]
+            } else {
+                &[""]
+            };
+            for ending in endings {
+                let candidate = dir.join(format!("{name}{ending}"));
+                if candidate.is_file() {
+                    return Some(candidate);
                 }
             }
         }
@@ -369,9 +371,9 @@ fn read_total_ram_gb() -> Option<u64> {
             .ok()?;
         Some(kb >> 20)
     }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    #[cfg(windows)]
     {
-        None
+        crate::win::ram_gb()
     }
 }
 

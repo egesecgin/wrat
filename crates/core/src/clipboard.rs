@@ -29,9 +29,19 @@ pub fn copy(text: &str) -> Result<(), String> {
         }
     }
 
-    arboard::Clipboard::new()
-        .and_then(|mut cb| cb.set_text(text.to_string()))
-        .map_err(|e| format!("clipboard error: {e}"))
+    let clipboard_error = |e| format!("clipboard error: {e}");
+    let mut cb = arboard::Clipboard::new().map_err(clipboard_error)?;
+    cb.set_text(text.to_string()).map_err(clipboard_error)?;
+    // The text is served by this process for as long as the handle lives:
+    // dropped here, it was gone before anyone could paste it.
+    #[cfg(target_os = "linux")]
+    {
+        static SERVING: std::sync::Mutex<Option<arboard::Clipboard>> = std::sync::Mutex::new(None);
+        if let Ok(mut serving) = SERVING.lock() {
+            *serving = Some(cb);
+        }
+    }
+    Ok(())
 }
 
 /// Put `text` on the clipboard only to paste it, with the clipboard put back
