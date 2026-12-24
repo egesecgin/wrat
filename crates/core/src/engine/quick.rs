@@ -29,7 +29,7 @@ pub(crate) fn choose(cfg: &Config) -> Option<Quick> {
     pick(
         cfg.language.as_deref(),
         super::whistle::available().is_ok(),
-        super::WHISPER_LINKED,
+        super::WHISPER_LINKED && super::whisper_cpp::available().is_ok(),
         |id| super::library::whisper_cpp_path(id).is_file(),
     )
 }

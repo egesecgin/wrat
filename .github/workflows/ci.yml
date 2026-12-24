@@ -27,7 +27,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, ubuntu-22.04, ubuntu-22.04-arm, windows-latest]
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: ubuntu-22.04-arm
+            target: aarch64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    name: check (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -41,8 +50,15 @@ jobs:
         run: choco install ffmpeg --no-progress -y
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
+          components: clippy, rustfmt, llvm-tools
+      # The same as in a release. The next run may be on an older processor
+      # than this one, with what this one built in the cache, so these are part
+      # of the cache's name.
+      - name: Build for more than this machine's processor
+        run: scripts/ci/baseline.sh flags ${{ matrix.target }} >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
+        with:
+          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST GGML"
       # The checks do not depend on each other: one failing still runs the
       # rest, so a run says everything that is wrong.
       - name: fmt
@@ -66,6 +82,16 @@ jobs:
             export HOME="$home"
           fi
           cargo test --workspace --locked --no-fail-fast
+      - name: nothing built for a newer processor
+        if: ${{ !cancelled() }}
+        run: scripts/ci/baseline.sh check ${{ matrix.target }} target
+      # This emulator has no AVX at all, like a processor from 2010.
+      - name: an older processor gets a sentence and no crash
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-22.04' }}
+        run: |
+          sudo apt-get install -y qemu-user
+          cargo build --locked -p wrat
+          scripts/ci/old-processor.sh target/debug/wrat
       - name: builds without whisper.cpp
         if: ${{ !cancelled() }}
         run: cargo check --workspace --locked --no-default-features

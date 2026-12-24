@@ -61,18 +61,24 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+          components: llvm-tools
       # whisper.cpp builds for the processor it is built on unless told not
-      # to, and the runner's has instructions other people's do not. Off, it
-      # asks for AVX2 on x86_64 (2013 and later).
+      # to, and the runner's has instructions other people's do not.
       - name: Build for more than this machine's processor
-        if: runner.os != 'macOS'
-        run: echo "GGML_NATIVE=OFF" >> "$GITHUB_ENV"
+        run: scripts/ci/baseline.sh flags ${{ matrix.target }} >> "$GITHUB_ENV"
       # Without this wrat.exe needs the Visual C++ runtime installed.
       - name: Link the C runtime in (Windows)
         if: runner.os == 'Windows'
         run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} -p wrat
+      - name: Nothing built for a newer processor
+        run: scripts/ci/baseline.sh check ${{ matrix.target }} "target/${{ matrix.target }}"
+      - name: An older processor gets a sentence and no crash
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: |
+          sudo apt-get install -y qemu-user
+          scripts/ci/old-processor.sh "target/${{ matrix.target }}/release/wrat"
       - name: Sign (macOS, when a Developer ID certificate is set up)
         if: runner.os == 'macOS'
         env:

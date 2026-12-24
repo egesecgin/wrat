@@ -19,7 +19,12 @@ pub const LINKED: bool = cfg!(feature = "whisper");
 pub fn available() -> Result<(), Missing> {
     #[cfg(feature = "whisper")]
     {
-        Ok(())
+        match lacking() {
+            None => Ok(()),
+            Some(what) => Err(Missing::new(format!(
+                "whisper.cpp needs a processor with {what}, which this one does not have; the cloud engines work."
+            ))),
+        }
     }
     #[cfg(not(feature = "whisper"))]
     {
@@ -38,7 +43,46 @@ pub fn available() -> Result<(), Missing> {
     }
 }
 
+/// The first thing whisper.cpp was built to use that this processor does not
+/// have. Running it then would end wrat with an illegal instruction. What
+/// releases are built for is in `scripts/ci/baseline.sh`; one built from
+/// source uses all its own machine has.
+#[cfg(feature = "whisper")]
+fn lacking() -> Option<&'static str> {
+    // Each only returns what the compiler was told, and runs anywhere.
+    macro_rules! built_with {
+        ($($built:ident, $here:expr, $name:literal;)*) => {{
+            extern "C" { $(fn $built() -> std::ffi::c_int;)* }
+            // SAFETY: they take nothing and return a constant.
+            $(if unsafe { $built() } != 0 && !$here { return Some($name); })*
+        }};
+    }
+    #[cfg(target_arch = "x86_64")]
+    built_with! {
+        ggml_cpu_has_avx, is_x86_feature_detected!("avx"), "AVX";
+        ggml_cpu_has_avx2, is_x86_feature_detected!("avx2"), "AVX2";
+        ggml_cpu_has_fma, is_x86_feature_detected!("fma"), "FMA";
+        ggml_cpu_has_f16c, is_x86_feature_detected!("f16c"), "F16C";
+        ggml_cpu_has_bmi2, is_x86_feature_detected!("bmi2"), "BMI2";
+        ggml_cpu_has_avx512, is_x86_feature_detected!("avx512f"), "AVX-512";
+        ggml_cpu_has_avx512_vbmi, is_x86_feature_detected!("avx512vbmi"), "AVX-512 VBMI";
+        ggml_cpu_has_avx512_vnni, is_x86_feature_detected!("avx512vnni"), "AVX-512 VNNI";
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        use std::arch::is_aarch64_feature_detected as here;
+        built_with! {
+            ggml_cpu_has_dotprod, here!("dotprod"), "dot product instructions";
+            ggml_cpu_has_fp16_va, here!("fp16"), "half precision instructions";
+            ggml_cpu_has_matmul_int8, here!("i8mm"), "matrix instructions (i8mm)";
+            ggml_cpu_has_sve, here!("sve"), "SVE";
+        }
+    }
+    None
+}
+
 pub fn transcribe(job: &Job) -> Result<String, String> {
+    available().map_err(|m| m.to_string())?;
     let model = super::library::whisper_cpp_path(&job.model);
     if !model.is_file() {
         return Err(format!(
@@ -393,6 +437,19 @@ fn run(model: &std::path::Path, job: &Job) -> Result<String, String> {
 
 #[cfg(all(test, feature = "whisper"))]
 mod tests {
+    /// Also run by CI on a processor made to look older than the build needs
+    /// (`WRAT_TEST_OLD_CPU`), where it has to say so and not crash.
+    #[test]
+    fn an_older_processor_is_told_apart() {
+        let old = std::env::var_os("WRAT_TEST_OLD_CPU").is_some();
+        let answer = super::available().map_err(|m| m.to_string());
+        println!("{answer:?}");
+        assert_eq!(answer.is_err(), old);
+        if let Err(why) = answer {
+            assert!(why.contains("needs a processor with AVX"));
+        }
+    }
+
     /// `WRAT_TEST_MODEL=<ggml file> WRAT_TEST_WAV=<16 kHz wav> cargo test -- --ignored`:
     /// the linked whisper.cpp transcribes a real file.
     #[test]
