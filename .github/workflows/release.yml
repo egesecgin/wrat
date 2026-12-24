@@ -79,6 +79,9 @@ jobs:
         run: cargo build --release --locked --target ${{ matrix.target }} -p wrat
       - name: Nothing built for a newer processor or macOS
         run: scripts/ci/baseline.sh check ${{ matrix.target }} "target/${{ matrix.target }}"
+      - name: It writes down a spoken sentence (macOS)
+        if: runner.os == 'macOS'
+        run: scripts/ci/transcribes.sh "target/${{ matrix.target }}/release/wrat"
       - name: An older processor gets a sentence and no crash
         if: matrix.target == 'x86_64-unknown-linux-gnu'
         run: |
