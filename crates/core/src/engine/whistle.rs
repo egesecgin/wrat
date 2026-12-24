@@ -99,7 +99,35 @@ fn answer(output: &std::process::Output) -> Result<String, String> {
             super::tail(&format!("{stdout}\n{stderr}"))
         ));
     }
-    Ok(super::one_line(&text_of(&stdout)))
+    Ok(unquoted(&super::one_line(&text_of(&stdout))).to_string())
+}
+
+/// Without a quotation mark at the very start or end that has no partner:
+/// Whistle opens some questions with one and never closes it.
+fn unquoted(text: &str) -> &str {
+    let mark = |c: char| matches!(c, '"' | '\u{201c}' | '\u{201d}');
+    let mut text = text;
+    if let Some(rest) = text.strip_prefix(['"', '\u{201c}']) {
+        // The next one closes it, unless that one starts a quotation too.
+        let paired = rest.find(mark).is_some_and(|i| {
+            !rest[..i].ends_with(char::is_whitespace) && !rest[i..].starts_with('\u{201c}')
+        });
+        if !paired {
+            text = rest.trim_start();
+        }
+    }
+    if let Some(rest) = text.strip_suffix(['"', '\u{201d}']) {
+        let paired = rest.rfind(mark).is_some_and(|i| {
+            let before = &rest[..i];
+            (before.is_empty() || before.ends_with(|c: char| c.is_whitespace() || c == '('))
+                && !rest[i..].starts_with('\u{201d}')
+        });
+        // 27" is a size.
+        if !paired && !rest.ends_with(|c: char| c.is_ascii_digit()) {
+            text = rest.trim_end();
+        }
+    }
+    text
 }
 
 /// `transcribe` for live words: two threads instead of four, and `stop` ends
@@ -154,8 +182,45 @@ fn text_of(stdout: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_dir_from, text_of};
+    use super::{resolve_dir_from, text_of, unquoted};
     use crate::engine::library::{WHISTLE_RUNNER, WHISTLE_WEIGHTS};
+
+    #[test]
+    fn a_quotation_mark_without_a_partner_is_dropped() {
+        for (heard, want) in [
+            (
+                "\"Can we move it to Thursday? It is late.",
+                "Can we move it to Thursday? It is late.",
+            ),
+            (
+                "Can we move it to Thursday?\"",
+                "Can we move it to Thursday?",
+            ),
+            ("\u{201c}Can we move it?", "Can we move it?"),
+            (
+                "\"Can we call it \"done\" now?",
+                "Can we call it \"done\" now?",
+            ),
+            (
+                "We can call it \"done\" now.\"",
+                "We can call it \"done\" now.",
+            ),
+        ] {
+            assert_eq!(unquoted(heard), want);
+        }
+        for same in [
+            "\"Yes,\" he said.",
+            "He said \"yes.\"",
+            "\"All of it.\"",
+            "\"One\" and \"two\"",
+            "She said \"wait and left.",
+            "It is 27\"",
+            "\u{201c}Yes.\u{201d}",
+            "",
+        ] {
+            assert_eq!(unquoted(same), same);
+        }
+    }
 
     #[test]
     fn the_transcript_is_found_in_whatever_the_runner_prints() {
