@@ -63,7 +63,8 @@ bad=0
 seen=0
 while IFS= read -r lib; do
   out=$(mktemp)
-  "$objdump" -d "$lib" > "$out"
+  # Without the names of functions: some have "zmm" in them.
+  "$objdump" -d "$lib" | sed 's/<.*//' > "$out"
   lines=$(wc -l < "$out")
   seen=$((seen + lines))
   found=$(grep -Eci "$beyond" "$out" || true)
