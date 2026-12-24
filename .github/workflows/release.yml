@@ -20,6 +20,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The oldest macOS the Mac builds are for.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 defaults:
@@ -65,9 +67,9 @@ jobs:
         with:
           targets: ${{ matrix.target }}
           components: llvm-tools
-      # whisper.cpp builds for the processor it is built on unless told not
-      # to, and the runner's has instructions other people's do not.
-      - name: Build for more than this machine's processor
+      # whisper.cpp builds for the processor and the macOS it is built on
+      # unless told not to, and other people's are older than the runner's.
+      - name: Build for more than this machine
         run: scripts/ci/baseline.sh flags ${{ matrix.target }} >> "$GITHUB_ENV"
       # Without this wrat.exe needs the Visual C++ runtime installed.
       - name: Link the C runtime in (Windows)
@@ -75,7 +77,7 @@ jobs:
         run: echo "RUSTFLAGS=-C target-feature=+crt-static" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release --locked --target ${{ matrix.target }} -p wrat
-      - name: Nothing built for a newer processor
+      - name: Nothing built for a newer processor or macOS
         run: scripts/ci/baseline.sh check ${{ matrix.target }} "target/${{ matrix.target }}"
       - name: An older processor gets a sentence and no crash
         if: matrix.target == 'x86_64-unknown-linux-gnu'
@@ -163,7 +165,7 @@ jobs:
             --asset linux-x86_64=dist/wrat-x86_64-unknown-linux-gnu.tar.gz \
             --asset linux-aarch64=dist/wrat-aarch64-unknown-linux-gnu.tar.gz \
             --asset windows-x86_64=dist/wrat-x86_64-pc-windows-msvc.zip \
-            --minimum-os macos=11.0 > dist/latest.json
+            --minimum-os "macos=$MACOSX_DEPLOYMENT_TARGET" > dist/latest.json
           cat dist/latest.json
       - name: Draft release
         env:

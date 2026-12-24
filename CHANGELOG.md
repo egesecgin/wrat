@@ -44,6 +44,7 @@ into that version's heading.
 - Wayland: a second press of a `wrat --hotkey` binding stops the take.
 - Linux: copied text stays while wrat runs when no clipboard tool is there.
 - macOS: the hotkey no longer stops for 30 seconds after an update.
+- macOS 11 to 14: whisper.cpp no longer calls functions those systems lack.
 - X11: tapping the hotkey again brings the wrat window to the front.
 
 ## 0.4.0 - 2026-12-09

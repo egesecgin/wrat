@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Which processors a build of wrat runs on.
+# Which processors a build of wrat runs on, and which macOS.
 #
 #   baseline.sh flags <target>          the settings for the build, one a line
 #   baseline.sh check <target> <dir>    look through what was built in a target
 #                                       directory for instructions beyond them
+#
+# For a Mac, MACOSX_DEPLOYMENT_TARGET is the oldest macOS, for both.
 #
 # whisper.cpp builds for the processor it is built on unless told not to. A
 # build made on a newer one than yours stops with an illegal instruction.
@@ -42,8 +44,34 @@ case $target in
     ;;
 esac
 
+case $target in
+  *-apple-darwin)
+    oldest=${MACOSX_DEPLOYMENT_TARGET:?the oldest macOS, such as 11.0}
+    ;;
+  *) oldest= ;;
+esac
+
 if [ "$what" = flags ]; then
   printf '%s\n' GGML_NATIVE=OFF $flags
+  [ -n "$oldest" ] || exit 0
+  # ggml asks Accelerate for a cblas_sgemm that came with macOS 13.3. This
+  # leaves it with the one every macOS has.
+  echo "CXXFLAGS_${target//-/_}=-UACCELERATE_NEW_LAPACK"
+  # ggml looks at the macOS version as it runs. The function for that is in
+  # clang's own library, which Rust does not link.
+  runtime=$(clang --print-resource-dir)/lib/darwin/libclang_rt.osx.a
+  [ -f "$runtime" ] || { echo "baseline: no $runtime" >&2; exit 1; }
+  # Recording the system's audio takes functions from macOS 14.2. With fixup
+  # chains, the linker's choice from 12.0 on, an older macOS looks for them at
+  # the start and does not start wrat.
+  link="-Clink-arg=-Wl,-no_fixup_chains,$runtime"
+  # Cargo reads this one and then no RUSTFLAGS, so those go in as well. It is
+  # split at \x1f: the path may have spaces.
+  before=${CARGO_ENCODED_RUSTFLAGS:-}
+  if [ -z "$before" ] && [ -n "${RUSTFLAGS:-}" ]; then
+    before=$(echo $RUSTFLAGS | tr ' ' '\037')
+  fi
+  printf 'CARGO_ENCODED_RUSTFLAGS=%s\n' "${before:+$before$'\x1f'}$link"
   exit
 fi
 
@@ -72,6 +100,23 @@ while IFS= read -r lib; do
   if [ "$found" -gt 0 ]; then
     grep -Ei "$beyond" "$out" | head -5
     bad=1
+  fi
+  if [ -n "$oldest" ]; then
+    # What an object built for a newer macOS finds there it uses without
+    # looking at the version.
+    otool -l "$lib" | awk -v oldest="$oldest" '
+      function number(v, p) { split(v, p, "."); return p[1] * 10000 + p[2] * 100 + p[3] }
+      /^[^ ].*\):$/ { object = $0; sub(/.*\(/, "", object); sub(/\):$/, "", object) }
+      $1 == "cmd" { cmd = $2 }
+      (cmd == "LC_BUILD_VERSION" && $1 == "minos") || (cmd == "LC_VERSION_MIN_MACOSX" && $1 == "version") {
+        read++
+        if (number($2) > number(oldest)) { print "  " object " is for macOS " $2; newer++ }
+      }
+      END {
+        print "  " read + 0 " objects, " newer + 0 " for a macOS after " oldest
+        exit !read || newer
+      }' > "$out" || bad=1
+    cat "$out"
   fi
   rm -f "$out"
 done <<< "$libs"

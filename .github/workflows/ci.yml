@@ -16,6 +16,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # The oldest macOS the Mac builds are for.
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
 
 defaults:
   run:
@@ -58,7 +60,7 @@ jobs:
         run: scripts/ci/baseline.sh flags ${{ matrix.target }} >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
         with:
-          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST GGML"
+          env-vars: "CARGO CC CFLAGS CXX CMAKE RUST GGML MACOSX"
       # The checks do not depend on each other: one failing still runs the
       # rest, so a run says everything that is wrong.
       - name: fmt
