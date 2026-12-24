@@ -423,11 +423,12 @@ pub fn stop() -> bool {
 /// For Wayland, where the compositor starts `wrat --hotkey` on every press and
 /// no daemon stands in between: the second press has to stop the take, not
 /// open another window. False when there is no window to hand it to.
-pub fn hand_over() -> bool {
+/// `source` is what the press is for, as in `Signal::Toggle`.
+pub fn hand_over(source: Option<&str>) -> bool {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() || !instance_alive() {
         return false;
     }
-    push_signal(&Signal::Toggle(None));
+    push_signal(&Signal::Toggle(source.map(str::to_string)));
     true
 }
 

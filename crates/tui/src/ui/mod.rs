@@ -1669,14 +1669,14 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
         ("note hotkey", key(&app.cfg.hotkey_note)),
         ("notes file", {
             let path = &app.cfg.notes.path;
-            let name = path.rsplit('/').next().unwrap_or(path);
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
             name.to_string()
         }),
         ("paste last", key(&app.cfg.hotkey_paste_last)),
         ("meeting hotkey", key(&app.cfg.hotkey_meeting)),
         ("meetings folder", {
-            let dir = app.cfg.meetings.dir.trim_end_matches('/');
-            dir.rsplit('/').next().unwrap_or(dir).to_string()
+            let dir = app.cfg.meetings.dir.trim_end_matches(['/', '\\']);
+            dir.rsplit(['/', '\\']).next().unwrap_or(dir).to_string()
         }),
         ("meeting summary", on(app.cfg.meetings.summary)),
     ];

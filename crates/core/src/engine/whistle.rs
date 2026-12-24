@@ -79,7 +79,8 @@ fn command(wav: &Path, language: Option<&str>) -> Result<Command, String> {
             .to_string()
     })?;
     let mut cmd = Command::new(dir.join(super::library::WHISTLE_RUNNER.2));
-    cmd.arg("--model")
+    crate::child::quiet(&mut cmd)
+        .arg("--model")
         .arg(dir.join(super::library::WHISTLE_WEIGHTS.2))
         .arg("--audio")
         .arg(wav);

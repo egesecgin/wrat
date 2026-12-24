@@ -164,6 +164,10 @@ fn main() {
                     eprintln!("wrat: {e}");
                     exit(1);
                 }
+                // Without a clipboard tool the text is served from here, and
+                // the app has yet to come and get it.
+                #[cfg(target_os = "linux")]
+                std::thread::sleep(std::time::Duration::from_millis(500));
                 return;
             }
             // Undocumented: print what the daemon would run on a hotkey press
@@ -247,7 +251,12 @@ fn main() {
         }
     }
 
-    if hotkey && daemon::hand_over() {
+    let press = match (note, meeting) {
+        (true, _) => Some(hotkeys::NOTE),
+        (_, true) => Some(hotkeys::MEETING),
+        _ => None,
+    };
+    if hotkey && daemon::hand_over(press) {
         return;
     }
 

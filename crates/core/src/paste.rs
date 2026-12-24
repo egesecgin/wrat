@@ -288,33 +288,34 @@ pub fn press_return() -> Result<(), String> {
     // The app is still taking in what was pasted.
     std::thread::sleep(BEFORE_RETURN);
     #[cfg(target_os = "macos")]
-    let status = Command::new("osascript")
+    let sent = Command::new("osascript")
         .args([
             "-e",
             "tell application \"System Events\" to key code 36", // Return
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .status()
+        .is_ok_and(|s| s.success());
     #[cfg(target_os = "linux")]
-    let status = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
-        Command::new("wtype").args(["-k", "Return"]).status()
+    let sent = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        Command::new("wtype")
+            .args(["-k", "Return"])
+            .stderr(Stdio::null())
+            .status()
     } else {
         Command::new("xdotool")
             .args(["key", "--clearmodifiers", "Return"])
+            .stderr(Stdio::null())
             .status()
-    };
+    }
+    .is_ok_and(|s| s.success());
     #[cfg(target_os = "windows")]
-    let status = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-Command",
-            "(New-Object -ComObject WScript.Shell).SendKeys('{ENTER}')",
-        ])
-        .status();
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        _ => Err("pasted, but could not press Return".into()),
+    let sent = crate::win::return_key();
+    if sent {
+        Ok(())
+    } else {
+        Err("pasted, but could not press Return".into())
     }
 }
 

@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Time::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
-    VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_CONTROL, VK_LWIN, VK_MENU, VK_RETURN, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetAncestor, GetForegroundWindow, GetMessageW, IsIconic, IsWindow,
@@ -180,12 +180,7 @@ pub fn bring_forward(id: &str) -> bool {
 /// are let go first, or the app would see a different shortcut.
 pub fn ctrl_key(key: char) -> bool {
     let letter = key.to_ascii_uppercase() as u16;
-    let mut keys: Vec<(u16, bool)> = [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
-        .into_iter()
-        // SAFETY: asks about one key, takes no pointers.
-        .filter(|vk| unsafe { GetAsyncKeyState(*vk as i32) } < 0)
-        .map(|vk| (vk, true))
-        .collect();
+    let mut keys = held(&[VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]);
     keys.extend([
         (VK_CONTROL, false),
         (letter, false),
@@ -193,6 +188,23 @@ pub fn ctrl_key(key: char) -> bool {
         (VK_CONTROL, true),
     ]);
     press(&keys)
+}
+
+/// Press Return in the window in front, with every modifier let go first:
+/// ctrl+Return sends in one app and does nothing in another.
+pub fn return_key() -> bool {
+    let mut keys = held(&[VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN]);
+    keys.extend([(VK_RETURN, false), (VK_RETURN, true)]);
+    press(&keys)
+}
+
+/// The let-go of each of these keys that is down right now.
+fn held(keys: &[u16]) -> Vec<(u16, bool)> {
+    keys.iter()
+        // SAFETY: asks about one key, takes no pointers.
+        .filter(|vk| unsafe { GetAsyncKeyState(**vk as i32) } < 0)
+        .map(|vk| (*vk, true))
+        .collect()
 }
 
 /// Send key events, each a virtual key and whether it goes up.

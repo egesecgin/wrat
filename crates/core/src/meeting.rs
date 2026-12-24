@@ -106,7 +106,7 @@ impl Audio {
 
 /// Where the audio of meetings waits. Not the folder they end up in.
 fn audio_dir() -> Option<PathBuf> {
-    Some(dirs::data_dir()?.join("wrat").join("meetings"))
+    Some(crate::folders::data_dir()?.join("wrat").join("meetings"))
 }
 
 impl Meeting {
