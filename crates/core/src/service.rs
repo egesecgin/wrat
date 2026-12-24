@@ -105,29 +105,7 @@ pub fn install() -> Result<String, String> {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         std::fs::write(&plist_path, plist).map_err(|e| e.to_string())?;
-        // bootout first so re-install picks up a moved binary
-        let _ = launchctl(&["bootout", &format!("gui/{}/{MAC_LABEL}", uid())]);
-        // bootout returns before launchd has finished letting go of the old
-        // agent, and a bootstrap that arrives in that window fails with
-        // "Bootstrap failed: 5: Input/output error", leaving no daemon at all.
-        // So give it a moment, and a few tries.
-        let mut started = Err(String::new());
-        for attempt in 0..8 {
-            std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 {
-                150
-            } else {
-                400
-            }));
-            started = launchctl(&[
-                "bootstrap",
-                &format!("gui/{}", uid()),
-                &plist_path.display().to_string(),
-            ]);
-            if started.is_ok() {
-                break;
-            }
-        }
-        started?;
+        start_agent(&plist_path)?;
         Ok(format!(
             "daemon installed & started, runs at every login ({})",
             plist_path.display()
@@ -206,23 +184,28 @@ pub fn uninstall() -> Result<String, String> {
     }
 }
 
-/// Restart so a changed hotkey takes effect. Best-effort.
+/// Restart, for a changed hotkey or a new binary. Best-effort.
 pub fn restart() -> Result<String, String> {
     #[cfg(target_os = "macos")]
     {
-        launchctl(&["kickstart", "-k", &format!("gui/{}/{MAC_LABEL}", uid())])?;
-        Ok("daemon restarted with the new hotkey".into())
+        let plist_path = agent_plist_path()?;
+        if plist_path.exists() {
+            start_agent(&plist_path)?;
+        } else {
+            launchctl(&["kickstart", "-k", &format!("gui/{}/{MAC_LABEL}", uid())])?;
+        }
+        Ok("daemon restarted".into())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         run("systemctl", &["--user", "restart", "wrat-daemon.service"])?;
-        Ok("daemon restarted with the new hotkey".into())
+        Ok("daemon restarted".into())
     }
     #[cfg(windows)]
     {
         crate::daemon::stop();
         start_daemon(&exe()?)?;
-        Ok("daemon restarted with the new hotkey".into())
+        Ok("daemon restarted".into())
     }
 }
 
@@ -272,6 +255,35 @@ fn systemd_unit_path() -> Result<PathBuf, String> {
     dirs::config_dir()
         .map(|c| c.join("systemd/user/wrat-daemon.service"))
         .ok_or("no config directory".into())
+}
+
+/// Start the agent, stopping the one that runs. Not with `kickstart -k`: after
+/// an update launchd may hold the new binary against the old one's signature
+/// and refuse to run it. Loaded anew, it reads the signature again.
+#[cfg(target_os = "macos")]
+fn start_agent(plist_path: &std::path::Path) -> Result<(), String> {
+    let _ = launchctl(&["bootout", &format!("gui/{}/{MAC_LABEL}", uid())]);
+    // bootout returns before launchd has finished letting go of the old
+    // agent, and a bootstrap that arrives in that window fails with
+    // "Bootstrap failed: 5: Input/output error", leaving no daemon at all.
+    // So give it a moment, and a few tries.
+    let mut started = Err(String::new());
+    for attempt in 0..8 {
+        std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 {
+            150
+        } else {
+            400
+        }));
+        started = launchctl(&[
+            "bootstrap",
+            &format!("gui/{}", uid()),
+            &plist_path.display().to_string(),
+        ]);
+        if started.is_ok() {
+            break;
+        }
+    }
+    started
 }
 
 #[cfg(target_os = "macos")]
