@@ -158,7 +158,7 @@ pub const TAKE_KEYS: [(TakeKey, &str, &str); 7] = [
     (TakeKey::Cancel, "cancel", "Discard the take"),
     (TakeKey::View, "view", "Next view"),
     (TakeKey::Colors, "colors", "Next colors"),
-    (TakeKey::Open, "open", "Open wrat"),
+    (TakeKey::Open, "open", "Open Wrat"),
     (TakeKey::History, "history", "Search history"),
 ];
 
