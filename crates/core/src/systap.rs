@@ -160,7 +160,7 @@ impl Drop for SystemTap {
 /// Bump when the helper's behaviour changes. The helper is only recopied when
 /// this does, because a new binary is a new code identity to macOS (ad-hoc
 /// signed), and that means asking for the permission all over again.
-const HELPER_VERSION: &str = "1";
+const HELPER_VERSION: &str = "2";
 /// The helper's bundle id. The system-audio permission is granted to it, not
 /// to the app that started it, so a permissions reset has to name it too.
 pub const HELPER_ID: &str = "dev.wrat.audio";
@@ -295,12 +295,11 @@ pub fn open_reader(fifo: &Path) -> Result<std::fs::File, String> {
 /// The helper process: tap, stream, write until nobody is reading.
 pub fn run_helper(fifo: &str, parent: i32) -> Result<(), String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-    use std::io::Write;
 
     // Blocks until the app has its end open, then again inside SystemTap::new
     // for as long as the permission dialog is up. Both are fine: the app shows
     // "waiting" until the first samples arrive.
-    let mut out = std::fs::OpenOptions::new()
+    let out = std::fs::OpenOptions::new()
         .write(true)
         .open(fifo)
         .map_err(|e| format!("pipe: {e}"))?;
@@ -315,7 +314,8 @@ pub fn run_helper(fifo: &str, parent: i32) -> Result<(), String> {
     let supported = device.default_input_config().map_err(|e| e.to_string())?;
     let config = supported.config();
     let channels = (config.channels as usize).max(1);
-    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<Vec<u8>, String>>();
+    let failed = tx.clone();
     let mut resampler = crate::audio::Resampler::new(config.sample_rate);
     let stream = device
         .build_input_stream(
@@ -326,28 +326,67 @@ pub fn run_helper(fifo: &str, parent: i32) -> Result<(), String> {
                     let mono = frame.iter().sum::<f32>() / frame.len() as f32;
                     resampler.push(mono, |s| bytes.extend_from_slice(&s.to_le_bytes()));
                 }
-                let _ = tx.send(bytes);
+                let _ = tx.send(Ok(bytes));
             },
-            |e| eprintln!("wrat-audio: stream error: {e}"),
+            move |e| match e {
+                // A gap, and the stream goes on.
+                cpal::StreamError::BufferUnderrun => {}
+                e => {
+                    let _ = failed.send(Err(e.to_string()));
+                }
+            },
             None,
         )
         .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    loop {
-        match rx.recv_timeout(std::time::Duration::from_secs(1)) {
-            Ok(bytes) => {
+    let done = relay(&rx, out, || crate::daemon::pid_alive(parent));
+    drop(stream);
+    drop(tap);
+    done
+}
+
+/// Pass samples on until the reader or its process is gone, or the stream
+/// broke. Ending is how the app hears of that: the pipe closes with `out`.
+fn relay(
+    samples: &std::sync::mpsc::Receiver<Result<Vec<u8>, String>>,
+    mut out: impl std::io::Write,
+    wanted: impl Fn() -> bool,
+) -> Result<(), String> {
+    use std::sync::mpsc::RecvTimeoutError;
+    while wanted() {
+        match samples.recv_timeout(std::time::Duration::from_secs(1)) {
+            Ok(Ok(bytes)) => {
                 if out.write_all(&bytes).is_err() {
                     break; // the app closed its end: done
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-        }
-        if !crate::daemon::pid_alive(parent) {
-            break;
+            Ok(Err(e)) => return Err(format!("stream error: {e}")),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    drop(stream);
-    drop(tap);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::relay;
+    use std::io::Read;
+
+    #[test]
+    fn a_broken_stream_closes_the_pipe() {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Ok(b"abcd".to_vec())).unwrap();
+        tx.send(Err("the device is gone".into())).unwrap();
+        let helper = std::thread::spawn(move || relay(&rx, writer, || true));
+        let mut got = Vec::new();
+        reader.read_to_end(&mut got).unwrap(); // returns: the pipe is closed
+        assert_eq!(got, b"abcd");
+        assert!(helper.join().unwrap().unwrap_err().contains("gone"));
+        drop(tx);
+        // Nobody wants it any more.
+        let (_tx, rx) = std::sync::mpsc::channel();
+        assert!(relay(&rx, std::io::sink(), || false).is_ok());
+    }
 }

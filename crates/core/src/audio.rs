@@ -72,7 +72,8 @@ pub struct Shared {
     /// Set by a stream's error path (device unplugged, helper died). The
     /// callbacks simply stop when that happens, so without this the clock just
     /// freezes and nobody says why.
-    error: Mutex<Option<String>>,
+    /// One for each track, and one for what is about neither (the disk).
+    errors: Mutex<[Option<String>; 3]>,
     /// Which tracks that happened to.
     failed: [AtomicBool; 2],
     /// A meeting's two files, instead of `writer`.
@@ -113,6 +114,15 @@ impl Shared {
         tap
     }
 
+    /// An input could not be started again.
+    pub(crate) fn stopped(&self, track: usize) {
+        let what = match track {
+            0 => "the microphone stopped",
+            _ => "system audio stopped",
+        };
+        fail(self, Some(track), what);
+    }
+
     fn tap(&self, track: usize) -> Option<Tap> {
         self.taps[track].lock().ok()?.clone()
     }
@@ -124,7 +134,7 @@ impl Shared {
             frames: AtomicU64::new(0),
             mix: Mutex::new(VecDeque::new()),
             mixing: AtomicBool::new(false),
-            error: Mutex::new(None),
+            errors: Default::default(),
             failed: [AtomicBool::new(false), AtomicBool::new(false)],
             apart,
             system_track,
@@ -726,8 +736,8 @@ fn fail(shared: &Shared, track: Option<usize>, what: &str) {
     if let Some(track) = track {
         shared.failed[track].store(true, Ordering::Relaxed);
     }
-    if let Ok(mut slot) = shared.error.lock() {
-        slot.get_or_insert_with(|| what.to_string());
+    if let Ok(mut errors) = shared.errors.lock() {
+        errors[track.unwrap_or(2)].get_or_insert_with(|| what.to_string());
     }
 }
 
@@ -1151,27 +1161,43 @@ impl Capture {
                 Some(cmd) => SystemInput::Command(cmd),
                 None => resolve_system(desktop_name)?,
             };
-            let running = start_system(input, self.shared.clone(), track, self.stop.clone())?;
-            self.adopt(running, track);
+            return self.restart(track, input);
         }
-        self.shared.failed[track].store(false, Ordering::Relaxed);
-        if let Ok(mut error) = self.shared.error.lock() {
-            *error = None;
-        }
+        self.works_again(track);
         Ok(())
     }
 
-    /// The first of a meeting's tracks that needs `revive`: its input said it
+    fn restart(&mut self, track: usize, input: SystemInput) -> Result<(), String> {
+        let running = start_system(input, self.shared.clone(), track, self.stop.clone())?;
+        self.adopt(running, track);
+        self.works_again(track);
+        Ok(())
+    }
+
+    fn works_again(&self, track: usize) {
+        self.shared.failed[track].store(false, Ordering::Relaxed);
+        if let Ok(mut errors) = self.shared.errors.lock() {
+            errors[track] = None;
+        }
+    }
+
+    /// The tracks of a meeting that need `revive`: their input said it
     /// stopped, or the microphone has been quiet about it for five seconds.
     /// Even a silent room is samples.
-    pub(crate) fn stopped_track(&self) -> Option<usize> {
-        let failed = |t: &usize| self.shared.failed[*t].load(Ordering::Relaxed);
-        (0..2).find(failed).or_else(|| {
-            let apart = self.shared.apart.as_ref()?;
-            let due = apart.due()?;
-            let written = apart.files[0].lock().ok()?.1;
-            (due > written + RECORD_RATE as u64 * 5).then_some(0)
-        })
+    pub(crate) fn stopped_tracks(&self) -> Vec<usize> {
+        let failed = |t: usize| self.shared.failed[t].load(Ordering::Relaxed);
+        let mute = |t: usize| t == 0 && self.behind(t) > std::time::Duration::from_secs(5);
+        (0..2).filter(|t| failed(*t) || mute(*t)).collect()
+    }
+
+    /// How long nothing at all has come in on a meeting's track, silence
+    /// included. Zero while it is paused.
+    pub(crate) fn behind(&self, track: usize) -> std::time::Duration {
+        let samples = self.shared.apart.as_ref().and_then(|apart| {
+            let written = apart.files[track].lock().ok()?.1;
+            Some(apart.due()?.saturating_sub(written))
+        });
+        std::time::Duration::from_secs(samples.unwrap_or(0) / RECORD_RATE as u64)
     }
 
     /// Close a meeting's two files.
@@ -1231,7 +1257,14 @@ impl Capture {
 
     /// Why a stream stopped, if one did.
     pub fn error(&self) -> Option<String> {
-        self.shared.error.lock().ok().and_then(|e| e.clone())
+        self.shared
+            .errors
+            .lock()
+            .ok()?
+            .iter()
+            .flatten()
+            .next()
+            .cloned()
     }
 
     /// Stop everything, close the file, and hand back the finished recording
@@ -1468,13 +1501,18 @@ mod tests {
         assert!(peak > 500, "the file is silent (peak {peak})");
         let _ = std::fs::remove_file(&out);
 
-        // Mic + system: two tracks, two levels, one file. Skipped on machines
-        // with no input device.
+        // Mic + system: two tracks, two levels, one file. The microphone is a
+        // stand-in: tests open no device.
+        std::env::set_var(
+            "WRAT_MIC_CMD",
+            "ffmpeg -loglevel quiet -re -f lavfi -i anullsrc=r=16000:cl=mono -f f32le -",
+        );
         std::env::set_var(
             "WRAT_SYSTEM_CMD",
             "ffmpeg -loglevel quiet -re -f lavfi -i sine=frequency=880:sample_rate=16000 -ac 1 -ar 16000 -f f32le -",
         );
-        if let Ok(cap) = Capture::start_with(None, &path, Source::Both, None) {
+        {
+            let cap = Capture::start_with(None, &path, Source::Both, None).unwrap();
             assert_eq!(cap.labels, vec!["mic", "system"]);
             std::thread::sleep(std::time::Duration::from_millis(1200));
             assert_eq!(cap.system_state(), SystemState::Live);
@@ -1496,6 +1534,56 @@ mod tests {
             let _ = std::fs::remove_file(out);
         }
         std::env::remove_var("WRAT_SYSTEM_CMD");
+        std::env::remove_var("WRAT_MIC_CMD");
+    }
+
+    /// A microphone that is gone for good does not keep the system audio from
+    /// coming back, and what is wrong with it is still said.
+    #[cfg(unix)]
+    #[test]
+    fn system_audio_comes_back_without_a_microphone() {
+        let dir = std::env::temp_dir().join(format!("wrat-no-mic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mic, others) = (dir.join("you.wav"), dir.join("others.wav"));
+        let clock = Apart::new([&mic, &others]).unwrap();
+        let mut capture = Capture {
+            streams: Vec::new(),
+            children: Vec::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+            fifo: None,
+            warning: None,
+            shared: Arc::new(Shared::new(None, Some(1), Some(clock))),
+            rates: [RECORD_RATE; 2],
+            labels: Vec::new(),
+            device_name: String::new(),
+            path: mic.clone(),
+            finished: true,
+        };
+        fail(&capture.shared, Some(0), "the microphone stopped");
+        fail(&capture.shared, Some(1), "system audio stopped");
+        assert_eq!(capture.stopped_tracks(), [0, 1]);
+        // One of them is started again.
+        let tone = ["sh", "-c", "yes 0123456 | head -c 320000; sleep 5"];
+        let input = SystemInput::Command(tone.map(String::from).to_vec());
+        capture.restart(1, input).unwrap();
+        assert_eq!(capture.stopped_tracks(), [0]);
+        assert_eq!(capture.error().as_deref(), Some("the microphone stopped"));
+        let written = || {
+            capture.shared.apart.as_ref().unwrap().files[1]
+                .lock()
+                .unwrap()
+                .1
+        };
+        assert!(
+            (0..400).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+                written() >= 80_000
+            }),
+            "only {} samples",
+            written()
+        );
+        capture.close_apart().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

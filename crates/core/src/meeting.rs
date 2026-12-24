@@ -266,23 +266,20 @@ fn record(cfg: &Config, dir: &Path) -> Result<Recorder, String> {
         let _ = ready.send(Ok(capture.shared.clone()));
         let mut lasting = capture.warning.take();
         loop {
-            let mut now = lasting.clone();
-            if let Some(track) = capture.stopped_track() {
-                now = capture.error().or(now);
-                if capture
-                    .revive(track, device.as_deref(), desktop.as_deref())
-                    .is_ok()
-                    && track == 0
-                {
+            // What went wrong is said once even when it is put right at once.
+            let now = capture.error();
+            for track in capture.stopped_tracks() {
+                match capture.revive(track, device.as_deref(), desktop.as_deref()) {
                     // "X is not connected, recording from Y".
-                    lasting = capture.warning.take().or(lasting);
+                    Ok(()) if track == 0 => lasting = capture.warning.take().or(lasting),
+                    Ok(()) => {}
+                    Err(_) => capture.shared.stopped(track),
                 }
-            } else {
-                now = capture.error().or(now);
             }
-            if capture.system_state() == SystemState::Waiting && now.is_none() {
-                now = waiting_for_system(&capture);
-            }
+            let now = now
+                .or_else(|| capture.error())
+                .or_else(|| no_system(&capture))
+                .or_else(|| lasting.clone());
             if let Ok(mut told) = told.lock() {
                 *told = now;
             }
@@ -300,16 +297,41 @@ fn record(cfg: &Config, dir: &Path) -> Result<Recorder, String> {
     }
 }
 
-/// Ten seconds without a sample from the system: most often a permission
-/// that was not given.
-fn waiting_for_system(capture: &Capture) -> Option<String> {
-    (capture.shared.recorded() > Duration::from_secs(10)).then(|| {
-        if cfg!(target_os = "macos") {
-            "no system audio: allow it under Privacy & Security > System Audio Recording".into()
+/// System audio that does not come in, or comes in as nothing but zeroes:
+/// most often a permission that was not given.
+fn no_system(capture: &Capture) -> Option<String> {
+    silence(
+        capture.system_state(),
+        capture.shared.recorded(),
+        capture.behind(1),
+    )
+    .map(String::from)
+}
+
+/// `behind` is how long there have been no samples at all, after some.
+fn silence(state: SystemState, recorded: Duration, behind: Duration) -> Option<&'static str> {
+    let permission = |hint, plain| {
+        Some(if cfg!(target_os = "macos") {
+            hint
         } else {
-            "no system audio".into()
+            plain
+        })
+    };
+    match state {
+        SystemState::Waiting if recorded > Duration::from_secs(10) => permission(
+            "no system audio: allow it under Privacy & Security > System Audio Recording",
+            "no system audio",
+        ),
+        // Nobody may have spoken yet, so not as soon.
+        SystemState::Silent if recorded > Duration::from_secs(30) => permission(
+            "no sound from the system yet: it needs System Audio Recording under Privacy & Security",
+            "no sound from the system yet",
+        ),
+        SystemState::Live | SystemState::Silent if behind > Duration::from_secs(10) => {
+            Some("no system audio is coming in")
         }
-    })
+        _ => None,
+    }
 }
 
 /// Meetings whose audio is here but that were never written up: wrat or the
@@ -864,6 +886,24 @@ mod tests {
         drop(one);
         assert_eq!(unfinished_in(&root).len(), 1);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn system_audio_that_stalls_is_a_problem() {
+        let secs = Duration::from_secs;
+        let said = |state, recorded, behind| silence(state, secs(recorded), secs(behind));
+        assert_eq!(said(SystemState::Waiting, 5, 5), None);
+        assert!(said(SystemState::Waiting, 11, 11).is_some());
+        // Zeroes since the start, and then nothing at all.
+        assert_eq!(said(SystemState::Silent, 20, 0), None);
+        assert!(said(SystemState::Silent, 31, 0).is_some());
+        // It was heard before.
+        assert_eq!(said(SystemState::Live, 600, 0), None);
+        assert_eq!(
+            said(SystemState::Live, 600, 11),
+            Some("no system audio is coming in")
+        );
+        assert_eq!(said(SystemState::None, 600, 600), None);
     }
 
     #[test]
