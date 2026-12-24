@@ -4,13 +4,18 @@
 //! finished transcript comes from the take's own engine and never from here.
 //!
 //! A phrase that has ended (a short silence, or ten seconds without one) is
-//! transcribed once more and kept as settled; the phrase being said is done
-//! again every 0.7 s as tentative. There is one thread and no queue, so a slow
-//! machine gets fewer passes instead of a backlog.
+//! kept as settled; the phrase being said is done again about once a second as
+//! tentative. This runs for as long as someone talks, on a battery too, so:
+//! a pass leaves out the words that are certain already, where the engine
+//! tells when each was said; the next one waits longer the more the last one
+//! cost; and the pass at a breath, which is over the whole phrase, is the last
+//! one if the phrase ends there.
+//! There is one thread and no queue, so a slow machine gets fewer passes
+//! instead of a backlog.
 
 use crate::audio::{Capture, Tap, RECORD_RATE};
 use crate::config::Config;
-use crate::engine::quick::{self, Ear, Quick};
+use crate::engine::quick::{self, Ear, Quick, Word};
 use crate::meeting::without_echo;
 use crate::pauses::{self, Vad, FRAME};
 use crate::segments::{Segment, Speaker};
@@ -119,11 +124,13 @@ impl Live {
         let _ = std::thread::Builder::new()
             .name("wrat-live".into())
             .spawn(move || {
+                step_back();
+                let share = quick.share();
                 let mut ear = Ear::new(quick, language);
                 listen(
                     &worker.stop,
                     &[tap],
-                    EVERY,
+                    (EVERY, share),
                     |samples| ear.hear(samples, &worker.stop),
                     |heard| worker.add(&heard),
                 );
@@ -145,7 +152,7 @@ impl Live {
             .unwrap_or_default()
     }
 
-    /// Stop. Returns at once; the thread is gone a few milliseconds later,
+    /// Stop. Returns at once; the thread is gone a moment later,
     /// and the words stay as they are.
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::Relaxed);
@@ -251,7 +258,9 @@ impl LiveLines {
         if !cfg.live_words {
             return None;
         }
-        let mut ear = Ear::new(quick::choose(cfg)?, cfg.language.clone());
+        let quick = quick::choose(cfg)?;
+        let share = quick.share();
+        let mut ear = Ear::new(quick, cfg.language.clone());
         let taps = [capture.listen(0), capture.listen(1)];
         let (said, revision, stop) =
             <(Arc<Mutex<Said>>, Arc<AtomicU64>, Arc<AtomicBool>)>::default();
@@ -259,10 +268,11 @@ impl LiveLines {
         let worker = std::thread::Builder::new()
             .name("wrat-live".into())
             .spawn(move || {
+                step_back();
                 listen(
                     &ended,
                     &taps,
-                    EVERY_MEETING,
+                    (EVERY_MEETING, share),
                     |samples| ear.hear(samples, &ended),
                     |heard| {
                         if ended.load(Ordering::Relaxed) {
@@ -311,6 +321,40 @@ const EVERY_MEETING: Duration = Duration::from_millis(1200);
 /// Speech in a phrase before it is worth a pass.
 const LEAST_VOICED: usize = pauses::frames(500);
 
+/// Silence after which the words so far are worth a pass at once: the phrase
+/// may be over, and then this pass was its last.
+const BREATH: usize = pauses::frames(400);
+
+/// Let the app itself, and whatever else is in use, go first. On a Mac this
+/// also means the cores that need less power.
+fn step_back() {
+    #[cfg(target_os = "macos")]
+    // SAFETY: it changes the calling thread and nothing else.
+    unsafe {
+        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
+    }
+}
+
+/// Processor time of the programs this one ran and waited for, where a pass
+/// is one of those.
+fn spent() -> Option<Duration> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+        // SAFETY: getrusage fills the struct it is given.
+        let usage = unsafe {
+            libc::getrusage(libc::RUSAGE_CHILDREN, usage.as_mut_ptr());
+            usage.assume_init()
+        };
+        let time = |t: libc::timeval| {
+            Duration::from_secs(t.tv_sec as u64) + Duration::from_micros(t.tv_usec as u64)
+        };
+        Some(time(usage.ru_utime) + time(usage.ru_stime))
+    }
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
 /// What one pass made of a phrase.
 struct Heard<'a> {
     /// Which of the taps.
@@ -331,16 +375,40 @@ struct Ongoing<'a> {
     words: Words,
     /// Frames of speech there were at the last pass.
     heard_at: usize,
+    /// The last pass was at a breath.
+    breath: bool,
+}
+
+impl Ongoing<'_> {
+    /// The words of a phrase that has ended, and those said after the place
+    /// it was cut at.
+    fn settle(
+        &mut self,
+        phrase: &Phrase,
+        hear: &mut impl FnMut(&[f32]) -> Result<Vec<Word>, String>,
+    ) -> Result<String, String> {
+        let mut words = std::mem::take(&mut self.words);
+        let heard_at = std::mem::take(&mut self.heard_at);
+        if phrase.cut {
+            self.words = words.split_off(phrase.samples.len() as f64 / RECORD_RATE as f64);
+        } else if self.breath && heard_at == phrase.voiced && !words.is_empty() {
+            return Ok(words.text());
+        }
+        let mut whole = Words::default();
+        whole.next(hear(&lifted(&phrase.samples))?, 0.0);
+        Ok(whole.text())
+    }
 }
 
 /// Turn what comes in on `taps` into words until `stop`. With two of them the
 /// passes take turns, so two people talking cost no more than one. A pass
-/// runs every `every` at most.
+/// runs every `pace.0` at most, and passes take no more than `pace.1` of the
+/// time.
 fn listen(
     stop: &AtomicBool,
     taps: &[Tap],
-    every: Duration,
-    mut hear: impl FnMut(&[f32]) -> Result<String, String>,
+    pace: (Duration, f32),
+    mut hear: impl FnMut(&[f32]) -> Result<Vec<Word>, String>,
     mut say: impl FnMut(Heard),
 ) {
     let mut inputs: Vec<Ongoing> = taps
@@ -350,6 +418,7 @@ fn listen(
             phrases: Phrases::new(),
             words: Words::default(),
             heard_at: 0,
+            breath: false,
         })
         .collect();
     // System audio first: the microphone may only be hearing it again.
@@ -369,11 +438,12 @@ fn listen(
                 if stop.load(Ordering::Relaxed) {
                     return;
                 }
-                let heard = hear(&lifted(&phrase.samples));
+                // After an error the words of the last pass are what there is.
+                let shown = input.words.text();
+                let heard = input.settle(&phrase, &mut hear);
                 failures = if heard.is_ok() { 0 } else { failures + 1 };
                 worked |= heard.is_ok();
-                // After an error the words of the last pass are what there is.
-                let text = heard.unwrap_or_else(|_| input.words.shown.clone());
+                let text = heard.unwrap_or(shown);
                 say(Heard {
                     track,
                     start: phrase.start,
@@ -381,33 +451,49 @@ fn listen(
                     text: if phrase.cut { unfinished(&text) } else { &text },
                     settled: true,
                 });
-                input.words = Words::default();
-                input.heard_at = 0;
-            }
-        }
-        // Only when there is more speech than last time: a pause does not
-        // change what was said before it.
-        let ready = |i: &Ongoing| {
-            let voiced = i.phrases.voiced;
-            voiced >= LEAST_VOICED && voiced > i.heard_at
-        };
-        let due = (0..inputs.len())
-            .map(|i| (turn + i) % inputs.len())
-            .find(|i| ready(&inputs[*i]))
-            .filter(|_| Instant::now() >= next);
-        if let Some(track) = due {
-            turn = track + 1;
-            let input = &mut inputs[track];
-            input.heard_at = input.phrases.voiced;
-            let started = Instant::now();
-            match hear(&lifted(&input.phrases.phrase)) {
-                Ok(text) => {
+                if !input.words.is_empty() {
                     let (start, end) = input.phrases.span();
                     say(Heard {
                         track,
                         start,
                         end,
-                        text: &input.words.next(unfinished(&text)),
+                        text: unfinished(&input.words.text()),
+                        settled: false,
+                    });
+                }
+            }
+        }
+        // Only when there is more speech than last time: a pause does not
+        // change what was said before it.
+        let in_time = Instant::now() >= next;
+        let ready = |i: &Ongoing| {
+            let voiced = i.phrases.voiced;
+            let new = voiced >= LEAST_VOICED && voiced > i.heard_at;
+            new && (in_time || i.phrases.quiet >= BREATH)
+        };
+        let due = (0..inputs.len())
+            .map(|i| (turn + i) % inputs.len())
+            .find(|i| ready(&inputs[*i]));
+        if let Some(track) = due {
+            turn = track + 1;
+            let input = &mut inputs[track];
+            input.heard_at = input.phrases.voiced;
+            input.breath = input.phrases.quiet >= BREATH;
+            if input.breath {
+                input.words.start_over();
+            }
+            let (started, before) = (Instant::now(), spent());
+            let window = &input.phrases.phrase[input.words.window()..];
+            let secs = window.len() as f64 / RECORD_RATE as f64;
+            match hear(&lifted(window)) {
+                Ok(words) => {
+                    input.words.next(words, secs);
+                    let (start, end) = input.phrases.span();
+                    say(Heard {
+                        track,
+                        start,
+                        end,
+                        text: unfinished(&input.words.text()),
                         settled: false,
                     });
                     failures = 0;
@@ -415,9 +501,17 @@ fn listen(
                 }
                 Err(_) => failures += 1,
             }
-            // At most half the time is spent on this: a machine that
-            // takes a second for a pass gets one every two.
-            next = started + every.max(started.elapsed() * 2);
+            // By the processor and not the clock: on a busy machine a pass
+            // takes long without costing more, and waiting even longer after
+            // it would leave the words behind. Never more than half the time.
+            let took = started.elapsed();
+            // The pass at a breath is not counted: the phrase needs one that
+            // is over all of it anyway.
+            let cost = match input.breath {
+                true => Duration::ZERO,
+                false => before.zip(spent()).map_or(took, |(a, b)| b - a),
+            };
+            next = started + pace.0.max(took * 2).max(cost.div_f32(pace.1));
         }
         if failures >= 3 {
             // A model that never ran will not run in a second either. One
@@ -431,7 +525,7 @@ fn listen(
             }
             failures = 0;
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(30));
     }
 }
 
@@ -464,6 +558,8 @@ struct Phrase {
     end: f64,
     /// It was still going when it reached the longest a phrase gets.
     cut: bool,
+    /// Frames of speech in it.
+    voiced: usize,
 }
 
 /// Silence that ends a phrase.
@@ -570,6 +666,7 @@ impl Phrases {
                 start,
                 end: until,
                 cut,
+                voiced,
             });
         }
     }
@@ -578,61 +675,121 @@ impl Phrases {
 // ── keeping words where they are ────────────────────────────────────────────
 
 /// The words of the phrase in progress. Two passes in a row agreeing on a
-/// word makes it stay, so the line grows at its end instead of being
-/// rewritten from the start by every pass.
+/// word makes it stay, and so does being well past it, so the line grows at
+/// its end instead of being rewritten from the start by every pass. Times are
+/// in seconds into the phrase.
 #[derive(Default)]
 struct Words {
     /// Words that stay.
-    kept: Vec<String>,
-    /// The pass before this one.
-    last: Vec<String>,
-    shown: String,
+    kept: Vec<Word>,
+    /// How many of those are before the window: what the next pass is given.
+    before: usize,
+    /// Where the window starts.
+    from: f64,
+    /// The rest of what the last pass heard.
+    last: Vec<Word>,
+    /// How far into the phrase the last pass went.
+    upto: f64,
 }
 
+/// A word this many seconds from the end of a pass will not come out
+/// differently when more is heard after it.
+const SURE: f64 = 0.7;
+
 impl Words {
-    /// The text to show after a pass that heard `text`.
-    fn next(&mut self, text: &str) -> String {
-        let now: Vec<String> = text.split_whitespace().map(str::to_string).collect();
-        // A pass that heard nothing in a phrase that had words is a bad one.
-        if now.is_empty() {
-            return self.shown.clone();
-        }
-        let from = self.resume(&now);
-        self.shown = self
-            .kept
-            .iter()
-            .chain(&now[from..])
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
-        let agreed = now
-            .iter()
-            .zip(&self.last)
-            .take_while(|(a, b)| same(a, b))
-            .count();
-        // The last word of a pass is often half a word: it never stays.
-        let upto = agreed.min(now.len() - 1);
-        if upto > from {
-            self.kept.extend_from_slice(&now[from..upto]);
-        }
-        self.last = now;
-        self.shown.clone()
+    fn is_empty(&self) -> bool {
+        self.kept.is_empty() && self.last.is_empty()
     }
 
-    /// Where in `now` the words after the kept ones start: past the last kept
-    /// word, looked for a little either side of where it was, since a pass can
-    /// hear one word more or less before it.
-    fn resume(&self, now: &[String]) -> usize {
-        let n = self.kept.len();
+    fn text(&self) -> String {
+        let words = self.kept.iter().chain(&self.last);
+        words.map(|w| &*w.text).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The sample of the phrase the next pass starts from: a word that stays,
+    /// to find the place by.
+    fn window(&self) -> usize {
+        (self.from * RECORD_RATE as f64) as usize
+    }
+
+    /// Take in a pass over the `secs` from the start of the window.
+    fn next(&mut self, now: Vec<Word>, secs: f64) {
+        self.upto = self.from + secs;
+        // A pass that heard nothing in a phrase that had words is a bad one.
+        if now.is_empty() {
+            return;
+        }
+        let mut rest = self.after_kept(now);
+        let agreed = rest
+            .iter()
+            .zip(&self.last)
+            .take_while(|(a, b)| same(&a.text, &b.text))
+            .count();
+        let sure = self.upto - SURE;
+        let past = |w: &&Word| w.time.is_some_and(|(_, end)| end < sure);
+        let past = rest.iter().take_while(past).count();
+        // The last word of a pass is often half a word: it never stays.
+        let stay = agreed.max(past).min(rest.len().saturating_sub(1));
+        self.last = rest.split_off(stay);
+        self.kept.extend(rest);
+        // Move the window up to the last word that stays.
+        if let Some((start, _)) = self.kept.last().and_then(|w| w.time) {
+            self.before = self.kept.len() - 1;
+            self.from = (start - 0.1).max(self.from);
+        }
+    }
+
+    /// Have the next pass go over the whole phrase, and believe it.
+    fn start_over(&mut self) {
+        self.kept.append(&mut self.last);
+        self.last = std::mem::take(&mut self.kept);
+        self.before = 0;
+        self.from = 0.0;
+    }
+
+    /// The words after the kept ones: past the last kept word, looked for a
+    /// little either side of where it was, since a pass can hear one word more
+    /// or less before it.
+    fn after_kept(&self, mut now: Vec<Word>) -> Vec<Word> {
+        for (start, end) in now.iter_mut().filter_map(|w| w.time.as_mut()) {
+            *start += self.from;
+            *end += self.from;
+        }
+        let n = self.kept.len() - self.before;
         let Some(last) = self.kept.last() else {
-            return 0;
+            return now;
         };
-        [0isize, 1, -1, 2, -2]
+        let at = [0isize, 1, -1, 2, -2]
             .iter()
             .filter_map(|d| n.checked_add_signed(*d))
-            .find(|i| *i > 0 && now.get(i - 1).is_some_and(|w| same(w, last)))
+            .find(|i| *i > 0 && now.get(i - 1).is_some_and(|w| same(&w.text, &last.text)))
             .unwrap_or(n)
-            .min(now.len())
+            .min(now.len());
+        now.split_off(at)
+    }
+
+    /// Leave the words said before `at` and return the others, timed from
+    /// there. Without times there is no telling, and none are returned.
+    fn split_off(&mut self, at: f64) -> Words {
+        let later = |w: &Word| w.time.is_some_and(|(start, end)| (start + end) / 2.0 >= at);
+        let kept = self.kept.iter().position(later).unwrap_or(self.kept.len());
+        let last = self.last.iter().position(later).unwrap_or(self.last.len());
+        let mut after = self.kept.split_off(kept);
+        after.extend(self.last.split_off(last));
+        for (start, end) in after.iter_mut().filter_map(|w| w.time.as_mut()) {
+            *start = (*start - at).max(0.0);
+            *end -= at;
+        }
+        if self.kept.len() <= self.before {
+            // The window started after the cut.
+            self.before = self.kept.len().saturating_sub(1);
+            let last = self.kept.last().and_then(|w| w.time);
+            self.from = last.map_or(0.0, |(start, _)| (start - 0.1).max(0.0));
+        }
+        Words {
+            last: after,
+            ..Words::default()
+        }
     }
 }
 
@@ -700,7 +857,14 @@ mod tests {
 
     #[test]
     fn words_stay_where_they_are() {
-        let mut w = Words::default();
+        struct Shown(Words);
+        impl Shown {
+            fn next(&mut self, text: &str) -> String {
+                self.0.next(quick::words(text), 1.0);
+                self.0.text()
+            }
+        }
+        let mut w = Shown(Words::default());
         assert_eq!(w.next("The library"), "The library");
         assert_eq!(w.next("The library opens at"), "The library opens at");
         // The first word was agreed on: a pass that hears it otherwise does
@@ -714,10 +878,10 @@ mod tests {
             "The library opens at nine in the"
         );
         // One word more before the kept ones: found again, nothing doubled.
-        let mut w = Words::default();
+        let mut w = Shown(Words::default());
         w.next("we should go now");
         w.next("we should go now and");
-        assert_eq!(w.kept, ["we", "should", "go", "now"]);
+        assert_eq!(w.0.kept, quick::words("we should go now"));
         assert_eq!(
             w.next("so we should go now and eat"),
             "we should go now and eat"
@@ -725,7 +889,73 @@ mod tests {
         // Nothing heard: the words stand.
         assert_eq!(w.next(""), "we should go now and eat");
         // Shorter than what is kept: nothing to add, nothing taken away.
-        assert_eq!(w.next("we should"), "we should go now");
+        assert_eq!(w.next("we should"), "we should go now and");
+    }
+
+    /// `words`, half a second each, the first at `from`.
+    fn timed(words: &str, from: f64) -> Vec<Word> {
+        let mut words = quick::words(words);
+        for (i, w) in words.iter_mut().enumerate() {
+            let start = from + i as f64 * 0.5;
+            w.time = Some((start, start + 0.5));
+        }
+        words
+    }
+
+    #[test]
+    fn a_pass_leaves_out_the_words_that_are_certain() {
+        let mut w = Words::default();
+        w.next(timed("we go on until the", 0.0), 2.5);
+        // "on" ends 1 s before the end, "until" half a second.
+        assert_eq!((w.kept.len(), w.last.len()), (3, 2));
+        assert_eq!(w.window(), (0.9 * RECORD_RATE as f64) as usize);
+        // The next one starts at "on", and is timed from there.
+        w.next(timed("on until the end of", 0.1), 2.6);
+        assert_eq!(w.text(), "we go on until the end of");
+        assert_eq!(w.kept.last().unwrap().text, "the");
+        let time = w.kept.last().unwrap().time.unwrap();
+        assert!((time.0 - 2.0).abs() < 0.01, "{time:?}");
+        w.next(timed("the end of May.", 0.1), 2.0);
+        assert_eq!(w.text(), "we go on until the end of May.");
+        // Cut in the middle: every word is on one side.
+        let after = w.split_off(3.0);
+        assert_eq!(w.text(), "we go on until the end");
+        assert_eq!(after.text(), "of May.");
+        assert_eq!(after.window(), 0);
+        assert!((after.last[0].time.unwrap().0).abs() < 0.01);
+    }
+
+    /// A phrase that ends at a breath that had a pass gets no other.
+    #[test]
+    fn the_pass_at_a_breath_is_the_last_one() {
+        let tap = Tap::default();
+        let stop = AtomicBool::new(false);
+        let passes = AtomicU64::new(0);
+        let said = Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let hear = |_: &[f32]| {
+                    passes.fetch_add(1, Ordering::Relaxed);
+                    Ok(quick::words("All of it."))
+                };
+                listen(&stop, std::slice::from_ref(&tap), (EVERY, 0.5), hear, |h| {
+                    said.lock().unwrap().push((h.text.to_string(), h.settled))
+                })
+            });
+            tap.lock()
+                .unwrap()
+                .extend([voice(1500), hush(500)].concat());
+            std::thread::sleep(Duration::from_millis(300));
+            tap.lock().unwrap().extend(hush(500));
+            std::thread::sleep(Duration::from_millis(300));
+            stop.store(true, Ordering::Relaxed);
+        });
+        let said = said.into_inner().unwrap();
+        assert_eq!(
+            said,
+            [("All of it".into(), false), ("All of it.".into(), true)]
+        );
+        assert_eq!(passes.into_inner(), 1);
     }
 
     #[test]
@@ -751,9 +981,12 @@ mod tests {
             std::thread::spawn(move || {
                 let hear = |s: &[f32]| {
                     passes.fetch_add(1, Ordering::Relaxed);
-                    Ok(format!("{} s.", s.len() / RECORD_RATE as usize))
+                    Ok(quick::words(&format!(
+                        "{} s.",
+                        s.len() / RECORD_RATE as usize
+                    )))
                 };
-                listen(&shared.stop, &[tap], EVERY, hear, |h| shared.add(&h))
+                listen(&shared.stop, &[tap], (EVERY, 0.5), hear, |h| shared.add(&h))
             })
         };
         let wait = |what: &dyn Fn(&LiveText) -> bool| {
@@ -800,8 +1033,13 @@ mod tests {
                 listen(
                     &stop,
                     &taps,
-                    Duration::from_millis(20),
-                    |s| Ok(format!("{} s.", s.len() / RECORD_RATE as usize)),
+                    (Duration::from_millis(20), 0.5),
+                    |s| {
+                        Ok(quick::words(&format!(
+                            "{} s.",
+                            s.len() / RECORD_RATE as usize
+                        )))
+                    },
                     |h| {
                         if !h.settled {
                             order.lock().unwrap().push(h.track);

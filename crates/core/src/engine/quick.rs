@@ -24,6 +24,18 @@ pub(crate) enum Quick {
     Whisper(&'static str),
 }
 
+impl Quick {
+    /// How much of the time may go into passes over a phrase that is still
+    /// being said. A pass of Whisper costs the same however short the phrase
+    /// is, so it needs more to keep up at all.
+    pub fn share(&self) -> f32 {
+        match self {
+            Quick::Whistle => 0.14,
+            Quick::Whisper(_) => 0.5,
+        }
+    }
+}
+
 /// The fastest engine for `cfg`'s language, if one is here.
 pub(crate) fn choose(cfg: &Config) -> Option<Quick> {
     pick(
@@ -58,6 +70,24 @@ fn pick(
     .map(|id| Quick::Whisper(id))
 }
 
+/// A word, and when it was said where the engine tells: from and to, in
+/// seconds into what it was given.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Word {
+    pub text: String,
+    pub time: Option<(f64, f64)>,
+}
+
+/// The words of a text, without times.
+pub(crate) fn words(text: &str) -> Vec<Word> {
+    text.split_whitespace()
+        .map(|w| Word {
+            text: w.to_string(),
+            time: None,
+        })
+        .collect()
+}
+
 /// A `Quick` with what it keeps between passes.
 pub(crate) struct Ear {
     quick: Quick,
@@ -81,11 +111,16 @@ impl Ear {
 
     /// The words in `samples` (16 kHz mono). `stop` cuts it short within a
     /// few milliseconds; what comes back then is of no use.
-    pub fn hear(&mut self, samples: &[f32], stop: &AtomicBool) -> Result<String, String> {
+    pub fn hear(&mut self, samples: &[f32], stop: &AtomicBool) -> Result<Vec<Word>, String> {
         let text = match &self.quick {
             Quick::Whistle => {
                 crate::audio::write_private_wav(&self.wav, samples)?;
-                super::whistle::hear(&self.wav, self.language.as_deref(), stop)?
+                let (text, timed) =
+                    super::whistle::hear(&self.wav, self.language.as_deref(), stop)?;
+                if !timed.is_empty() && !spoken(&text).is_empty() {
+                    return Ok(timed);
+                }
+                text
             }
             #[cfg(feature = "whisper")]
             Quick::Whisper(id) => {
@@ -93,14 +128,14 @@ impl Ear {
                     self.whisper = Some(super::whisper_cpp::Small::load(id)?);
                 }
                 let Some(small) = self.whisper.as_mut() else {
-                    return Ok(String::new());
+                    return Ok(Vec::new());
                 };
                 small.hear(samples, self.language.as_deref(), stop)?
             }
             #[cfg(not(feature = "whisper"))]
             Quick::Whisper(_) => String::new(),
         };
-        Ok(spoken(&text))
+        Ok(words(&spoken(&text)))
     }
 }
 

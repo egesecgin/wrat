@@ -5,6 +5,7 @@
 //!
 //! Seven languages (en, de, fr, es, it, nl, pl), detected automatically.
 
+use super::quick::Word;
 use super::Job;
 use super::Missing;
 use std::path::{Path, PathBuf};
@@ -68,7 +69,7 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
     let output = command(&job.wav, job.language.as_deref())?
         .output()
         .map_err(|e| format!("could not run Whistle: {e}"))?;
-    answer(&output)
+    Ok(answer(&output)?.0)
 }
 
 /// The runner, told what to transcribe. A language it lacks is left for it to
@@ -90,7 +91,8 @@ fn command(wav: &Path, language: Option<&str>) -> Result<Command, String> {
     Ok(cmd)
 }
 
-fn answer(output: &std::process::Output) -> Result<String, String> {
+/// The transcript, and its words where they were asked for.
+fn answer(output: &std::process::Output) -> Result<(String, Vec<Word>), String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -99,7 +101,16 @@ fn answer(output: &std::process::Output) -> Result<String, String> {
             super::tail(&format!("{stdout}\n{stderr}"))
         ));
     }
-    Ok(unquoted(&super::one_line(&text_of(&stdout))).to_string())
+    let (text, mut words) = answer_of(&stdout);
+    let text = unquoted(&super::one_line(&text)).to_string();
+    if words.len() == text.split_whitespace().count() {
+        for (word, text) in words.iter_mut().zip(text.split_whitespace()) {
+            word.text = text.to_string();
+        }
+    } else {
+        words.clear();
+    }
+    Ok((text, words))
 }
 
 /// Without a quotation mark at the very start or end that has no partner:
@@ -130,16 +141,23 @@ fn unquoted(text: &str) -> &str {
     text
 }
 
-/// `transcribe` for live words: two threads instead of four, and `stop` ends
-/// the runner at once.
+/// `transcribe` for live words, with when each word was said. One thread and
+/// a low priority: more threads are done sooner but cost a third more, and
+/// this runs for as long as someone talks. `stop` ends the runner at once.
 pub(crate) fn hear(
     wav: &Path,
     language: Option<&str>,
     stop: &std::sync::atomic::AtomicBool,
-) -> Result<String, String> {
+) -> Result<(String, Vec<Word>), String> {
     use std::process::Stdio;
-    let mut child = command(wav, language)?
-        .args(["--threads", "2"])
+    let runner = command(wav, language)?;
+    // taskpolicy becomes the runner, so it is still the one to stop.
+    let mut cmd = Command::new("/usr/sbin/taskpolicy");
+    let mut child = crate::child::quiet(&mut cmd)
+        .args(["-c", "utility"])
+        .arg(runner.get_program())
+        .args(runner.get_args())
+        .args(["--threads", "1", "--audio-word-timestamps"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -150,10 +168,10 @@ pub(crate) fn hear(
         if stop.load(std::sync::atomic::Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            return Ok(String::new());
+            return Ok((String::new(), Vec::new()));
         }
         match child.try_wait() {
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(4)),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
             Ok(Some(_)) => break,
             Err(e) => return Err(format!("could not run Whistle: {e}")),
         }
@@ -166,7 +184,7 @@ pub(crate) fn hear(
 
 /// The runner answers in JSON with the transcript under "text". Take it from
 /// there; if a version answers in plain text instead, that is the transcript.
-fn text_of(stdout: &str) -> String {
+fn answer_of(stdout: &str) -> (String, Vec<Word>) {
     let json = stdout
         .lines()
         .rev()
@@ -175,14 +193,26 @@ fn text_of(stdout: &str) -> String {
         .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
         .or_else(|| serde_json::from_str::<serde_json::Value>(stdout.trim()).ok());
     match json {
-        Some(v) => v["text"].as_str().unwrap_or_default().trim().to_string(),
-        None => stdout.trim().to_string(),
+        Some(v) => {
+            let word = |w: &serde_json::Value| {
+                Some(Word {
+                    text: w["word"].as_str()?.trim().to_string(),
+                    time: Some((w["start"].as_f64()?, w["end"].as_f64()?)),
+                })
+            };
+            let words = v["words"].as_array();
+            (
+                v["text"].as_str().unwrap_or_default().trim().to_string(),
+                words.map_or(Vec::new(), |w| w.iter().filter_map(word).collect()),
+            )
+        }
+        None => (stdout.trim().to_string(), Vec::new()),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_dir_from, text_of, unquoted};
+    use super::{answer_of, resolve_dir_from, unquoted};
     use crate::engine::library::{WHISTLE_RUNNER, WHISTLE_WEIGHTS};
 
     #[test]
@@ -224,6 +254,7 @@ mod tests {
 
     #[test]
     fn the_transcript_is_found_in_whatever_the_runner_prints() {
+        let text_of = |stdout: &str| answer_of(stdout).0;
         assert_eq!(
             text_of(r#"{"text":" Hello there.","language":"en","ttft_ms":11.1}"#),
             "Hello there."
@@ -238,6 +269,11 @@ mod tests {
         );
         assert_eq!(text_of("Just the words.\n"), "Just the words.");
         assert_eq!(text_of(r#"{"text":""}"#), "");
+        let (_, words) = answer_of(
+            r#"{"text":"So it","words":[{"word":"So","start":0.1,"end":0.24},{"word":"it","start":0.24,"end":0.5}]}"#,
+        );
+        assert_eq!(words[1].text, "it");
+        assert_eq!(words[1].time, Some((0.24, 0.5)));
     }
 
     #[test]
