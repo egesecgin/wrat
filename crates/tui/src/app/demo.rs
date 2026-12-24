@@ -330,6 +330,12 @@ pub fn app(theme: &str) -> App {
 pub fn recording(theme: &str, view: VizMode) -> App {
     let mut app = recording_live(theme, view);
     speak(&mut app, 16.0);
+    app.live_text = LiveText {
+        settled: "Okay, so for the release notes: the history page now searches as you type, \
+                  words in any order, and it forgives a typo or two."
+            .into(),
+        tentative: "The settings screen got a proper layout, and the themes".into(),
+    };
     app
 }
 

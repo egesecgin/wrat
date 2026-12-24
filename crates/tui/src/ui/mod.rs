@@ -456,10 +456,79 @@ pub(crate) fn draw_record_in(f: &mut Frame, area: Rect, app: &App, hits: Option<
     } else {
         (area, None)
     };
+    let main = if app.shows_live() && main.height >= 12 {
+        // Three lines of words, one in a low window.
+        let words = if main.height >= 18 { 5 } else { 3 };
+        let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(words)]).split(main);
+        draw_words(f, rows[1], app);
+        rows[0]
+    } else {
+        main
+    };
     draw_graphs(f, main, app, side.is_none() && look.meter, hits);
     if let Some(side) = side {
         draw_sidebar(f, side, app);
     }
+}
+
+/// The words so far, the last lines of them; what may still change is dim.
+fn draw_words(f: &mut Frame, area: Rect, app: &App) {
+    let t = &app.theme();
+    let block = t
+        .block("words", false)
+        .padding(ratatui::widgets::Padding::horizontal(1));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let mut lines = wrap_two(
+        (&app.live_text.settled, t.text()),
+        (&app.live_text.tentative, t.muted()),
+        inner.width as usize,
+    );
+    let over = lines.len().saturating_sub(inner.height as usize);
+    lines.drain(..over);
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Two texts in two styles as one paragraph, wrapped at `width`. A word wider
+/// than a line (a language without spaces, a long name) breaks where it must.
+fn wrap_two(first: (&str, Style), second: (&str, Style), width: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line<'static>> = vec![Line::default()];
+    let mut used = 0usize;
+    if width == 0 {
+        return Vec::new();
+    }
+    for (text, style) in [first, second] {
+        for word in text.split_whitespace() {
+            let w = Span::raw(word).width();
+            let gap = usize::from(used > 0);
+            if used > 0 && used + gap + w > width && w <= width {
+                lines.push(Line::default());
+                used = 0;
+            } else if gap > 0 {
+                if let Some(line) = lines.last_mut() {
+                    line.push_span(Span::raw(" "));
+                }
+                used += 1;
+            }
+            let mut piece = String::new();
+            for c in word.chars() {
+                let cw = Span::raw(c.to_string()).width();
+                if used + cw > width {
+                    if let Some(line) = lines.last_mut() {
+                        line.push_span(Span::styled(std::mem::take(&mut piece), style));
+                    }
+                    lines.push(Line::default());
+                    used = 0;
+                }
+                piece.push(c);
+                used += cw;
+            }
+            if let Some(line) = lines.last_mut() {
+                line.push_span(Span::styled(piece, style));
+            }
+        }
+    }
+    lines
 }
 
 /// One graph, or mic and system as two, each in its own panel.
@@ -1522,6 +1591,7 @@ fn option_rows(app: &App) -> Vec<(&'static str, String)> {
             }
             .into(),
         ),
+        ("live words", on(app.cfg.live_words)),
     ];
     debug_assert_eq!(rows.len(), OPTION_COUNT);
     rows
@@ -1923,4 +1993,33 @@ fn draw_help(f: &mut Frame, app: &App) {
             .block(block),
         area,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_texts_wrap_as_one_paragraph() {
+        let (a, b) = (
+            Style::default(),
+            Style::default().add_modifier(Modifier::DIM),
+        );
+        let shown = |first: &str, second: &str, w: usize| {
+            wrap_two((first, a), (second, b), w)
+                .iter()
+                .map(|l| l.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown("the train was late", "so we wait", 12),
+            ["the train", "was late so", "we wait"]
+        );
+        // No spaces to break at, two columns a letter.
+        assert_eq!(shown("", "今日は良い天気", 6), ["今日は", "良い天", "気"]);
+        assert_eq!(shown("", "", 10), [""]);
+        assert!(shown("word", "", 0).is_empty());
+        let dim = &wrap_two(("a", a), ("b", b), 9)[0];
+        assert_eq!(dim.spans.last().unwrap().style, b);
+    }
 }

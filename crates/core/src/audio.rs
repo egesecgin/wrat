@@ -78,7 +78,17 @@ pub struct Shared {
     /// 0 waiting, 1 delivering. See `SystemState`.
     system_started: AtomicU8,
     system_heard: AtomicBool,
+    /// Whoever listens along while the file is written, see `Tap`.
+    tap: Mutex<Option<Tap>>,
 }
+
+/// The samples of a take as they are written to its file (16 kHz mono, the
+/// mix when it records both), for something that wants them live. Whoever
+/// holds it takes what is there; what nobody takes is dropped, oldest first.
+pub(crate) type Tap = Arc<Mutex<VecDeque<f32>>>;
+
+/// How much a `Tap` keeps for a reader that has fallen behind.
+const TAP_SECS: usize = 30;
 
 /// Which input(s) a recording is made from.
 #[derive(Clone, Copy, PartialEq)]
@@ -234,6 +244,15 @@ pub fn resolve_system(explicit: Option<&str>) -> Result<SystemInput, String> {
     })
 }
 
+/// A stand-in for the microphone: `WRAT_MIC_CMD`, a command that writes
+/// f32le mono 16 kHz to stdout, as `WRAT_SYSTEM_CMD` does for system audio.
+/// With both set a whole run of wrat opens no device.
+fn mic_command() -> Option<Vec<String>> {
+    let cmd = std::env::var("WRAT_MIC_CMD").ok()?;
+    let parts: Vec<String> = cmd.split_whitespace().map(str::to_string).collect();
+    (!parts.is_empty()).then_some(parts)
+}
+
 /// Whatever is installed that can record the default sink's monitor. These
 /// all speak to both PulseAudio and PipeWire's Pulse layer, and unlike ALSA
 /// (cpal's Linux backend) they can name the monitor without any configuration.
@@ -304,8 +323,8 @@ pub fn system_label(explicit: Option<&str>) -> Result<String, String> {
 
 pub struct Capture {
     streams: Vec<cpal::Stream>,
-    /// Pipe-fed system audio: the producer and its reader thread's stop flag.
-    child: Option<std::process::Child>,
+    /// Pipe-fed audio: the producers and their reader threads' stop flag.
+    children: Vec<std::process::Child>,
     stop: Arc<AtomicBool>,
     #[cfg(unix)]
     fifo: Option<PathBuf>,
@@ -429,6 +448,8 @@ impl Feeder {
                 return;
             };
             let mixing = shared.mixing.load(Ordering::Relaxed);
+            let tap = shared.tap.lock().ok().and_then(|t| t.clone());
+            let mut tap = tap.as_ref().and_then(|t| t.lock().ok());
             let mut written = 0u64;
             for mono in samples {
                 peak = peak.max(mono.abs());
@@ -451,6 +472,12 @@ impl Feeder {
                     let v = (out.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                     if w.write_sample(v).is_ok() {
                         written += 1;
+                    }
+                    if let Some(tap) = tap.as_mut() {
+                        if tap.len() >= RECORD_RATE as usize * TAP_SECS {
+                            tap.pop_front();
+                        }
+                        tap.push_back(out);
                     }
                 });
             }
@@ -563,11 +590,16 @@ fn pump(
         // Producers can be slow to start, so nothing having arrived yet isn't
         // a failure; only an EOF after real data is.
         let mut any = false;
+        let what = if shared.system_track == Some(track) {
+            "system audio"
+        } else {
+            "the microphone"
+        };
         while !stop.load(Ordering::Relaxed) {
             match pipe.read(&mut buf[held..]) {
                 Ok(0) if any => {
                     if !stop.load(Ordering::Relaxed) {
-                        fail(&shared, "system audio stopped");
+                        fail(&shared, &format!("{what} stopped"));
                     }
                     return;
                 }
@@ -588,7 +620,7 @@ fn pump(
                     std::thread::sleep(std::time::Duration::from_millis(5));
                 }
                 Err(e) => {
-                    fail(&shared, &format!("system audio stopped: {e}"));
+                    fail(&shared, &format!("{what} stopped: {e}"));
                     return;
                 }
             }
@@ -660,20 +692,13 @@ impl Capture {
         source: Source,
         desktop_name: Option<&str>,
     ) -> Result<Capture, String> {
-        let host = cpal::default_host();
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: RECORD_RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
         // Owner-only from the first sample: the temp folder is shared on Linux.
         let writer = crate::private::create(path)
             .map_err(hound::Error::IoError)
-            .and_then(|f| hound::WavWriter::new(std::io::BufWriter::new(f), spec))
+            .and_then(|f| hound::WavWriter::new(std::io::BufWriter::new(f), WAV))
             .map_err(|e| format!("could not create the recording file: {e}"))?;
         let shared = Arc::new(Shared {
             tracks: [Track::new(), Track::new()],
@@ -689,12 +714,13 @@ impl Capture {
             },
             system_started: AtomicU8::new(0),
             system_heard: AtomicBool::new(false),
+            tap: Mutex::new(None),
         });
         let stop = Arc::new(AtomicBool::new(false));
 
         let mut capture = Capture {
             streams: Vec::new(),
-            child: None,
+            children: Vec::new(),
             stop: stop.clone(),
             #[cfg(unix)]
             fifo: None,
@@ -715,28 +741,14 @@ impl Capture {
             return Ok(capture);
         }
 
-        // The mic keeps its fall back to the default input: a device unplugged
-        // since the config was written should not stop a recording.
-        let chosen = preferred.and_then(|name| {
-            host.input_devices()
-                .ok()
-                .and_then(|mut it| it.find(|d| device_name(d).as_deref() == Some(name)))
-        });
-        let device = chosen
-            .or_else(|| host.default_input_device())
-            .ok_or("no input device available")?;
-        let (stream, rate) = open_stream(&device, shared.clone(), 0)?;
-        capture.streams.push(stream);
-        capture.rates[0] = rate;
-        capture.device_name = device_name(&device).unwrap_or_else(|| "unknown".into());
-        capture.labels = vec!["mic"];
-        // Recording from another microphone than the one chosen is worth a
-        // word: otherwise it looks as if the choice did nothing.
-        if let Some(name) = preferred.filter(|name| *name != capture.device_name) {
-            capture.warning = Some(format!(
-                "{name} is not connected, recording from {}",
-                capture.device_name
-            ));
+        if let Some(cmd) = mic_command() {
+            let input = SystemInput::Command(cmd);
+            let running = start_system(input, shared.clone(), 0, stop.clone())?;
+            capture.adopt(running, 0);
+            capture.device_name = "WRAT_MIC_CMD".into();
+            capture.labels = vec!["mic"];
+        } else {
+            capture.open_mic(preferred)?;
         }
 
         // Best effort: the mic is already running, and throwing away a working
@@ -759,6 +771,34 @@ impl Capture {
         Ok(capture)
     }
 
+    fn open_mic(&mut self, preferred: Option<&str>) -> Result<(), String> {
+        let host = cpal::default_host();
+        // The mic keeps its fall back to the default input: a device unplugged
+        // since the config was written should not stop a recording.
+        let chosen = preferred.and_then(|name| {
+            host.input_devices()
+                .ok()
+                .and_then(|mut it| it.find(|d| device_name(d).as_deref() == Some(name)))
+        });
+        let device = chosen
+            .or_else(|| host.default_input_device())
+            .ok_or("no input device available")?;
+        let (stream, rate) = open_stream(&device, self.shared.clone(), 0)?;
+        self.streams.push(stream);
+        self.rates[0] = rate;
+        self.device_name = device_name(&device).unwrap_or_else(|| "unknown".into());
+        self.labels = vec!["mic"];
+        // Recording from another microphone than the one chosen is worth a
+        // word: otherwise it looks as if the choice did nothing.
+        if let Some(name) = preferred.filter(|name| *name != self.device_name) {
+            self.warning = Some(format!(
+                "{name} is not connected, recording from {}",
+                self.device_name
+            ));
+        }
+        Ok(())
+    }
+
     /// A recording with no device behind it: `voice` (16 kHz mono) is fed
     /// in as if it were being said, in real time and over again, until the
     /// take ends. It opens no microphone and asks for no permission: for
@@ -767,13 +807,7 @@ impl Capture {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: RECORD_RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let writer = hound::WavWriter::create(path, spec)
+        let writer = hound::WavWriter::create(path, WAV)
             .map_err(|e| format!("could not create the recording file: {e}"))?;
         let shared = Arc::new(Shared {
             tracks: [Track::new(), Track::new()],
@@ -785,6 +819,7 @@ impl Capture {
             system_track: None,
             system_started: AtomicU8::new(0),
             system_heard: AtomicBool::new(false),
+            tap: Mutex::new(None),
         });
         let stop = Arc::new(AtomicBool::new(false));
         {
@@ -794,18 +829,22 @@ impl Capture {
                 // 20 ms at a time, as a device would.
                 const CHUNK: usize = RECORD_RATE as usize / 50;
                 let mut at = 0usize;
+                let mut next = std::time::Instant::now();
                 while !stop.load(Ordering::Relaxed) {
                     if !voice.is_empty() {
                         feeder.push((0..CHUNK).map(|i| voice[(at + i) % voice.len()]));
                         at = (at + CHUNK) % voice.len();
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    // By the clock, not by a fixed sleep: those run long, and
+                    // the voice came out a fifth slower than it was said.
+                    next += std::time::Duration::from_millis(20);
+                    std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
                 }
             });
         }
         Ok(Capture {
             streams: Vec::new(),
-            child: None,
+            children: Vec::new(),
             stop,
             #[cfg(unix)]
             fifo: None,
@@ -823,7 +862,7 @@ impl Capture {
         if let Some(stream) = running.stream {
             self.streams.push(stream);
         }
-        self.child = running.child;
+        self.children.extend(running.child);
         #[cfg(unix)]
         {
             self.fifo = running.fifo;
@@ -832,6 +871,16 @@ impl Capture {
         if track == 0 {
             self.device_name = running.label;
         }
+    }
+
+    /// Listen along from here on, see `Tap`. One at a time: a second call
+    /// takes over from the first.
+    pub(crate) fn listen(&self) -> Tap {
+        let tap = Tap::default();
+        if let Ok(mut slot) = self.shared.tap.lock() {
+            *slot = Some(tap.clone());
+        }
+        tap
     }
 
     /// Level of the primary track, 0.0..1.0.
@@ -896,7 +945,7 @@ impl Drop for Capture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.streams.clear();
-        if let Some(child) = &mut self.child {
+        for child in &mut self.children {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -919,16 +968,29 @@ impl Drop for Capture {
     }
 }
 
+/// What every file wrat records is: 16 kHz, mono, 16 bits.
+pub(crate) const WAV: hound::WavSpec = hound::WavSpec {
+    channels: 1,
+    sample_rate: RECORD_RATE,
+    bits_per_sample: 16,
+    sample_format: hound::SampleFormat::Int,
+};
+
 /// Write mono 16-bit WAV at 16 kHz, the one format every engine accepts.
 pub fn write_wav(path: &std::path::Path, samples: &[f32]) -> Result<(), String> {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: 16_000,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut writer =
-        hound::WavWriter::create(path, spec).map_err(|e| format!("could not create wav: {e}"))?;
+    let file = std::fs::File::create(path).map_err(|e| format!("could not create wav: {e}"))?;
+    write_wav_into(file, samples)
+}
+
+/// `write_wav`, readable by the owner only: the temp folder is shared on Linux.
+pub(crate) fn write_private_wav(path: &std::path::Path, samples: &[f32]) -> Result<(), String> {
+    let file = crate::private::create(path).map_err(|e| format!("could not create wav: {e}"))?;
+    write_wav_into(file, samples)
+}
+
+fn write_wav_into(file: std::fs::File, samples: &[f32]) -> Result<(), String> {
+    let mut writer = hound::WavWriter::new(std::io::BufWriter::new(file), WAV)
+        .map_err(|e| format!("could not create wav: {e}"))?;
     for &s in samples {
         let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
         writer

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub const LANGS: [&str; 10] = ["auto", "en", "de", "fr", "es", "it", "pt", "nl", "ja", "zh"];
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Engine id: "mlx" | "whispercpp" | "groq". Empty = auto-pick at startup.
@@ -73,6 +73,9 @@ pub struct Config {
     /// How long kept recordings stay: 0 keeps them forever (the default),
     /// otherwise they are deleted once older than this many days.
     pub keep_days: u32,
+    /// Show the words while you are still talking, see `live`.
+    #[serde(deserialize_with = "or_default_on")]
+    pub live_words: bool,
     /// The native app's own look, see `Desk`.
     pub desk: Desk,
     /// Looking for and installing new versions, see `Updates`.
@@ -89,6 +92,55 @@ pub struct Config {
     /// Why the file could not be read, see `load_error`.
     #[serde(skip)]
     load_error: Option<String>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            engine: String::new(),
+            models: HashMap::new(),
+            device: None,
+            language: None,
+            quit_after_copy: false,
+            keep_recordings: false,
+            api_keys: HashMap::new(),
+            groq_api_key: None,
+            viz: String::new(),
+            viz2: String::new(),
+            look: Look::default(),
+            polish: Polish::default(),
+            auto_paste: false,
+            keep_clipboard: false,
+            theme: String::new(),
+            hotkey: None,
+            hotkey_desktop: None,
+            hotkey_both: None,
+            hotkey_command: None,
+            hotkey_search: None,
+            hotkey_sheet: None,
+            take_keys: TakeKeys::default(),
+            push_to_talk: None,
+            double_tap_lock: false,
+            randomize: false,
+            finish_anim: String::new(),
+            source: String::new(),
+            desktop_device: None,
+            keep_days: 0,
+            live_words: true,
+            desk: Desk::default(),
+            updates: Updates::default(),
+            setup_done: false,
+            baseline: None,
+            seen: None,
+            load_error: None,
+        }
+    }
+}
+
+/// A switch that is on unless the file says false: a value of the wrong kind
+/// there must not cost every other setting.
+fn or_default_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_bool().unwrap_or(true))
 }
 
 /// The native app: where the capsule sits and what it shows. Kept apart from
@@ -872,6 +924,18 @@ mod tests {
         let mut disk = json!({"viz": "bars", "from_the_future": {"x": 1}});
         merge_changes(&base, &ours, &mut disk);
         assert_eq!(disk, json!({"viz": "duo", "from_the_future": {"x": 1}}));
+    }
+
+    /// Settings files from before a setting existed, and ones where it holds
+    /// something of the wrong kind, still load with everything else in them.
+    #[test]
+    fn new_settings_do_not_break_old_files() {
+        let read = |v: serde_json::Value| serde_json::from_value::<Config>(v).unwrap();
+        assert!(Config::default().live_words);
+        assert!(read(json!({"viz": "bars"})).live_words);
+        let odd = read(json!({"viz": "bars", "live_words": "sometimes"}));
+        assert!(odd.live_words && odd.viz == "bars");
+        assert!(!read(json!({"live_words": false})).live_words);
     }
 
     /// A fresh folder for one test's config file, never the real one.

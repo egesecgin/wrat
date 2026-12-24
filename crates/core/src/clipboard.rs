@@ -6,7 +6,16 @@
 #[cfg(target_os = "linux")]
 use std::io::Write;
 
+/// `WRAT_CLIPBOARD_FILE`: a file that stands in for the clipboard, so a
+/// scripted run leaves the real one alone.
+fn stand_in() -> Option<std::path::PathBuf> {
+    std::env::var_os("WRAT_CLIPBOARD_FILE").map(Into::into)
+}
+
 pub fn copy(text: &str) -> Result<(), String> {
+    if let Some(file) = stand_in() {
+        return std::fs::write(file, text).map_err(|e| format!("clipboard error: {e}"));
+    }
     #[cfg(target_os = "linux")]
     {
         if std::env::var_os("WAYLAND_DISPLAY").is_some() && pipe_to("wl-copy", &[], text) {
@@ -30,6 +39,9 @@ pub fn copy(text: &str) -> Result<(), String> {
 /// so clipboard managers leave it out of their history. Elsewhere than macOS
 /// this is a plain `copy`.
 pub fn copy_transient(text: &str) -> Result<(), String> {
+    if stand_in().is_some() {
+        return copy(text);
+    }
     #[cfg(target_os = "macos")]
     {
         mac::set_marked(text)
@@ -100,6 +112,9 @@ mod mac {
 
 /// What's on the clipboard now, if it is text.
 pub fn read() -> Option<String> {
+    if let Some(file) = stand_in() {
+        return std::fs::read_to_string(file).ok();
+    }
     arboard::Clipboard::new().ok()?.get_text().ok()
 }
 

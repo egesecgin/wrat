@@ -19,6 +19,14 @@ fn platform() -> Option<&'static str> {
     }
 }
 
+/// The languages it has, as its page lists them.
+const LANGUAGES: [&str; 7] = ["en", "de", "fr", "es", "it", "nl", "pl"];
+
+/// Whether it can transcribe this language code.
+pub(crate) fn speaks(language: &str) -> bool {
+    LANGUAGES.contains(&language)
+}
+
 fn has_both_files(dir: &Path) -> bool {
     dir.join(super::library::WHISTLE_RUNNER.2).is_file()
         && dir.join(super::library::WHISTLE_WEIGHTS.2).is_file()
@@ -57,19 +65,31 @@ pub fn available() -> Result<(), Missing> {
 
 pub fn transcribe(job: &Job) -> Result<String, String> {
     available().map_err(|m| m.to_string())?;
+    let output = command(&job.wav, job.language.as_deref())?
+        .output()
+        .map_err(|e| format!("could not run Whistle: {e}"))?;
+    answer(&output)
+}
+
+/// The runner, told what to transcribe. A language it lacks is left for it to
+/// detect.
+fn command(wav: &Path, language: Option<&str>) -> Result<Command, String> {
     let dir = resolved_dir().ok_or_else(|| {
         "The Whistle model is not downloaded yet. Download it in the model list (18 MB)."
             .to_string()
     })?;
-    let runner = dir.join(super::library::WHISTLE_RUNNER.2);
-    let weights = dir.join(super::library::WHISTLE_WEIGHTS.2);
-    let output = Command::new(runner)
-        .arg("--model")
-        .arg(weights)
+    let mut cmd = Command::new(dir.join(super::library::WHISTLE_RUNNER.2));
+    cmd.arg("--model")
+        .arg(dir.join(super::library::WHISTLE_WEIGHTS.2))
         .arg("--audio")
-        .arg(&job.wav)
-        .output()
-        .map_err(|e| format!("could not run Whistle: {e}"))?;
+        .arg(wav);
+    if let Some(language) = language.filter(|l| speaks(l)) {
+        cmd.args(["--audio-language", language]);
+    }
+    Ok(cmd)
+}
+
+fn answer(output: &std::process::Output) -> Result<String, String> {
     let stdout = String::from_utf8_lossy(&output.stdout);
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -79,6 +99,40 @@ pub fn transcribe(job: &Job) -> Result<String, String> {
         ));
     }
     Ok(super::one_line(&text_of(&stdout)))
+}
+
+/// `transcribe` for live words: two threads instead of four, and `stop` ends
+/// the runner at once.
+pub(crate) fn hear(
+    wav: &Path,
+    language: Option<&str>,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<String, String> {
+    use std::process::Stdio;
+    let mut child = command(wav, language)?
+        .args(["--threads", "2"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("could not run Whistle: {e}"))?;
+    // Its answer is a few hundred bytes, so it never waits for a reader.
+    loop {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(String::new());
+        }
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(4)),
+            Ok(Some(_)) => break,
+            Err(e) => return Err(format!("could not run Whistle: {e}")),
+        }
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("could not run Whistle: {e}"))?;
+    answer(&output)
 }
 
 /// The runner answers in JSON with the transcript under "text". Take it from

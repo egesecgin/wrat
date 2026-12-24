@@ -15,6 +15,7 @@ pub mod engine;
 pub mod history;
 pub mod hotkeys;
 pub mod icon;
+pub mod live;
 #[cfg(target_os = "macos")]
 pub mod macapp;
 pub mod media;
@@ -22,6 +23,7 @@ pub mod noise;
 pub mod onboard;
 pub mod palette;
 pub mod paste;
+pub(crate) mod pauses;
 pub mod polish;
 pub mod private;
 pub mod scene;

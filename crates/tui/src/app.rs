@@ -15,6 +15,7 @@ use crate::onboard::{self, Combo, HotkeyPhase, InputKind, Onboard, Step};
 use crate::scene::Scene;
 use crate::{clipboard, history, service, ui};
 
+use wrat_core::live::{Live, LiveText};
 use wrat_core::search::{Filter, Index, Query};
 
 use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
@@ -310,8 +311,8 @@ pub struct SettingsState {
 // source, language, quit-after-copy, keep, viz, theme, surprise, done-anim,
 // hotkey, hotkey (system audio), hotkey (mic+system), push-to-talk,
 // hands-free lock, hotkey (voice command), auto-paste, look, clean-up,
-// mic + desktop graphs
-pub const OPTION_COUNT: usize = 18;
+// mic + desktop graphs, live words
+pub const OPTION_COUNT: usize = 19;
 
 impl SettingsState {
     fn empty() -> Self {
@@ -438,6 +439,11 @@ pub struct App {
     pub help: bool,
     /// Loudness of each graph over the last seconds, oldest first.
     pub levels: [VecDeque<f32>; 2],
+    /// The words so far of the take being recorded, when they are on, and
+    /// what they were last time they changed.
+    live: Option<Live>,
+    live_seen: u64,
+    pub live_text: LiveText,
     /// Drawn as recording without a capture (screenshots, tests).
     pub staged: Option<Staged>,
     /// Open right-click dropdown in settings, if any.
@@ -561,7 +567,7 @@ impl App {
         let mut settings = SettingsState::empty();
         settings.refresh(&cfg);
         let accessibility_hint = needs_accessibility();
-        App::assemble(
+        let mut app = App::assemble(
             cfg,
             capture,
             capture_error,
@@ -571,7 +577,25 @@ impl App {
             accessibility_hint,
             quick,
             setup,
-        )
+        );
+        app.start_live();
+        app
+    }
+
+    /// Show the words of the take that has just started, if that is on.
+    fn start_live(&mut self) {
+        self.live_text = LiveText::default();
+        self.live_seen = 0;
+        self.live = self
+            .capture
+            .as_ref()
+            .and_then(|c| Live::start(&self.cfg, c));
+    }
+
+    /// Room for the words is kept from the start, so the graph above does not
+    /// change size with the first one.
+    pub fn shows_live(&self) -> bool {
+        self.live.is_some() || !self.live_text.is_empty()
     }
 
     /// The window's state from parts already in hand: no devices, files or
@@ -639,6 +663,9 @@ impl App {
             exiting: None,
             help: false,
             levels: [VecDeque::new(), VecDeque::new()],
+            live: None,
+            live_seen: 0,
+            live_text: LiveText::default(),
             staged: None,
             dropdown: None,
             file_queue: VecDeque::new(),
@@ -930,6 +957,8 @@ impl App {
         }
         self.file_queue.extend(paths);
         if self.job_rx.is_none() {
+            self.live = None;
+            self.live_text = LiveText::default();
             self.capture = None;
             self.batch.clear();
             self.start_next_file();
@@ -1133,6 +1162,12 @@ impl App {
                 _ => {}
             }
             self.rec_seconds = seconds;
+            if let Some(live) = &self.live {
+                if live.revision() != self.live_seen {
+                    self.live_seen = live.revision();
+                    self.live_text = live.text();
+                }
+            }
             let raw = cap.level();
             if live == 2 && !self.cfg.desk.split {
                 // Mic and system audio as one graph: what is heard, together.
@@ -2408,6 +2443,15 @@ impl App {
                             "mic + desktop: one graph of both".into()
                         };
                     }
+                    18 => {
+                        self.cfg.live_words = !self.cfg.live_words;
+                        self.start_live();
+                        self.settings.status = match wrat_core::live::available(&self.cfg) {
+                            _ if !self.cfg.live_words => "live words off".into(),
+                            Ok(()) => "live words: shown under the graph while you talk".into(),
+                            Err(why) => why,
+                        };
+                    }
                     // 8 main, 9 system audio, 10 mic+system, 13 voice command
                     slot => {
                         self.hotkey_slot = if slot == 13 {
@@ -2964,6 +3008,7 @@ impl App {
             }
             Err(e) => self.capture_error = Some(e),
         }
+        self.start_live();
         self.screen = Screen::Record;
     }
 
@@ -2983,6 +3028,7 @@ impl App {
 
     fn stop_and_transcribe(&mut self) {
         self.latch.reset();
+        self.live = None;
         let Some(capture) = self.capture.take() else {
             return;
         };
@@ -3034,6 +3080,7 @@ impl App {
 
     fn cleanup(&mut self) {
         crate::daemon::clear_instance();
+        self.live = None;
         self.capture = None;
         // Working wavs are temp files; the archive (if any) lives elsewhere.
         if let Some(p) = self.wav_path.take() {
@@ -3164,6 +3211,8 @@ mod tests {
                     " loudness ",
                     " take ",
                     "REC",
+                    " words ",
+                    "the themes",
                 ],
             ),
             (

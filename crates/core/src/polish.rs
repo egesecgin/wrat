@@ -658,10 +658,7 @@ pub fn smart_app_presets() -> Vec<AppStyle> {
 pub fn apply_smart_app_presets(list: &mut Vec<AppStyle>) -> usize {
     let mut added = 0;
     for preset in smart_app_presets() {
-        if !list
-            .iter()
-            .any(|r| r.app.eq_ignore_ascii_case(&preset.app))
-        {
+        if !list.iter().any(|r| r.app.eq_ignore_ascii_case(&preset.app)) {
             list.push(preset);
             added += 1;
         }

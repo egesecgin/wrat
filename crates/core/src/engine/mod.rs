@@ -2,6 +2,7 @@ pub mod cloud;
 pub mod library;
 mod mlx;
 mod parakeet;
+pub(crate) mod quick;
 mod whisper_cpp;
 mod whistle;
 

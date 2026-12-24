@@ -78,16 +78,7 @@ fn run(model: &std::path::Path, job: &Job) -> Result<String, String> {
     state
         .full(params, &samples)
         .map_err(|e| format!("whisper.cpp failed: {e}"))?;
-    let mut out = String::new();
-    for i in 0..state.full_n_segments() {
-        if let Some(seg) = state.get_segment(i) {
-            if let Ok(t) = seg.to_str_lossy() {
-                out.push_str(&t);
-                out.push(' ');
-            }
-        }
-    }
-    Ok(out)
+    Ok(text_in(&state))
 }
 
 /// The model stays loaded between takes: loading it again cost every take
@@ -98,7 +89,7 @@ fn run(model: &std::path::Path, job: &Job) -> Result<String, String> {
 /// exit aborts the process (see `release_at_exit`).
 #[cfg(feature = "whisper")]
 fn context(model: &std::path::Path) -> Result<std::sync::Arc<whisper_rs::WhisperContext>, String> {
-    use std::sync::{Arc, Once};
+    use std::sync::Once;
     static IDLE_WATCH: Once = Once::new();
     IDLE_WATCH.call_once(|| {
         std::thread::Builder::new()
@@ -125,6 +116,17 @@ fn context(model: &std::path::Path) -> Result<std::sync::Arc<whisper_rs::Whisper
     }
     // Another model: the old one goes first, so two are never in memory.
     *kept = None;
+    let ctx = load(model)?;
+    *kept = Some(Kept {
+        path: model.to_path_buf(),
+        ctx: ctx.clone(),
+        used: std::time::Instant::now(),
+    });
+    Ok(ctx)
+}
+
+#[cfg(feature = "whisper")]
+fn load(model: &std::path::Path) -> Result<std::sync::Arc<whisper_rs::WhisperContext>, String> {
     // Quiet: whisper.cpp otherwise prints its whole model card to stderr.
     whisper_rs::install_logging_hooks();
     let ctx = whisper_rs::WhisperContext::new_with_params(
@@ -132,14 +134,132 @@ fn context(model: &std::path::Path) -> Result<std::sync::Arc<whisper_rs::Whisper
         whisper_rs::WhisperContextParameters::default(),
     )
     .map_err(|e| format!("Could not load the model {}: {e}", model.display()))?;
-    let ctx = Arc::new(ctx);
-    *kept = Some(Kept {
-        path: model.to_path_buf(),
-        ctx: ctx.clone(),
-        used: std::time::Instant::now(),
-    });
     release_at_exit();
-    Ok(ctx)
+    Ok(std::sync::Arc::new(ctx))
+}
+
+/// A small model for live words, loaded apart from the take's: the take's own
+/// model must still be warm when the talking ends. If it is the same file,
+/// the two share it.
+#[cfg(feature = "whisper")]
+pub(crate) struct Small {
+    state: whisper_rs::WhisperState,
+    /// Counts this one until `state` is freed: fields go in this order.
+    _loaded: Loaded,
+}
+
+#[cfg(feature = "whisper")]
+struct Loaded;
+
+/// How many `Small`s are loaded, and whether the process is on its way out:
+/// one still loaded at exit would abort it, see `release_at_exit`.
+#[cfg(feature = "whisper")]
+static SMALL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(feature = "whisper")]
+static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(feature = "whisper")]
+impl Loaded {
+    fn new() -> Loaded {
+        SMALL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Loaded
+    }
+}
+
+#[cfg(feature = "whisper")]
+impl Drop for Loaded {
+    fn drop(&mut self) {
+        SMALL.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(feature = "whisper")]
+impl Small {
+    pub(crate) fn load(id: &str) -> Result<Small, String> {
+        let path = super::library::whisper_cpp_path(id);
+        let warm = KEPT
+            .lock()
+            .ok()
+            .and_then(|k| k.as_ref().filter(|k| k.path == path).map(|k| k.ctx.clone()));
+        let loaded = Loaded::new();
+        let ctx = match warm {
+            Some(ctx) => ctx,
+            None => load(&path)?,
+        };
+        let state = ctx
+            .create_state()
+            .map_err(|e| format!("whisper.cpp could not start: {e}"))?;
+        Ok(Small {
+            state,
+            _loaded: loaded,
+        })
+    }
+
+    pub(crate) fn hear(
+        &mut self,
+        samples: &[f32],
+        language: Option<&str>,
+        stop: &std::sync::atomic::AtomicBool,
+    ) -> Result<String, String> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use whisper_rs::{FullParams, SamplingStrategy};
+        // whisper-rs has a safe version of this, but it reads the closure as
+        // the wrong type; a pointer to a flag that outlives the call is simpler.
+        unsafe extern "C" fn stopped(flag: *mut std::ffi::c_void) -> bool {
+            (*(flag as *const AtomicBool)).load(Ordering::Relaxed)
+                || EXITING.load(Ordering::Relaxed)
+        }
+        let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        params.set_print_progress(false);
+        params.set_print_realtime(false);
+        params.set_print_special(false);
+        params.set_print_timestamps(false);
+        params.set_no_timestamps(true);
+        params.set_no_context(true);
+        params.set_suppress_nst(true);
+        // No second and third try at a phrase that did not come out well:
+        // another pass is under a second away.
+        params.set_temperature_inc(0.0);
+        let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4));
+        params.set_n_threads(threads as i32);
+        params.set_language(Some(language.unwrap_or("auto")));
+        // SAFETY: `stop` outlives `full`, the only thing that calls back.
+        unsafe {
+            params.set_abort_callback(Some(stopped));
+            params.set_abort_callback_user_data(stop as *const AtomicBool as *mut _);
+        }
+        // It refuses clips of under a second.
+        let mut padded;
+        let mut samples = samples;
+        const LEAST: usize = 17_600;
+        if samples.len() < LEAST {
+            padded = samples.to_vec();
+            padded.resize(LEAST, 0.0);
+            samples = &padded;
+        }
+        if let Err(e) = self.state.full(params, samples) {
+            return if stop.load(Ordering::Relaxed) {
+                Ok(String::new())
+            } else {
+                Err(format!("whisper.cpp failed: {e}"))
+            };
+        }
+        Ok(text_in(&self.state))
+    }
+}
+
+#[cfg(feature = "whisper")]
+fn text_in(state: &whisper_rs::WhisperState) -> String {
+    let mut out = String::new();
+    for i in 0..state.full_n_segments() {
+        if let Some(seg) = state.get_segment(i) {
+            if let Ok(t) = seg.to_str_lossy() {
+                out.push_str(&t);
+                out.push(' ');
+            }
+        }
+    }
+    out
 }
 
 /// Register the release with `atexit`, after ggml has set up what it tears
@@ -182,6 +302,19 @@ pub fn release() {
 
 #[cfg(feature = "whisper")]
 fn release_now(exiting: bool) {
+    // Live words stop within a few milliseconds of being told.
+    if exiting {
+        use std::sync::atomic::Ordering;
+        EXITING.store(true, Ordering::Relaxed);
+        if SMALL.load(Ordering::SeqCst) > 0 {
+            for _ in 0..60 {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                if SMALL.load(Ordering::SeqCst) == 0 {
+                    break;
+                }
+            }
+        }
+    }
     // At exit, never wait on a lock another thread might hold forever.
     let kept = if exiting {
         KEPT.try_lock().ok()

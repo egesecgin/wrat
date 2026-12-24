@@ -28,7 +28,9 @@ Three kinds of threads, no async runtime:
 2. **The UI thread**, a plain loop: read input, tick at ~30 fps, draw. One FFT
    per tick feeds the visualizers.
 3. **Worker threads**, spawned per job: one transcription, one model download.
-   They report back over channels; the UI never blocks.
+   They report back over channels; the UI never blocks. Live words have one for
+   as long as a take runs: it drains the samples since its last pass, so a slow
+   pass means fewer passes and never a queue.
 
 The flow, end to end:
 
@@ -36,6 +38,7 @@ The flow, end to end:
 mic ───────────────► track 0 ──► 16 kHz mono wav on disk
 system (tap / pipe) ► track 1 ──┘ (mixed in when recording both)
 each track ──► ring buffer ──► fft ──► its own Scene ──► its own graph
+the samples on their way to the wav ──► live words (a small model, its own thread)
 [stop] ──► archive to m4a ──► engine (local binary or cloud API) ──► raw text
 raw text ──► fillers, dictionary, snippets, AI rewrite ──► clipboard + history
                                                      └──► paste into your app
@@ -69,11 +72,14 @@ raw text ──► fillers, dictionary, snippets, AI rewrite ──► clipboard
 | `take.rs` | one finished take: archive, transcribe, clean up. Both apps run exactly this |
 | `audio.rs` | capture, tracks, streaming resampler, choosing where system audio comes from |
 | `systap.rs` | macOS: the global audio tap and the helper app that runs it |
+| `live.rs` | the words while you talk: phrases cut at pauses, a small local model, words kept in place |
+| `pauses.rs` | speech or silence, 20 ms at a time: what live words cut at |
 | `dsp.rs` | FFT, spectrogram columns, log-frequency bands, oscilloscope trigger |
 | `scene.rs` | everything one signal needs to be drawn: spectrum, particles, phases |
 | `noise.rs` | deterministic noise and seeds for the scene physics |
 | `palette.rs` | the colour palettes, as plain RGB, shared by both apps |
 | `engine/` | transcription backends, keyed by id string |
+| `engine/quick.rs` | the fast engine live words use: Whistle, else a tiny or base Whisper already here |
 | `engine/library.rs` | every downloadable model: pinned URL, size, sha256; downloads with progress and cancel |
 | `engine/whisper_cpp.rs` | whisper.cpp, linked in (the default `whisper` feature), model kept warm between takes |
 | `engine/parakeet.rs`, `engine/mlx.rs` | Parakeet and MLX Whisper on Apple Silicon, through their CLIs |
@@ -233,6 +239,10 @@ failures are integration-shaped. What actually catches them:
   `WRAT_SYSTEM_CMD` set to something that writes speech as f32le mono 16 kHz
   (`say` and `ffmpeg` will make it), that is a full offline end-to-end test
   that never opens a microphone;
+- `WRAT_MIC_CMD` does for the microphone what `WRAT_SYSTEM_CMD` does for system
+  audio, and `WRAT_CLIPBOARD_FILE=<path>` puts a file in place of the clipboard:
+  with those set the real terminal app runs from start to finish on speech from
+  a file;
 - `WRAT_PREVIEW=capsule:recording:medium:wave:magma wrat-app --snap out.png`
   (a debug build) draws any state of the app to a PNG;
 - drive the binary through a pty with a real window size, script keypresses,
