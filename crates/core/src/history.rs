@@ -106,26 +106,70 @@ pub fn append_to(path: &std::path::Path, entry: &Entry) {
     let Ok(line) = serde_json::to_string(entry) else {
         return;
     };
+    let _held = hold(path);
     if let Ok(mut f) = crate::private::append(path) {
         let _ = writeln!(f, "{line}");
     }
 }
 
-/// Put `new` in the place of `old` in the log. False when `old` is no longer
-/// there. The log is read again first, so takes added meanwhile are kept.
-pub fn replace(old: &Entry, new: &Entry) -> bool {
-    file_path().is_some_and(|path| replace_in(&path, old, new))
+/// The right to change the log, for one process at a time: the window and the
+/// app write to the same one, and a rewrite that started before the other's
+/// append would undo it. The system lets go of it when a process dies.
+struct Held(std::fs::File);
+
+impl Drop for Held {
+    /// Closing the file is not enough at once: a process being started at
+    /// that moment has a copy of it for a few milliseconds.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
-fn replace_in(path: &std::path::Path, old: &Entry, new: &Entry) -> bool {
+/// Wait for the lock, a few milliseconds when another wrat is rewriting. It
+/// is a file of its own, since a rewrite replaces the log. None where the
+/// folder's file system has no locks: then there is nothing to wait for.
+fn hold(path: &std::path::Path) -> Option<Held> {
+    let file = crate::private::append(&path.with_extension("lock")).ok()?;
+    loop {
+        match file.lock() {
+            Ok(()) => return Some(Held(file)),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Put `new` in the place of `old` in the log. False when `old` is no longer
+/// there, or the log could not be written. Takes added meanwhile, by any
+/// wrat, are kept.
+pub fn replace(old: &Entry, new: &Entry) -> bool {
+    file_path().is_some_and(|path| change_in(&path, old, Some(new)))
+}
+
+/// Take one entry out of the log, as `replace`.
+pub fn remove(entry: &Entry) -> bool {
+    file_path().is_some_and(|path| remove_from(&path, entry))
+}
+
+/// `remove` from a given log.
+pub fn remove_from(path: &std::path::Path, entry: &Entry) -> bool {
+    change_in(path, entry, None)
+}
+
+fn change_in(path: &std::path::Path, old: &Entry, new: Option<&Entry>) -> bool {
+    let _held = hold(path);
     let mut entries = load_from(path);
     let same = |e: &Entry| e.timestamp == old.timestamp && e.text == old.text;
     let Some(at) = entries.iter().position(same) else {
         return false;
     };
-    entries[at] = new.clone();
-    save_all_to(path, &entries);
-    true
+    match new {
+        Some(new) => entries[at] = new.clone(),
+        None => {
+            entries.remove(at);
+        }
+    }
+    save(path, &entries)
 }
 
 /// The newest entry, read from the end of the log: a history of years is not
@@ -215,7 +259,7 @@ pub fn read_from(path: &std::path::Path, from: u64) -> Option<(Vec<Entry>, u64)>
 }
 
 /// Something that changes when the log is replaced rather than added to
-/// (a delete or a clear writes a new file in its place).
+/// (a delete or a rewrite puts a new file in its place).
 pub fn file_identity(path: &std::path::Path) -> Option<u64> {
     #[cfg(unix)]
     {
@@ -228,16 +272,10 @@ pub fn file_identity(path: &std::path::Path) -> Option<u64> {
     }
 }
 
-/// Overwrite the log with `entries` (kept newest-first in memory, written
-/// oldest-first on disk). Used after a delete or a clear.
-pub fn save_all(entries: &[Entry]) {
-    if let Some(path) = file_path() {
-        save_all_to(&path, entries);
-    }
-}
-
-/// `save_all` to a given log, owner-only like `append_to`.
-pub fn save_all_to(path: &std::path::Path, entries: &[Entry]) {
+/// Overwrite the log with `entries` (newest first, written oldest first),
+/// owner-only like `append_to`. Whoever calls this holds the lock and has
+/// read the log since.
+fn save(path: &std::path::Path, entries: &[Entry]) -> bool {
     if let Some(parent) = path.parent() {
         let _ = crate::private::dir(parent);
     }
@@ -251,9 +289,11 @@ pub fn save_all_to(path: &std::path::Path, entries: &[Entry]) {
     // Write-then-rename: a crash halfway through a plain write truncated the
     // whole history.
     let tmp = path.with_extension(format!("jsonl.{}.tmp", std::process::id()));
-    if crate::private::write(&tmp, body).is_ok() && std::fs::rename(&tmp, path).is_err() {
+    let saved = crate::private::write(&tmp, body).is_ok() && std::fs::rename(&tmp, path).is_ok();
+    if !saved {
         let _ = std::fs::remove_file(&tmp);
     }
+    saved
 }
 
 /// Reveal a path in Finder (macOS), the file manager (Linux), or Explorer.
@@ -354,18 +394,82 @@ mod tests {
         assert!(!before.contains("raw"), "nothing new in an ordinary line");
         let old = entry("um hello");
         let once = old.rewritten("Hello.".into());
-        assert!(replace_in(&path, &old, &once));
+        assert!(change_in(&path, &old, Some(&once)));
         let twice = once.rewritten("Good day.".into());
-        assert!(replace_in(&path, &once, &twice));
-        assert!(!replace_in(&path, &once, &twice), "it is gone");
+        assert!(change_in(&path, &once, Some(&twice)));
+        assert!(!change_in(&path, &once, Some(&twice)), "it is gone");
         let log = load_from(&path);
         assert_eq!(
             (log[0].text.as_str(), log[1].text.as_str()),
             ("two", "Good day.")
         );
         assert_eq!(log[1].raw.as_deref(), Some("um hello"));
-        assert!(replace_in(&path, &log[1], &log[1].as_said().unwrap()));
+        assert!(change_in(&path, &log[1], log[1].as_said().as_ref()));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two front-ends on one log: one adds takes while the other rewrites and
+    /// deletes. Nothing that was added goes missing.
+    #[test]
+    fn takes_added_during_a_rewrite_are_kept() {
+        let dir = std::env::temp_dir().join(format!("wrat-history-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("history.jsonl");
+        let old: Vec<Entry> = (0..500)
+            .map(|i| entry(&format!("old {i} {}", "word ".repeat(40))))
+            .collect();
+        old.iter().for_each(|e| append_to(&path, e));
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for (i, e) in old.iter().take(60).enumerate() {
+                    let new = (i % 2 == 0).then(|| e.rewritten(format!("changed {i}")));
+                    assert!(change_in(&path, e, new.as_ref()));
+                }
+            });
+            for t in 0..2 {
+                let path = &path;
+                s.spawn(move || {
+                    for i in 0..100 {
+                        append_to(path, &entry(&format!("new {t} {i}")));
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                });
+            }
+        });
+        let log = load_from(&path);
+        let count = |what: &str| log.iter().filter(|e| e.text.starts_with(what)).count();
+        assert_eq!(
+            (count("new "), count("changed "), count("old ")),
+            (200, 30, 440)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A process killed while it holds the log does not stop the others.
+    #[test]
+    fn a_dead_process_does_not_keep_the_lock() {
+        let dir = std::env::temp_dir().join(format!("wrat-history-dead-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("history.jsonl");
+        append_to(&path, &entry("one"));
+        // The child's standard input is the locked file: the lock is its.
+        let lock = std::fs::File::open(path.with_extension("lock")).unwrap();
+        lock.lock().unwrap();
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(lock)
+            .spawn()
+            .unwrap();
+        assert!(path.with_extension("lock").exists());
+        let held = std::fs::File::open(path.with_extension("lock")).unwrap();
+        assert!(held.try_lock().is_err(), "the child has it");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let t = std::time::Instant::now();
+        assert!(change_in(&path, &entry("one"), None));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        assert!(load_from(&path).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -377,7 +481,7 @@ mod tests {
         append_to(&path, &entry("one"));
         assert_eq!(mode(&path), Some(0o600));
         assert_eq!(mode(path.parent().unwrap()), Some(0o700));
-        save_all_to(&path, &[entry("two"), entry("one")]);
+        save(&path, &[entry("two"), entry("one")]);
         assert_eq!(mode(&path), Some(0o600));
         assert_eq!(load_from(&path).len(), 2);
         assert_eq!(last_in(&path).unwrap().text, "two");
@@ -390,7 +494,7 @@ mod tests {
             .write_all(b"{\"text\": \"hal")
             .unwrap();
         assert!(last_in(&path).unwrap().text.starts_with("long long"));
-        save_all_to(&path, &[entry("two"), entry("one")]);
+        save(&path, &[entry("two"), entry("one")]);
 
         // One an older wrat left readable by others is tightened on load.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();

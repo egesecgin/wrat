@@ -1920,6 +1920,7 @@ impl App {
             model: self.cfg.model_for(&self.cfg.engine),
             audio,
             raw: self.raw_transcript.clone().filter(|raw| raw != text),
+            before: None,
         };
         history::append(&entry);
         self.history.insert(0, entry);
@@ -2030,17 +2031,24 @@ impl App {
                 history::reveal(&target);
             }
             KeyCode::Char('d') => {
-                if let Some((i, _)) = self.history_selected() {
-                    let sel = self.history_sel;
-                    let mut entries = std::mem::take(&mut self.history);
-                    entries.remove(i);
-                    history::save_all(&entries);
-                    self.set_history(entries);
-                    self.history_sel = sel.min(self.history_view.len().saturating_sub(1));
+                if let Some(log) = history::file_path() {
+                    self.delete_history_entry(&log);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Take the selected entry out of the log, which may have more in it by
+    /// now than this window has read.
+    fn delete_history_entry(&mut self, log: &std::path::Path) {
+        let Some((_, entry)) = self.history_selected() else {
+            return;
+        };
+        let sel = self.history_sel;
+        history::remove_from(log, entry);
+        self.set_history(history::load_from(log));
+        self.history_sel = sel.min(self.history_view.len().saturating_sub(1));
     }
 
     /// Bring this window to the front. Two steps, because either alone is
@@ -3636,6 +3644,30 @@ mod tests {
                 render(app, w, h);
             }
         }
+    }
+
+    /// `d` with a take in the log that this window has not read: the app
+    /// added it meanwhile, and it stays.
+    #[test]
+    fn deleting_a_take_keeps_the_ones_added_meanwhile() {
+        use super::demo::{app, history_entries};
+        let mut app = app("terminal");
+        let path = std::env::temp_dir().join(format!("wrat-tui-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        let entries = history_entries();
+        let log = path.join("history.jsonl");
+        for e in entries[..3].iter().rev() {
+            history::append_to(&log, e);
+        }
+        app.set_history(history::load_from(&log));
+        history::append_to(&log, &entries[3]);
+        app.screen = Screen::History;
+        app.history_sel = 1;
+        app.delete_history_entry(&log);
+        let left: Vec<String> = app.history.iter().map(|e| e.text.clone()).collect();
+        let want = [&entries[3], &entries[0], &entries[2]].map(|e| e.text.clone());
+        assert_eq!(left, want);
+        let _ = std::fs::remove_dir_all(&path);
     }
 
     #[test]
