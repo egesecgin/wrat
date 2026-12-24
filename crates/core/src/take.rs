@@ -4,8 +4,10 @@
 
 use crate::config::Config;
 use crate::engine::{self, Job};
+use crate::segments::Format;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 /// Progress of a job in flight, for whoever is drawing it.
 pub const STAGE_TRANSCRIBING: u8 = 0;
@@ -50,6 +52,7 @@ pub struct TakeJob {
     pub commands: crate::config::Commands,
 }
 
+#[derive(Clone, Debug, Default)]
 pub struct TakeDone {
     pub text: String,
     /// What was actually said, when clean-up changed it.
@@ -60,6 +63,8 @@ pub struct TakeDone {
     /// `Commands::send` on): once the text is pasted, and only then, press
     /// Return (`paste::press_return`).
     pub press_enter: bool,
+    /// Where a `FileJob` with `timed` put its subtitles or transcript.
+    pub saved: Option<PathBuf>,
 }
 
 impl TakeDone {
@@ -67,9 +72,7 @@ impl TakeDone {
     fn plain(text: String) -> TakeDone {
         TakeDone {
             text,
-            raw: None,
-            warning: None,
-            press_enter: false,
+            ..TakeDone::default()
         }
     }
 }
@@ -297,6 +300,7 @@ impl TakeJob {
             raw,
             warning,
             press_enter: spoken.press_enter,
+            saved: None,
         })
     }
 }
@@ -306,11 +310,26 @@ impl TakeJob {
 /// is not wrat's own and is never moved or deleted.
 pub struct FileJob {
     pub path: PathBuf,
+    /// Write what was said with its times to a file, see `segments`. None
+    /// gives the text alone.
+    pub timed: Option<Timed>,
+    /// How much of the file is transcribed, 0 to 100. It moves only with
+    /// `timed` on; keep a clone to watch it.
+    pub percent: Arc<AtomicU8>,
     pub engine: String,
     pub model: String,
     pub language: Option<String>,
     pub api_key: Option<String>,
     pub setup: crate::polish::Setup,
+}
+
+/// A file to write next to what a `FileJob` returns.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Timed {
+    pub format: Format,
+    /// None puts it beside the media file, with the same name. A name that
+    /// is taken gets a number after it; nothing is overwritten.
+    pub to: Option<PathBuf>,
 }
 
 impl FileJob {
@@ -324,6 +343,8 @@ impl FileJob {
         }
         FileJob {
             path,
+            timed: None,
+            percent: Default::default(),
             model: cfg.model_for(&engine),
             api_key: cfg.api_key_for(&engine),
             language: cfg.language.clone(),
@@ -348,8 +369,11 @@ impl FileJob {
         self,
         stage: &AtomicU8,
         cancel: &std::sync::atomic::AtomicBool,
-        transcribe: impl Fn(&str, &Job) -> Result<String, String>,
+        transcribe: impl Fn(&str, &Job) -> Result<String, String> + Sync,
     ) -> Result<TakeDone, String> {
+        if let Some(timed) = self.timed.clone() {
+            return self.run_timed(&timed, stage, cancel, &transcribe);
+        }
         let cancelled = || cancel.load(Ordering::Relaxed);
         let name = crate::media::file_name(&self.path);
         stage.store(STAGE_CONVERTING, Ordering::Relaxed);
@@ -398,6 +422,51 @@ impl FileJob {
             raw,
             warning,
             ..TakeDone::plain(text)
+        })
+    }
+
+    /// The dictionary, replacements and filler words apply to each segment;
+    /// the AI rewrite does not, it would move words away from their times.
+    fn run_timed(
+        self,
+        timed: &Timed,
+        stage: &AtomicU8,
+        cancel: &std::sync::atomic::AtomicBool,
+        transcribe: crate::segments::Hear,
+    ) -> Result<TakeDone, String> {
+        let name = crate::media::file_name(&self.path);
+        stage.store(STAGE_CONVERTING, Ordering::Relaxed);
+        // The pieces are cut from a wav whatever engine they go to.
+        let prepared = crate::media::prepare_file(&self.path, "whispercpp")?;
+        stage.store(STAGE_TRANSCRIBING, Ordering::Relaxed);
+        let job = Job {
+            wav: prepared.pieces[0].clone(),
+            model: self.model.clone(),
+            language: self.language.clone(),
+            api_key: self.api_key.clone(),
+            hint: crate::polish::vocabulary(&self.setup.words),
+        };
+        let heard =
+            crate::segments::transcribe_with(&self.engine, &job, &self.percent, cancel, transcribe);
+        prepared.cleanup();
+        let mut segments = heard.map_err(|e| match e.as_str() {
+            CANCELLED => e,
+            _ => format!("{name}: {}", engine::one_line(&e)),
+        })?;
+        crate::polish::tidy_segments(&mut segments, &self.setup);
+        if segments.is_empty() {
+            return Ok(TakeDone::default());
+        }
+        let to = timed
+            .to
+            .clone()
+            .unwrap_or_else(|| self.path.with_extension(timed.format.ext()));
+        let title = self.path.file_stem().unwrap_or_default().to_string_lossy();
+        let saved = crate::segments::save(&segments, timed.format, &title, &to)?;
+        let text = crate::segments::write(&segments, Format::Text, "");
+        Ok(TakeDone {
+            saved: Some(saved),
+            ..TakeDone::plain(text.trim_end().to_string())
         })
     }
 }
@@ -669,9 +738,49 @@ mod tests {
         assert!(take(&cfg, said).text.contains("New line."));
     }
 
+    /// Subtitles land beside the file, the dictionary is applied, and the
+    /// rewrite is not asked.
+    #[test]
+    fn a_file_becomes_subtitles() {
+        let wav = tone("subtitles");
+        let voiced = crate::pauses::tests::voice(3000);
+        crate::audio::write_private_wav(&wav, &voiced).unwrap();
+        let srt = wav.with_extension("srt");
+        let _ = std::fs::remove_file(&srt);
+        let mut job = job(wav.clone(), "whistle");
+        job.setup.words = vec!["Supabase".into()];
+        job.setup.backend = "custom".into();
+        job.setup.base_url = "http://127.0.0.1:1".into();
+        job.timed = Some(Timed {
+            format: Format::Srt,
+            to: None,
+        });
+        let percent = job.percent.clone();
+        let done = job
+            .run_with(
+                &AtomicU8::new(0),
+                &AtomicBool::new(false),
+                |_: &str, _: &Job| Ok("we use supabase".into()),
+            )
+            .unwrap();
+        assert_eq!(done.saved.as_deref(), Some(srt.as_path()));
+        assert_eq!(
+            (done.text.as_str(), done.warning),
+            ("we use Supabase", None)
+        );
+        assert_eq!(percent.load(Ordering::Relaxed), 100);
+        let text = std::fs::read_to_string(&srt).unwrap();
+        assert!(text.starts_with("1\n00:00:00,000 --> 00:00:03,"), "{text}");
+        assert!(wav.exists(), "the file itself is left alone");
+        let _ = std::fs::remove_file(wav);
+        let _ = std::fs::remove_file(srt);
+    }
+
     fn job(path: PathBuf, engine: &str) -> FileJob {
         FileJob {
             path,
+            timed: None,
+            percent: Default::default(),
             engine: engine.into(),
             model: "m".into(),
             language: None,

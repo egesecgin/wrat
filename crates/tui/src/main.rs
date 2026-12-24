@@ -1,4 +1,5 @@
 mod app;
+mod file_cmd;
 mod history_cmd;
 mod ui;
 mod update_cmd;
@@ -24,7 +25,8 @@ USAGE:
 
 Pass audio/video files (mp3, opus, mp4, mkv, …) to transcribe them instead of
 recording, or drag files onto a running wrat window. Files are converted
-automatically when the engine can't take the format directly.
+automatically when the engine can't take the format directly. With --srt and
+the like they are written to a file with their times instead.
 
 Launches straight into recording. Press Enter to stop and transcribe;
 the transcript lands in your clipboard (and on stdout when you quit).
@@ -49,6 +51,13 @@ COMMANDS:
                        with its icon (separate from the hotkey)
   app uninstall        remove it
   update               install the newest wrat (--check: only look)
+
+FILES WITH TIMES (wrat film.mp4 --srt):
+      --srt, --vtt     subtitles
+      --md             Markdown, each paragraph with its time
+      --txt            plain text
+      --out <PATH>     where to; without it, beside the media file. A name
+                       that is taken gets a number, nothing is overwritten
 
 OPTIONS:
   -q, --quick          exit automatically right after the transcript is copied
@@ -77,6 +86,8 @@ fn main() {
     let mut setup = false;
     let mut note = false;
     let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut timed: Option<wrat_core::segments::Format> = None;
+    let mut out: Option<std::path::PathBuf> = None;
     let mut engine_o: Option<String> = None;
     let mut model_o: Option<String> = None;
     let mut device_o: Option<String> = None;
@@ -199,6 +210,16 @@ fn main() {
             }
             "-q" | "--quick" => quick = true,
             "--hotkey" => hotkey = true,
+            "--srt" | "--vtt" | "--md" | "--txt" => {
+                timed = wrat_core::segments::Format::from_ext(&a[2..])
+            }
+            "--out" => match args.next() {
+                Some(path) => out = Some(path.into()),
+                None => {
+                    eprintln!("--out needs a path");
+                    exit(2);
+                }
+            },
             "--engine" => engine_o = args.next(),
             "--model" => model_o = args.next(),
             "--device" => device_o = args.next(),
@@ -235,6 +256,16 @@ fn main() {
     // Flags are for this run. Without this, the next unrelated save (changing
     // the view, say) wrote `--engine x` into the config for good.
     cfg.rebase();
+
+    if timed.is_some() || out.is_some() {
+        match file_cmd::format(timed, out.as_ref()) {
+            Ok(format) => exit(file_cmd::run(&cfg, files, format, out)),
+            Err(e) => {
+                eprintln!("wrat: {e}");
+                exit(2);
+            }
+        }
+    }
 
     // First run (no config yet) gets the guided setup, unless launched via
     // the hotkey or --quick where a wizard would be unexpected.

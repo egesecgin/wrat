@@ -89,6 +89,7 @@ raw text ──► spoken commands ("new line", "scratch that")
 | `commands.rs` | spoken commands in the raw transcript: line breaks, "scratch that", a final "send it" |
 | `polish.rs` | clean-up: fillers, dictionary, replacements, snippets, styles, AI rewrite |
 | `paste.rs` | putting text back into the app you came from |
+| `segments.rs` | what was said and when: audio cut at its pauses, SRT, VTT, Markdown |
 | `history.rs` | append-only JSONL transcript log |
 | `notes.rs` | takes added to a Markdown file of yours, under a heading a day |
 | `search.rs` | the in-memory history index: any word order, accents, prefixes, one typo |

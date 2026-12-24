@@ -810,10 +810,10 @@ fn draw_transcribing(f: &mut Frame, app: &App, hits: &mut Hits) {
     let spin = theme::SPINNER[(elapsed * 12.0) as usize % theme::SPINNER.len()];
     let polishing =
         app.job_stage.load(std::sync::atomic::Ordering::Relaxed) == crate::app::STAGE_POLISHING;
-    let doing = if app.current_file.is_some() {
-        "transcribing file"
-    } else if polishing {
+    let doing = if polishing {
         "cleaning up"
+    } else if app.current_file.is_some() {
+        "transcribing file"
     } else {
         "transcribing"
     };

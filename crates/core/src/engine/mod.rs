@@ -59,6 +59,7 @@ pub fn is_cloud(engine: &str) -> bool {
 }
 
 /// Everything a worker thread needs to run one transcription, owned.
+#[derive(Clone)]
 pub struct Job {
     pub wav: PathBuf,
     pub model: String,

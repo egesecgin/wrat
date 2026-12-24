@@ -174,7 +174,10 @@ fn send(id: &str, job: &Job) -> Result<String, String> {
             })
         }
         Kind::ElevenLabs => {
-            let fields = vec![("model_id", job.model.clone())];
+            let mut fields = vec![("model_id", job.model.clone())];
+            if let Some(lang) = &job.language {
+                fields.push(("language_code", lang.clone()));
+            }
             let (body, content_type) = multipart(&fields, "file", &filename, mime, &audio);
             // The key is in a header of its own, which ureq (unlike
             // Authorization) would carry along to wherever a redirect points.

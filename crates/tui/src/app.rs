@@ -10,7 +10,7 @@ pub use polish_ui::{polish_trial_text, rule_language, rule_style, InputFor, List
 
 use crate::audio::{self, Capture};
 use crate::config::Config;
-use crate::engine::{self, library, Job, ModelStatus};
+use crate::engine::{self, library, ModelStatus};
 use crate::onboard::{self, Combo, HotkeyPhase, InputKind, Onboard, Step};
 use crate::scene::Scene;
 use crate::{clipboard, history, hotkeys, service, ui};
@@ -1027,29 +1027,14 @@ impl App {
             .to_string();
         self.current_file = Some((name, self.batch.len() + 1, total));
 
-        let engine_id = self.cfg.engine.clone();
-        let model = self.cfg.model_for(&engine_id);
-        let language = self.cfg.language.clone();
-        let api_key = self.cfg.api_key_for(&engine_id);
+        // The app's own way with files: long ones are cut up for cloud
+        // engines, the dictionary counts, the rewrite runs when it is on.
+        let job = wrat_core::take::FileJob::from_cfg(&self.cfg, path);
+        let stage = self.job_stage.clone();
         let (tx, rx): (Sender<Result<String, String>>, _) = mpsc::channel();
         std::thread::spawn(move || {
-            let result = (|| {
-                let prepared = crate::media::prepare(&path, &engine_id)?;
-                let out = engine::transcribe(
-                    &engine_id,
-                    &Job {
-                        wav: prepared.clone(),
-                        model,
-                        language,
-                        api_key,
-                        hint: None,
-                    },
-                );
-                if crate::media::is_temp_conversion(&path, &prepared) {
-                    let _ = std::fs::remove_file(&prepared);
-                }
-                out
-            })();
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let result = job.run(&stage, &cancel).map(|done| done.text);
             let _ = tx.send(result);
         });
         self.job_rx = Some(rx);

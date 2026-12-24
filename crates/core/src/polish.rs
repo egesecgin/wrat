@@ -1642,6 +1642,19 @@ pub fn run(raw: &str, setup: &Setup) -> (String, Option<String>) {
     (text, note)
 }
 
+/// Filler words, the dictionary and replacements for text that has times:
+/// each segment on its own, and one that was only filler goes.
+pub(crate) fn tidy_segments(segments: &mut Vec<crate::segments::Segment>, setup: &Setup) {
+    let setup = Setup {
+        backend: String::new(),
+        ..setup.clone()
+    };
+    segments.retain_mut(|s| {
+        s.text = crate::engine::one_line(&run(&s.text, &setup).0);
+        !s.text.is_empty()
+    });
+}
+
 /// The AI rewrite of `text`, with the line breaks it has. Models are told to
 /// keep them and small ones run lines together anyway; then each line goes
 /// on its own.

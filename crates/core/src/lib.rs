@@ -30,6 +30,7 @@ pub mod polish;
 pub mod private;
 pub mod scene;
 pub mod search;
+pub mod segments;
 pub mod service;
 #[cfg(target_os = "macos")]
 pub mod systap;

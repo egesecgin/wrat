@@ -210,7 +210,7 @@ fn lifted(samples: &[f32]) -> Vec<f32> {
 
 /// Every engine ends what it is given with a full stop. A phrase cut in the
 /// middle of a sentence has none.
-fn unfinished(text: &str) -> &str {
+pub(crate) fn unfinished(text: &str) -> &str {
     text.strip_suffix('.')
         .filter(|t| !t.ends_with('.'))
         .unwrap_or(text)
