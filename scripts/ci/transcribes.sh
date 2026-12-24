@@ -8,6 +8,8 @@ wrat=${1:?the binary}
 
 home=$(mktemp -d)
 export HOME="$home" WRAT_NO_UPDATE_CHECK=1
+# The Intel build runs in Rosetta here, which has AVX and says so when asked.
+export ROSETTA_ADVERTISE_AVX=1
 models="$home/Library/Application Support/wrat/models"
 mkdir -p "$models"
 
