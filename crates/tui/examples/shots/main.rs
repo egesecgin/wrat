@@ -2,15 +2,14 @@
 //!
 //!     cargo run -p wrat --example shots -- <out dir> [--size 110x32] [--no-png]
 //!         [--only record,theme-]   (screens whose names start with these)
-//!         [--frames THEME:VIEW:N]  (also N frames of a take, 30 a second)
+//!         [--take N]  (also a whole take as frames, every Nth of 30 a second)
 //!
 //! Writes `<screen>.svg` (bare cells) and `<screen>.framed.svg` (in a window
 //! frame), plus a 2x PNG of each through `rsvg-convert` when it is installed.
-//! Every screen is drawn in the default theme, the record screen in every
-//! theme (the nine palettes, custom colours and "follow the app" included),
-//! every view in a theme of its own, and a few screens in other themes for a
-//! tour. `--frames` writes `frames/NNNN.framed.svg` (and PNGs) of the record
-//! screen as a take goes on, for an animation.
+//! Every screen is drawn in the default theme, and the record screen in every
+//! theme (the nine palettes, custom colours and "follow the app" included).
+//! `readme-*` and `wall-*` are the README's windows, at sizes of their own;
+//! `--take` writes `frames/NNNN.framed.svg` (and PNGs) for its animation.
 //! Nothing reads the real settings, history or devices: HOME points at a
 //! throwaway folder for the whole run.
 #![allow(dead_code, unused_imports)]
@@ -19,6 +18,7 @@
 // they are there.
 #[path = "../../src/app.rs"]
 mod app;
+mod readme;
 mod svg;
 #[path = "../../src/ui/mod.rs"]
 mod ui;
@@ -45,7 +45,7 @@ fn main() {
     let (mut w, mut h) = (110u16, 32u16);
     let mut png = true;
     let mut only: Vec<String> = Vec::new();
-    let mut frames: Option<(String, String, usize)> = None;
+    let mut take: Option<usize> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -56,16 +56,9 @@ fn main() {
                 h = b.parse().expect("height");
             }
             "--no-png" => png = false,
-            "--frames" => {
-                let spec = args.next().unwrap_or_default();
-                let mut it = spec.splitn(3, ':');
-                let (t, v, n) = (it.next(), it.next(), it.next());
-                frames = Some((
-                    t.expect("--frames THEME:VIEW:N").to_string(),
-                    v.expect("--frames THEME:VIEW:N").to_string(),
-                    n.and_then(|n| n.parse().ok())
-                        .expect("--frames THEME:VIEW:N"),
-                ));
+            "--take" => {
+                let every = args.next().and_then(|n| n.parse().ok());
+                take = Some(every.filter(|n| *n > 0).expect("--take N"));
             }
             "--only" => only.extend(
                 args.next()
@@ -197,106 +190,37 @@ fn main() {
             Box::new(move || demo::recording_custom(name, VizMode::Waterfall)),
         ));
     }
-    // Every view, each in a theme of its own, for collages.
-    for (name, view) in [
-        ("spectrum", VizMode::Waterfall),
-        ("aurora", VizMode::Ridge),
-        ("synthwave", VizMode::Bars),
-        ("magma", VizMode::Rings),
-        ("moss", VizMode::Duo),
-        ("rose", VizMode::Lissa),
-        ("citrus", VizMode::Matrix),
-        ("ice", VizMode::Swarm),
-        ("ember", VizMode::Flame),
-        ("custom", VizMode::Plasma),
-        ("app", VizMode::Warp),
-        ("ice", VizMode::Scope),
-    ] {
-        shots.push((
-            format!("view-{}-{name}", view.name()),
-            Box::new(move || talk(demo::recording_custom(name, view), w, h, 0, |_, _| {})),
-        ));
-    }
-    // The other screens in other colours, for the tour.
-    type Make = fn(&str) -> App;
-    let tour: [(&str, &str, Make); 9] = [
-        ("history", "synthwave", |t| demo::history(t, "relase")),
-        ("settings-models", "aurora", demo::settings_models),
-        ("clean-up-apps", "ember", demo::polish_apps),
-        ("clean-up", "citrus", demo::polish),
-        ("result", "magma", demo::result),
-        ("look", "spectrum", demo::look),
-        ("help", "rose", demo::help),
-        ("record-both", "synthwave", demo::recording_both),
-        ("record-marked", "spectrum", demo::recording_marked),
-    ];
-    for (screen, theme, make) in tour {
-        shots.push((
-            format!("tour-{screen}-{theme}"),
-            Box::new(move || make(theme)),
-        ));
-    }
-    for (name, make) in shots {
-        if !only.is_empty() && !only.iter().any(|o| name.starts_with(o.as_str())) {
+    let wanted = |name: &str| only.is_empty() || only.iter().any(|o| name.starts_with(o.as_str()));
+    let sized = shots.into_iter().map(|(name, make)| (name, w, h, make));
+    for (name, w, h, make) in sized.chain(readme::shots()) {
+        if !wanted(&name) {
             continue;
         }
         let mut app = make();
         let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-        // A second of drawing first: the views that build up as they are
-        // drawn (flame, swarm, the done animation) get going.
-        for _ in 0..30 {
+        // A second of drawing first: what builds up as it is drawn (flame,
+        // the done animation) gets going. The wall's windows have had it.
+        for _ in 0..if name.starts_with("wall-") { 1 } else { 30 } {
             term.draw(|f| ui::draw(f, &mut app)).unwrap();
         }
         save(&out, &name, &term, &app, &[false, true], png);
         println!("{name}");
     }
-    if let Some((theme, view, n)) = frames {
-        let view = VizMode::ALL
-            .into_iter()
-            .find(|v| v.name() == view)
-            .expect("a view name, like waterfall");
+    if let Some(every) = take {
         let dir = out.join("frames");
         std::fs::create_dir_all(&dir).unwrap();
+        let mut term = Terminal::new(TestBackend::new(readme::TAKE.0, readme::TAKE.1)).unwrap();
         let mut i = 0usize;
-        talk(
-            demo::recording_custom(&theme, view),
-            w,
-            h,
-            n,
-            |term, app| {
-                save(&dir, &format!("{i:04}"), term, app, &[true], png);
-                i += 1;
-            },
-        );
-        println!("frames: {n} in {}", dir.display());
+        readme::take(|app| {
+            term.draw(|f| ui::draw(f, app)).unwrap();
+            if i.is_multiple_of(every) {
+                save(&dir, &format!("{i:04}"), &term, app, &[true], png);
+            }
+            i += 1;
+        });
+        println!("frames in {}", dir.display());
     }
     let _ = std::fs::remove_dir_all(&home);
-}
-
-/// The demo take, spoken into `app` tick by tick and drawn as it goes, as the
-/// app would: the views that build up while drawn (flame) come out right.
-/// Sixteen seconds unseen, then `frames` more, each passed to `each`.
-fn talk(
-    mut app: App,
-    w: u16,
-    h: u16,
-    frames: usize,
-    mut each: impl FnMut(&Terminal<TestBackend>, &App),
-) -> App {
-    let (warm, tick) = (16.0, demo::TICK_SECS);
-    let mut talker = demo::Talker::new(warm + frames as f32 * tick + 1.0);
-    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    let panes = if app.two_panes() { 2 } else { 1 };
-    let ticks = (warm / tick) as usize;
-    for k in 0..ticks + frames {
-        talker.tick(&mut app, panes);
-        app.rec_seconds = (k + 1) as f32 * tick;
-        term.draw(|f| ui::draw(f, &mut app)).unwrap();
-        if k >= ticks {
-            each(&term, &app);
-        }
-    }
-    app
 }
 
 /// Write what `term` shows as `<name>.svg` and/or `<name>.framed.svg`, and a

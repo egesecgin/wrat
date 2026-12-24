@@ -264,7 +264,7 @@ fn settings() -> SettingsState {
     ];
     s.devices = vec![
         "MacBook Pro Microphone".into(),
-        "Shure MV7+".into(),
+        "USB microphone".into(),
         "AirPods Pro".into(),
         "Elgato Wave:3".into(),
         "BlackHole 2ch".into(),
@@ -303,7 +303,7 @@ pub fn app(theme: &str) -> App {
         "parakeet".into(),
         "mlx-community/parakeet-tdt-0.6b-v3".into(),
     );
-    cfg.device = Some("Shure MV7+".into());
+    cfg.device = Some("USB microphone".into());
     cfg.language = Some("en".into());
     cfg.hotkey = Some("ctrl+shift".into());
     cfg.hotkey_desktop = Some("ctrl+alt+d".into());
@@ -346,7 +346,7 @@ pub fn recording_live(theme: &str, view: VizMode) -> App {
     let mut app = app(theme);
     app.viz_modes[0] = view;
     app.staged = Some(Staged {
-        device: "Shure MV7+".into(),
+        device: "USB microphone".into(),
         labels: vec!["mic"],
     });
     app
@@ -404,7 +404,7 @@ pub fn recording_both(theme: &str) -> App {
     app.cfg.look.split = "side".into();
     app.viz_modes = [VizMode::Waterfall, VizMode::Bars];
     app.staged = Some(Staged {
-        device: "Shure MV7+".into(),
+        device: "USB microphone".into(),
         labels: vec!["mic", "system"],
     });
     speak(&mut app, 21.3);
@@ -753,7 +753,7 @@ pub fn look(theme: &str) -> App {
     app.screen = Screen::Look;
     app.look_sel = 3;
     app.staged = Some(Staged {
-        device: "Shure MV7+".into(),
+        device: "USB microphone".into(),
         labels: vec!["mic"],
     });
     speak(&mut app, 9.0);
@@ -780,7 +780,7 @@ pub fn polish_dictionary(theme: &str) -> App {
         "ratatui",
         "Mira Okonkwo",
         "Kubernetes",
-        "Ege Seçgin",
+        "Marguerite Yourcenar",
         "pgvector",
         "Zürich",
         "SwiftUI",
@@ -892,7 +892,7 @@ pub fn setup(theme: &str, step: Step) -> App {
     if step == Step::Mic {
         ob.mic_ok = true;
         app.staged = Some(Staged {
-            device: "Shure MV7+".into(),
+            device: "USB microphone".into(),
             labels: vec!["mic"],
         });
         speak(&mut app, 8.0);
